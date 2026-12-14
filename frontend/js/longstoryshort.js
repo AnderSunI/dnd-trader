@@ -1,7 +1,7 @@
 // ============================================================
 // frontend/js/longstoryshort.js
 // Long Story Short (LSS)
-// Round 20: original LSS spell bridge + parsed spell catalog.
+// Round 24: structured multiclass progression, combined spell slots and per-class resources.
 // External spell ObjectIds are preserved, readable names are restored from the sheet,
 // and our parsed spell datasets can be searched/added directly to the character.
 // Raw Mongo-like IDs are never shown as spell names.
@@ -18,6 +18,8 @@ import {
   fetchAccount,
   updateAccount,
 } from "./api.js";
+
+export const LSS_MODULE_VERSION = "longstoryshort-v24-multiclass-schema-slots-resources";
 
 // ------------------------------------------------------------
 // 🌐 STATE
@@ -48,7 +50,16 @@ const LSS_STATE = {
   parsedSpellCatalogLoadedAt: null,
   spellCatalogQuery: "",
   spellCatalogLimit: 36,
+  itemCatalog: [],
+  itemCatalogStatus: "idle",
+  itemCatalogSources: [],
+  itemCatalogLoadedAt: null,
+  itemCatalogQuery: "",
+  itemCatalogCategory: "all",
+  itemCatalogLimit: 36,
   quickAppliedAbilityBonusKey: "",
+  quickAppliedAbilityBonusRecord: null,
+  lastCompileReport: null,
   externalSpellBridge: {
     status: "idle",
     source: "",
@@ -184,11 +195,39 @@ const LSS_PARSED_SPELL_URLS = [
   "frontend/static/data/spells_master.json",
 ];
 
+// Каталоги предметов уже лежат в проекте после парсинга. Загружаем оба семейства:
+// базовое PHB-снаряжение и магические предметы dnd.su. Каждый источник ищется
+// по тем же трём путям, что и остальные static-data, поэтому модуль работает
+// и в контейнере, и при локальном открытии фронтенда.
+const LSS_ITEM_CATALOG_GROUPS = [
+  {
+    kind: "phb",
+    label: "PHB 2014",
+    urls: [
+      "static/data/phb_items_bestiari_preview.json",
+      "/static/data/phb_items_bestiari_preview.json",
+      "frontend/static/data/phb_items_bestiari_preview.json",
+    ],
+  },
+  {
+    kind: "magic",
+    label: "dnd.su magic items",
+    urls: [
+      "static/data/dndsu_magic_items_bestiari_preview.json",
+      "/static/data/dndsu_magic_items_bestiari_preview.json",
+      "frontend/static/data/dndsu_magic_items_bestiari_preview.json",
+    ],
+  },
+];
+
 let LSS_CONSTRUCTOR_RULES_LOAD_PROMISE = null;
 let LSS_FEATS_LOAD_PROMISE = null;
 let LSS_PARSED_SPELL_LOAD_PROMISE = null;
+let LSS_ITEM_CATALOG_LOAD_PROMISE = null;
 let LSS_SPELL_INDEX_CACHE = null;
+let LSS_ITEM_INDEX_CACHE = null;
 let LSS_SPELL_SEARCH_TIMER = null;
+let LSS_ITEM_SEARCH_TIMER = null;
 
 function validateLssConstructorRules(data) {
   return Boolean(
@@ -350,6 +389,215 @@ async function loadLssParsedSpellCatalog() {
 
 async function ensureLssParsedSpellCatalogLoaded() {
   return loadLssParsedSpellCatalog();
+}
+
+// ------------------------------------------------------------
+// 🎒 PARSED ITEM CATALOGS
+// ------------------------------------------------------------
+function looksLikeParsedItem(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  const name = entry.ru_name || entry.name?.ru || entry.name || entry.title || entry.label || entry.name_en;
+  return Boolean(name && (entry.entity_type === "item" || entry.type === "item" || entry.kind === "magic_item" || entry.weapon || entry.armor || entry.equip));
+}
+
+function flattenParsedItemPayload(payload) {
+  const candidates = [
+    payload?.items,
+    payload?.entries,
+    payload?.results,
+    payload?.data?.items,
+    payload?.data?.entries,
+    payload?.data,
+    payload,
+  ];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (Array.isArray(candidate)) {
+      const list = candidate.filter(looksLikeParsedItem);
+      if (list.length) return list;
+    }
+    if (typeof candidate === "object") {
+      const list = Object.entries(candidate)
+        .map(([key, value]) => value && typeof value === "object" ? { __catalogKey: key, ...value } : null)
+        .filter(looksLikeParsedItem);
+      if (list.length) return list;
+    }
+  }
+  return [];
+}
+
+function normalizeLssItemSlot(value, item = null) {
+  const raw = String(value || "").toLowerCase().trim();
+  const map = {
+    body: "body", armor: "body", chest: "body", torso: "body",
+    main_hand: "main_hand", mainhand: "main_hand", weapon: "main_hand",
+    off_hand: "off_hand", offhand: "off_hand", shield: "off_hand",
+    head: "head", helmet: "head",
+    neck: "neck", amulet: "neck",
+    cloak: "cloak", back: "cloak",
+    hands: "hands", gloves: "hands",
+    feet: "feet", boots: "feet",
+    ring: "ring", finger: "ring",
+    belt: "belt", waist: "belt",
+    accessory: "accessory", wondrous: "accessory",
+  };
+  if (map[raw]) return map[raw];
+  const name = String(item?.name || item?.ru_name || item?.title || "").toLowerCase();
+  const category = `${item?.ui_category || ""} ${item?.display_group || ""} ${item?.source_category || ""}`.toLowerCase();
+  if (/щит/.test(name) || /щит/.test(category)) return "off_hand";
+  if (item?.armor && !/щит/.test(name)) return "body";
+  if (item?.weapon) return "main_hand";
+  if (/амулет|ожерель|медальон|талисман/.test(name)) return "neck";
+  if (/кольц/.test(name)) return "ring";
+  if (/плащ|мантия|накидк/.test(name)) return "cloak";
+  if (/сапог|ботин|обув/.test(name)) return "feet";
+  if (/перчат|рукавиц/.test(name)) return "hands";
+  if (/шлем|шапк|корон|обод/.test(name)) return "head";
+  if (/пояс|ремень/.test(name)) return "belt";
+  return item?.equip?.equippable || item?.attunement_required ? "accessory" : "inventory";
+}
+
+function normalizeParsedItemSourceEntry(entry = {}, index = 0, sourceKind = "parsed-item") {
+  const nameObject = entry.name && typeof entry.name === "object" ? entry.name : {};
+  const name = safeText(entry.ru_name || nameObject.ru || entry.name || entry.title || entry.label || entry.name_en, "").trim();
+  if (!name) return null;
+  const id = String(entry.id || entry._id || entry.slug || entry.__catalogKey || `parsed-item-${index}`).trim();
+  const mechanics = entry.mechanics && typeof entry.mechanics === "object" && !Array.isArray(entry.mechanics)
+    ? entry.mechanics
+    : {};
+  const equip = entry.equip && typeof entry.equip === "object" ? entry.equip : {};
+  const charges = mechanics.charges && typeof mechanics.charges === "object" ? mechanics.charges : null;
+  const slot = normalizeLssItemSlot(equip.slot, { ...entry, name });
+  return {
+    ...entry,
+    id,
+    catalog_id: id,
+    name,
+    ru_name: name,
+    en_name: safeText(entry.en_name || nameObject.en || entry.name_en, ""),
+    ui_category: safeText(entry.ui_category || entry.category_label || entry.category || "Остальное", "Остальное"),
+    display_group: safeText(entry.display_group || entry.source_category || entry.item_subtype || "Предмет", "Предмет"),
+    item_subtype: safeText(entry.item_subtype || "", ""),
+    rarity: safeText(entry.rarity || "common", "common"),
+    rarity_display: safeText(entry.rarity_display || entry.rarity || "Обычный", "Обычный"),
+    is_magic: Boolean(entry.is_magic || entry.flags?.magical || entry.kind === "magic_item" || sourceKind === "magic"),
+    attunement_required: Boolean(entry.attunement_required),
+    source_family: safeText(entry.source_family || sourceKind, sourceKind),
+    source_code: safeText(entry.source_code || "", ""),
+    source_url: safeText(entry.source_url || "", ""),
+    summary: safeText(entry.summary || "", ""),
+    description: safeText(entry.description || entry.summary || "", ""),
+    mechanics,
+    equip: {
+      ...equip,
+      equippable: Boolean(equip.equippable || entry.weapon || entry.armor || entry.attunement_required || slot !== "inventory"),
+      slot,
+      requires_proficiency: Boolean(equip.requires_proficiency),
+      proficiency_group: safeText(equip.proficiency_group || entry.weapon?.proficiency_group || "", ""),
+    },
+    armor: entry.armor && typeof entry.armor === "object" ? entry.armor : null,
+    weapon: entry.weapon && typeof entry.weapon === "object" ? entry.weapon : null,
+    use: entry.use && typeof entry.use === "object" ? entry.use : null,
+    flags: entry.flags && typeof entry.flags === "object" ? entry.flags : {},
+    review: entry.review && typeof entry.review === "object" ? entry.review : {},
+    tags: normalizeArray(entry.tags || []),
+    charges: charges ? {
+      current: toNumber(charges.current, toNumber(charges.max, 0)),
+      max: toNumber(charges.max, toNumber(charges.current, 0)),
+      recharge: safeText(charges.recharge || "", ""),
+      raw: safeText(charges.raw || "", ""),
+    } : null,
+    source_kind: sourceKind,
+  };
+}
+
+function compactLssItemSnapshot(item) {
+  if (!item) return null;
+  return {
+    id: item.id,
+    catalog_id: item.catalog_id || item.id,
+    name: item.name,
+    ru_name: item.ru_name || item.name,
+    en_name: item.en_name || "",
+    ui_category: item.ui_category || "Остальное",
+    display_group: item.display_group || "Предмет",
+    item_subtype: item.item_subtype || "",
+    rarity: item.rarity || "common",
+    rarity_display: item.rarity_display || item.rarity || "Обычный",
+    is_magic: Boolean(item.is_magic),
+    attunement_required: Boolean(item.attunement_required),
+    source_family: item.source_family || "",
+    source_code: item.source_code || "",
+    source_url: item.source_url || "",
+    summary: String(item.summary || "").slice(0, 1200),
+    description: String(item.description || "").slice(0, 3000),
+    mechanics: cloneData(item.mechanics || {}),
+    equip: cloneData(item.equip || {}),
+    armor: cloneData(item.armor || null),
+    weapon: cloneData(item.weapon || null),
+    use: cloneData(item.use || null),
+    flags: cloneData(item.flags || {}),
+    review: cloneData(item.review || {}),
+    tags: normalizeArray(item.tags || []),
+    charges: cloneData(item.charges || null),
+    source_kind: item.source_kind || "parsed-item",
+  };
+}
+
+async function loadLssItemCatalog() {
+  if (LSS_ITEM_CATALOG_LOAD_PROMISE) return LSS_ITEM_CATALOG_LOAD_PROMISE;
+  LSS_ITEM_CATALOG_LOAD_PROMISE = (async () => {
+    LSS_STATE.itemCatalogStatus = "loading";
+    const merged = new Map();
+    const loadedSources = [];
+    for (const group of LSS_ITEM_CATALOG_GROUPS) {
+      let loadedGroup = false;
+      for (const url of group.urls) {
+        try {
+          const response = await fetch(url, { cache: "no-store" });
+          if (!response.ok) continue;
+          const payload = await response.json();
+          const entries = flattenParsedItemPayload(payload)
+            .map((entry, index) => normalizeParsedItemSourceEntry(entry, index, group.kind))
+            .filter(Boolean);
+          if (!entries.length) continue;
+          entries.forEach((item) => merged.set(String(item.id), item));
+          loadedSources.push({ kind: group.kind, label: group.label, url, count: entries.length });
+          loadedGroup = true;
+          break;
+        } catch (_) {
+          // Пробуем следующий известный static-путь.
+        }
+      }
+      if (!loadedGroup) loadedSources.push({ kind: group.kind, label: group.label, url: "", count: 0 });
+    }
+    LSS_STATE.itemCatalog = Array.from(merged.values()).sort((a, b) => String(a.name).localeCompare(String(b.name), "ru"));
+    LSS_STATE.itemCatalogSources = loadedSources;
+    LSS_STATE.itemCatalogStatus = LSS_STATE.itemCatalog.length ? "loaded" : "missing";
+    LSS_STATE.itemCatalogLoadedAt = LSS_STATE.itemCatalog.length ? new Date().toISOString() : null;
+    LSS_ITEM_INDEX_CACHE = null;
+    return LSS_STATE.itemCatalog;
+  })();
+  return LSS_ITEM_CATALOG_LOAD_PROMISE;
+}
+
+async function ensureLssItemCatalogLoaded() {
+  return loadLssItemCatalog();
+}
+
+function getLssItemCatalogIndex() {
+  if (LSS_ITEM_INDEX_CACHE) return LSS_ITEM_INDEX_CACHE;
+  const byId = new Map();
+  const entries = normalizeArray(LSS_STATE.itemCatalog || []);
+  entries.forEach((item) => {
+    [item.id, item.catalog_id].filter(Boolean).forEach((id) => byId.set(String(id), item));
+  });
+  LSS_ITEM_INDEX_CACHE = { entries, byId };
+  return LSS_ITEM_INDEX_CACHE;
+}
+
+function findLssCatalogItem(itemId) {
+  return getLssItemCatalogIndex().byId.get(String(itemId || "")) || null;
 }
 
 // ------------------------------------------------------------
@@ -1704,7 +1952,8 @@ function buildStarterProfileFromForm(formData = {}) {
   setLssValue(profile, "info.statsMethod", normalizeStatsMethod(formData.statsMethod || "manual"), "statsMethod");
   setLssValue(profile, "info.multiclass", sanitizePlainText(formData.multiclass || "", { max: 120 }), "multiclass");
   setLssValue(profile, "info.multiclassEnabled", Boolean(formData.multiclassEnabled), "multiclassEnabled");
-  profile.proficiency = clampNumber(formData.proficiency, 0, 20, 2);
+  profile.proficiency = getProficiencyBonusByLevel(level);
+  profile.proficiency_override = false;
 
   STAT_DEFS.forEach(({ key }) => {
     const score = clampNumber(formData[`stat_${key}`], 1, 30, 10);
@@ -1729,6 +1978,8 @@ function buildStarterProfileFromForm(formData = {}) {
   profile.vitality.speed = preserveValueNode(profile.vitality.speed, clampNumber(formData.speed, 0, 300, 30));
   profile.ability_improvements = safeParseJsonArray(formData.abilityImprovements, []);
   profile.feats = safeParseJsonArray(formData.feats, []);
+  profile.applied_source_bonuses = safeParseJsonArray(formData.sourceAbilityBonuses, []);
+  profile.applied_source_keys = Array.from(new Set(profile.applied_source_bonuses.flatMap((record) => normalizeArray(record?.source_keys || record?.source_key)).map(String).filter(Boolean)));
   profile.__createdInDndTrader = true;
 
   return profile;
@@ -1752,8 +2003,30 @@ function normalizeLssProfileForSave(profile) {
   next.info.statsMethod = preserveValueNode(next.info.statsMethod, normalizeStatsMethod(unwrapValue(next.info.statsMethod, "manual")), "statsMethod");
   next.info.multiclass = preserveValueNode(next.info.multiclass, String(unwrapValue(next.info.multiclass, "") || "").trim(), "multiclass");
   next.info.multiclassEnabled = preserveValueNode(next.info.multiclassEnabled, Boolean(unwrapValue(next.info.multiclassEnabled, false)), "multiclassEnabled");
+  const classContract = getLssClassProgressionContract(next);
+  next.class_progression = classContract.rows.map((row, index) => ({
+    id: row.id || `class-row-${index + 1}`,
+    class_id: row.class_id,
+    class_name: row.class_name,
+    level: row.level,
+    subclass_id: row.subclass_id || "",
+    subclass_name: row.subclass_name || "",
+    is_starting_class: index === 0,
+    source: row.source || "lss_constructor",
+  }));
+  if (Boolean(unwrapValue(next.info.multiclassEnabled, false)) && next.class_progression.length) {
+    const primary = next.class_progression[0];
+    next.info.level = preserveValueNode(next.info.level, clampNumber(classContract.total_level, 1, 20, 1), "level");
+    next.info.charClass = preserveValueNode(next.info.charClass, primary.class_name, "charClass");
+    next.info.charSubclass = preserveValueNode(next.info.charSubclass, primary.subclass_name || "", "charSubclass");
+    next.info.multiclass = preserveValueNode(next.info.multiclass, classContract.legacy_text, "multiclass");
+  }
   next.ability_improvements = Array.isArray(next.ability_improvements) ? next.ability_improvements : [];
   next.feats = Array.isArray(next.feats) ? next.feats : [];
+  next.applied_source_bonuses = Array.isArray(next.applied_source_bonuses) ? next.applied_source_bonuses : [];
+  next.applied_source_keys = Array.isArray(next.applied_source_keys) ? Array.from(new Set(next.applied_source_keys.map(String))) : [];
+  next.inventory = Array.isArray(next.inventory) ? next.inventory.map((item, index) => normalizeLssInventoryEntry(item, index)).filter(Boolean) : [];
+  next.item_ac_authoritative = Boolean(next.item_ac_authoritative);
   next.vitality = next.vitality || {};
   next.stats = next.stats || {};
   next.saves = next.saves || {};
@@ -2082,8 +2355,17 @@ async function readFileAsDataUrl(file) {
 // ------------------------------------------------------------
 // 📊 STATS / SKILLS / SAVES
 // ------------------------------------------------------------
-function getProficiencyBonus(profile) {
+function getSheetProficiencyBonus(profile) {
   return toNumber(profile?.proficiency, 2);
+}
+
+function getProficiencyBonus(profile) {
+  // В 5e бонус мастерства определяется СУММАРНЫМ уровнем персонажа.
+  // Для мультикласса берём сумму структурированных уровней, а не уровень
+  // первого класса и не устаревшее поле из внешнего LSS-экспорта.
+  if (profile?.proficiency_override === true) return getSheetProficiencyBonus(profile);
+  const level = getLssStructuredTotalLevel(profile);
+  return getProficiencyBonusByLevel(level);
 }
 
 function getStatScore(profile, key) {
@@ -2300,16 +2582,33 @@ function getGuideSourceAbilityBonuses(guide) {
     const statKey = normalizeStatKeyFromText(grant.ability || grant.stat || grant.name || "");
     const value = Number(grant.value);
     if (!statKey || !Number.isFinite(value) || value === 0) return;
-    result[statKey] = (result[statKey] || 0) + value;
+    // Парсер иногда сохраняет одну и ту же расовую прибавку из нескольких редакций.
+    // Для одного источника берём максимальное значение, а не складываем дубликаты.
+    result[statKey] = Math.max(Number(result[statKey] || 0), value);
   });
   return normalizeAbilityBonusMap(result);
 }
 
 function getGuideAbilityBonuses(guide) {
   if (!guide) return {};
-  const structured = mergeAbilityBonusMaps(guide.abilityBonuses || {}, getGuideSourceAbilityBonuses(guide));
-  if (hasAbilityBonuses(structured)) return structured;
+  // Явное структурированное поле приоритетнее source_grants: в grants могут быть
+  // повторения одной и той же механики из нескольких секций/редакций страницы.
+  const direct = normalizeAbilityBonusMap(guide.abilityBonuses || {});
+  if (hasAbilityBonuses(direct)) return direct;
+  const grants = getGuideSourceAbilityBonuses(guide);
+  if (hasAbilityBonuses(grants)) return grants;
   return extractAbilityBonusesFromText(guide.abilityBonusesRaw || "");
+}
+
+function mergeLineageAbilityBonusMaps(raceBonuses = {}, subraceBonuses = {}) {
+  const result = normalizeAbilityBonusMap(raceBonuses || {});
+  Object.entries(normalizeAbilityBonusMap(subraceBonuses || {})).forEach(([key, value]) => {
+    // В корректных 5e-данных подраса обычно добавляет другую характеристику.
+    // Пересечение чаще означает, что парсер принёс полный пакет варианта вместе
+    // с базовой расой. Поэтому на пересечении берём максимум, а не складываем.
+    result[key] = result[key] === undefined ? Number(value) : Math.max(Number(result[key]), Number(value));
+  });
+  return result;
 }
 
 const LSS_RACE_GUIDES = [
@@ -3980,12 +4279,36 @@ function getSelectedMechanicsGuides(mode = "quick") {
 
 function getCurrentSourceAbilityBonuses(mode = "quick") {
   const guides = getSelectedMechanicsGuides(mode);
-  return mergeAbilityBonusMaps(
+  const lineage = mergeLineageAbilityBonusMaps(
     getGuideAbilityBonuses(guides.raceGuide),
-    getGuideAbilityBonuses(guides.subraceGuide),
+    getGuideAbilityBonuses(guides.subraceGuide)
+  );
+  return mergeAbilityBonusMaps(
+    lineage,
     getGuideAbilityBonuses(guides.backgroundGuide),
     getGuideAbilityBonuses(guides.subclassGuide)
   );
+}
+
+function getCurrentSourceAbilityBonusRecords(mode = "quick") {
+  const guides = getSelectedMechanicsGuides(mode);
+  return [
+    ["race", guides.raceGuide],
+    ["subrace", guides.subraceGuide],
+    ["background", guides.backgroundGuide],
+    ["subclass", guides.subclassGuide],
+  ].map(([sourceType, guide]) => {
+    const bonuses = normalizeAbilityBonusMap(getGuideAbilityBonuses(guide));
+    if (!guide || !hasAbilityBonuses(bonuses)) return null;
+    return {
+      source_type: sourceType,
+      source_id: guide.id || "",
+      source_name: guide.label || sourceType,
+      bonuses,
+      source_key: `${sourceType}:${guide.id || normalizeGuideLookup(guide.label || "unknown")}:ability-bonus`,
+      review_flags: normalizeArray(guide.reviewFlags || []),
+    };
+  }).filter(Boolean);
 }
 
 function getSourceBonusKey(mode = "quick") {
@@ -4695,15 +5018,31 @@ function applyAsiFeatToForm(mode = "quick") {
   refreshLssAsiFeatPanel(mode);
 }
 
+function reconcileQuickSourceAbilityBonuses() {
+  const previous = LSS_STATE.quickAppliedAbilityBonusRecord;
+  if (!previous) return;
+  const currentSelectionKey = getSourceBonusKey("quick");
+  if (previous.selection_key === currentSelectionKey) return;
+  Object.entries(normalizeAbilityBonusMap(previous.bonuses || {})).forEach(([statKey, bonus]) => {
+    const input = getSection(`lssQuickCreateStat_${statKey}`);
+    if (!input || !bonus) return;
+    input.value = String(Math.max(1, Math.min(30, toNumber(input.value, 10) - Number(bonus))));
+  });
+  LSS_STATE.quickAppliedAbilityBonusRecord = null;
+  LSS_STATE.quickAppliedAbilityBonusKey = "";
+  applyQuickDexDefaults();
+}
+
 function applyQuickSourceAbilityBonuses() {
+  reconcileQuickSourceAbilityBonuses();
   const bonuses = getCurrentSourceAbilityBonuses("quick");
   if (!hasAbilityBonuses(bonuses)) {
-    showToast("Для выбранных источников нет структурных бонусов к статам");
+    showToast("Для выбранных источников нет безопасных бонусов к статам");
     return;
   }
   const key = getSourceBonusKey("quick");
-  if (LSS_STATE.quickAppliedAbilityBonusKey === key) {
-    showToast("Эти бонусы уже применены");
+  if (LSS_STATE.quickAppliedAbilityBonusRecord?.selection_key === key) {
+    showToast("Эти бонусы уже применены и привязаны к источникам");
     return;
   }
   STAT_DEFS.forEach(({ key: statKey }) => {
@@ -4712,9 +5051,18 @@ function applyQuickSourceAbilityBonuses() {
     if (!input || !bonus) return;
     input.value = String(Math.max(1, Math.min(30, toNumber(input.value, 10) + bonus)));
   });
+  const records = getCurrentSourceAbilityBonusRecords("quick");
+  LSS_STATE.quickAppliedAbilityBonusRecord = {
+    source_type: "constructor_lineage",
+    selection_key: key,
+    source_keys: records.map((record) => record.source_key),
+    sources: records,
+    bonuses,
+    applied_at: new Date().toISOString(),
+  };
   LSS_STATE.quickAppliedAbilityBonusKey = key;
   applyQuickDexDefaults();
-  showToast(`Бонусы применены: ${formatStatBonusMap(bonuses)}`);
+  showToast(`Бонусы применены и привязаны к источникам: ${formatStatBonusMap(bonuses)}`);
 }
 
 function renderLssMechanicsSources(profile) {
@@ -5357,6 +5705,1728 @@ function normalizeSpellCard(card, index = 0) {
   };
 }
 
+
+// ------------------------------------------------------------
+// 🎒 STRUCTURED INVENTORY / EQUIPMENT SOURCE ENGINE
+// ------------------------------------------------------------
+const LSS_ITEM_SLOT_LABELS = {
+  body: "Доспех",
+  main_hand: "Основная рука",
+  off_hand: "Вторая рука",
+  head: "Голова",
+  neck: "Шея",
+  cloak: "Плащ",
+  hands: "Руки",
+  feet: "Обувь",
+  ring: "Кольцо",
+  belt: "Пояс",
+  accessory: "Аксессуар",
+  inventory: "Инвентарь",
+};
+
+const LSS_MULTI_ITEM_SLOTS = new Set(["ring", "accessory", "inventory"]);
+
+function makeLssItemInstanceId(itemId = "item") {
+  const random = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `lss-item-${normalizeGuideLookup(itemId) || "item"}-${random}`;
+}
+
+function normalizeLssInventoryEntry(entry, index = 0) {
+  if (!entry) return null;
+  if (typeof entry === "string") {
+    return {
+      instance_id: `legacy-item-${index}-${normalizeGuideLookup(entry) || index}`,
+      catalog_id: "",
+      name: compactText(entry),
+      quantity: 1,
+      equipped: false,
+      attuned: false,
+      slot: "inventory",
+      charges_current: 0,
+      charges_max: 0,
+      custom: true,
+      automation_approved: false,
+      snapshot: null,
+    };
+  }
+  const catalogId = String(entry.catalog_id || entry.catalogId || entry.item_id || entry.id || "").trim();
+  const catalog = findLssCatalogItem(catalogId);
+  const snapshotRaw = entry.snapshot && typeof entry.snapshot === "object" ? entry.snapshot : null;
+  const snapshot = snapshotRaw ? normalizeParsedItemSourceEntry(snapshotRaw, index, snapshotRaw.source_kind || "snapshot") : null;
+  const source = catalog || snapshot || normalizeParsedItemSourceEntry(entry, index, entry.source_kind || "legacy");
+  const name = compactText(entry.name || source?.name || `Предмет ${index + 1}`);
+  const maxCharges = Math.max(0, toNumber(entry.charges_max ?? entry.chargesMax ?? source?.charges?.max, 0));
+  const currentCharges = clampNumber(entry.charges_current ?? entry.chargesCurrent ?? source?.charges?.current, 0, maxCharges || null, maxCharges);
+  const slot = normalizeLssItemSlot(entry.slot || source?.equip?.slot, source || { name });
+  return {
+    ...entry,
+    instance_id: String(entry.instance_id || entry.instanceId || makeLssItemInstanceId(catalogId || name)),
+    catalog_id: catalogId || source?.catalog_id || source?.id || "",
+    name,
+    quantity: Math.max(1, Math.trunc(toNumber(entry.quantity, 1))),
+    equipped: Boolean(entry.equipped),
+    attuned: Boolean(entry.attuned),
+    slot,
+    charges_current: currentCharges,
+    charges_max: maxCharges,
+    custom: Boolean(entry.custom || !catalogId),
+    automation_approved: Boolean(entry.automation_approved || entry.automationApproved),
+    snapshot: compactLssItemSnapshot(source),
+  };
+}
+
+function getLssInventory(profile) {
+  const candidates = [profile?.inventory, profile?.items, profile?.equipped_items];
+  const list = candidates.find((value) => Array.isArray(value)) || [];
+  return list.map(normalizeLssInventoryEntry).filter(Boolean);
+}
+
+function getLssInventoryItemSource(instance) {
+  if (!instance) return null;
+  const catalog = findLssCatalogItem(instance.catalog_id);
+  if (catalog) return catalog;
+  if (instance.snapshot) return normalizeParsedItemSourceEntry(instance.snapshot, 0, instance.snapshot.source_kind || "snapshot");
+  return normalizeParsedItemSourceEntry(instance, 0, "legacy");
+}
+
+function saveLssInventory(inventory, toastMessage = "Снаряжение обновлено") {
+  if (!LSS_STATE.profile) return;
+  const profile = cloneData(LSS_STATE.profile);
+  profile.inventory = normalizeArray(inventory).map(normalizeLssInventoryEntry).filter(Boolean);
+  setLssData(profile, { persistLocal: true, source: "manual" });
+  renderLSS();
+  if (toastMessage) showToast(toastMessage);
+}
+
+function addLssCatalogItem(itemId) {
+  if (!LSS_STATE.profile) return;
+  const item = findLssCatalogItem(itemId);
+  if (!item) {
+    showToast("Предмет не найден в загруженном каталоге");
+    return;
+  }
+  const inventory = getLssInventory(LSS_STATE.profile);
+  inventory.push(normalizeLssInventoryEntry({
+    instance_id: makeLssItemInstanceId(item.id),
+    catalog_id: item.id,
+    name: item.name,
+    quantity: 1,
+    equipped: false,
+    attuned: false,
+    slot: item.equip?.slot || normalizeLssItemSlot("", item),
+    charges_current: item.charges?.current ?? item.charges?.max ?? 0,
+    charges_max: item.charges?.max ?? item.charges?.current ?? 0,
+    snapshot: compactLssItemSnapshot(item),
+  }, inventory.length));
+  saveLssInventory(inventory, `${item.name} добавлен в инвентарь`);
+}
+
+function itemUsesTwoHands(source) {
+  const handedness = String(source?.weapon?.handedness || "").toLowerCase();
+  const properties = normalizeArray(source?.weapon?.properties || []).map((value) => String(value).toLowerCase());
+  return handedness === "two_handed" || properties.includes("two_handed");
+}
+
+function toggleLssItemEquipped(instanceId) {
+  const inventory = getLssInventory(LSS_STATE.profile);
+  const index = inventory.findIndex((item) => item.instance_id === instanceId);
+  if (index < 0) return;
+  const current = inventory[index];
+  const source = getLssInventoryItemSource(current);
+  if (!source?.equip?.equippable && !source?.weapon && !source?.armor && !source?.attunement_required) {
+    showToast("Этот предмет не отмечен как экипируемый");
+    return;
+  }
+  const nextEquipped = !current.equipped;
+  if (nextEquipped) {
+    const slot = current.slot || normalizeLssItemSlot(source?.equip?.slot, source);
+    if (!LSS_MULTI_ITEM_SLOTS.has(slot)) {
+      inventory.forEach((item, itemIndex) => {
+        if (itemIndex !== index && item.equipped && item.slot === slot) item.equipped = false;
+      });
+    }
+    if (slot === "main_hand" && itemUsesTwoHands(source)) {
+      inventory.forEach((item, itemIndex) => {
+        if (itemIndex !== index && item.equipped && item.slot === "off_hand") item.equipped = false;
+      });
+    }
+    if (slot === "off_hand") {
+      inventory.forEach((item, itemIndex) => {
+        if (itemIndex === index || !item.equipped || item.slot !== "main_hand") return;
+        if (itemUsesTwoHands(getLssInventoryItemSource(item))) item.equipped = false;
+      });
+    }
+    current.slot = slot;
+  }
+  current.equipped = nextEquipped;
+  inventory[index] = current;
+  saveLssInventory(inventory, nextEquipped ? `${current.name} экипирован` : `${current.name} снят`);
+}
+
+function toggleLssItemAttuned(instanceId) {
+  const inventory = getLssInventory(LSS_STATE.profile);
+  const index = inventory.findIndex((item) => item.instance_id === instanceId);
+  if (index < 0) return;
+  const current = inventory[index];
+  const source = getLssInventoryItemSource(current);
+  if (!source?.attunement_required) {
+    showToast("Этот предмет не требует настройки");
+    return;
+  }
+  const nextAttuned = !current.attuned;
+  if (nextAttuned) {
+    const attunedCount = inventory.filter((item, itemIndex) => itemIndex !== index && item.attuned).length;
+    if (attunedCount >= 3) {
+      showToast("Лимит настройки: 3 предмета");
+      return;
+    }
+  }
+  current.attuned = nextAttuned;
+  inventory[index] = current;
+  saveLssInventory(inventory, nextAttuned ? `${current.name}: настройка завершена` : `${current.name}: настройка снята`);
+}
+
+function toggleLssItemAutomationApproval(instanceId) {
+  const inventory = getLssInventory(LSS_STATE.profile);
+  const index = inventory.findIndex((item) => item.instance_id === instanceId);
+  if (index < 0) return;
+  const current = inventory[index];
+  const source = getLssInventoryItemSource(current);
+  if (!lssItemRequiresParserReview(source)) {
+    showToast("Этот предмет не требует ручного подтверждения парсинга");
+    return;
+  }
+  current.automation_approved = !current.automation_approved;
+  inventory[index] = current;
+  saveLssInventory(
+    inventory,
+    current.automation_approved
+      ? `${current.name}: механика подтверждена для автоматизации`
+      : `${current.name}: автоматизация отключена`
+  );
+}
+
+function removeLssInventoryItem(instanceId) {
+  const inventory = getLssInventory(LSS_STATE.profile);
+  const current = inventory.find((item) => item.instance_id === instanceId);
+  if (!current) return;
+  if (!confirm(`Удалить предмет «${current.name}» из инвентаря?`)) return;
+  saveLssInventory(inventory.filter((item) => item.instance_id !== instanceId), `${current.name} удалён`);
+}
+
+function adjustLssItemCharge(instanceId, delta) {
+  const inventory = getLssInventory(LSS_STATE.profile);
+  const index = inventory.findIndex((item) => item.instance_id === instanceId);
+  if (index < 0) return;
+  const item = inventory[index];
+  if (!item.charges_max) return;
+  item.charges_current = clampNumber(item.charges_current + delta, 0, item.charges_max, item.charges_current);
+  inventory[index] = item;
+  saveLssInventory(inventory, `${item.name}: заряды ${item.charges_current}/${item.charges_max}`);
+}
+
+function getPersistentMagicBonuses(source) {
+  const bonuses = normalizeArray(source?.mechanics?.bonuses || []);
+  return bonuses.filter((bonus) => {
+    if (!bonus || typeof bonus !== "object") return false;
+    const text = String(bonus.source_text || "").toLowerCase();
+    if (bonus.type === "attack_and_damage") return true;
+    if (bonus.type === "armor_class") {
+      return /пока\s+(?:вы\s+)?носите|пока\s+(?:вы\s+)?держите|этот\s+доспех|этот\s+щит/.test(text);
+    }
+    return false;
+  }).map((bonus) => ({ ...bonus, value: toNumber(bonus.value, 0) }));
+}
+
+function lssItemRequiresParserReview(source) {
+  return Boolean(source?.flags?.requires_review || source?.review?.needs_review);
+}
+
+function isLssItemAutomationApproved(instance, source) {
+  return !lssItemRequiresParserReview(source) || Boolean(instance?.automation_approved);
+}
+
+function isLssItemEffectActive(instance, source) {
+  if (!instance?.equipped) return false;
+  if (source?.attunement_required && !instance.attuned) return false;
+  // Parsed magic items remain readable cards, but their numeric effects do not
+  // silently change AC/attacks until the user confirms this particular item.
+  if (!isLssItemAutomationApproved(instance, source)) return false;
+  return true;
+}
+
+function calculateLssArmorAc(profile, source) {
+  const armor = source?.armor;
+  if (!armor || normalizeLssItemSlot(source?.equip?.slot, source) === "off_hand") return null;
+  const dex = getStatModifier(profile, "dex");
+  if (Number.isFinite(Number(armor.armor_class))) return Number(armor.armor_class);
+  const text = String(armor.armor_class_text || "").replace(/ё/g, "е").toLowerCase();
+  const base = Number((text.match(/\d+/) || [])[0]);
+  if (!Number.isFinite(base)) return null;
+  if (/модификатор\s+лов/.test(text)) {
+    const dexPart = /макс\.?\s*2|max\.?\s*2/.test(text) ? Math.min(2, dex) : dex;
+    return base + dexPart;
+  }
+  return base;
+}
+
+function inferLssWeaponAbility(profile, source) {
+  const weapon = source?.weapon || {};
+  const role = String(weapon.combat_role || "").toLowerCase();
+  const properties = normalizeArray(weapon.properties || []).map((value) => String(value).toLowerCase());
+  if (role === "ranged" || properties.includes("ammunition") || properties.includes("range")) return "dex";
+  if (properties.includes("finesse")) return getStatModifier(profile, "dex") >= getStatModifier(profile, "str") ? "dex" : "str";
+  return "str";
+}
+
+function hasLssItemProficiency(profile, source) {
+  const group = String(source?.equip?.proficiency_group || source?.weapon?.proficiency_group || "").toLowerCase();
+  if (!group) return true;
+  const classGuide = getLssClassGuide(unwrapValue(profile?.info?.charClass, ""));
+  const classText = `${classGuide?.weapons || ""} ${classGuide?.armor || ""}`.toLowerCase();
+  const manualText = getRichTextPlainLines(profile?.prof?.value?.data || profile?.prof?.value || profile?.prof).join(" ").toLowerCase();
+  const explicit = normalizeArray(profile?.item_proficiencies || profile?.proficiencies || []).map((value) => String(value).toLowerCase());
+  const haystack = `${classText} ${manualText} ${explicit.join(" ")}`;
+  if (group === "simple") return /прост/.test(haystack) || /все\s+оруж/.test(haystack);
+  if (group === "martial") return /воинск/.test(haystack) || /все\s+оруж/.test(haystack);
+  if (group === "shield") return /щит/.test(haystack);
+  if (/legkaya|light/.test(group)) return /легк/.test(haystack) || /все\s+доспех/.test(haystack);
+  if (/srednyaya|medium/.test(group)) return /средн/.test(haystack) || /все\s+доспех/.test(haystack);
+  if (/tyazhelaya|heavy/.test(group)) return /тяжел|тяжёл/.test(haystack) || /все\s+доспех/.test(haystack);
+  return haystack.includes(group) || haystack.includes(String(source?.name || "").toLowerCase());
+}
+
+function compileLssCatalogWeapon(profile, instance, source) {
+  if (!source?.weapon || !instance?.equipped || !isLssItemEffectActive(instance, source)) return null;
+  const ability = inferLssWeaponAbility(profile, source);
+  const abilityMod = getStatModifier(profile, ability);
+  const proficient = hasLssItemProficiency(profile, source);
+  const proficiencyBonus = proficient ? getProficiencyBonus(profile) : 0;
+  const magicBonus = getPersistentMagicBonuses(source)
+    .filter((bonus) => bonus.type === "attack_and_damage")
+    .reduce((best, bonus) => Math.max(best, toNumber(bonus.value, 0)), 0);
+  const damage = source.weapon.damage || {};
+  const baseDice = String(damage.dice || "").replace(/(\d)\s*[кК]\s*(\d)/g, "$1d$2").toLowerCase();
+  const damageBonus = abilityMod + magicBonus;
+  const range = source.weapon.range;
+  const attackType = String(source.weapon.combat_role || "").toLowerCase() === "ranged" || range ? "ranged" : "melee";
+  return {
+    id: instance.instance_id,
+    catalog_id: source.id,
+    name: source.name,
+    ability,
+    proficient,
+    proficiency_group: source.equip?.proficiency_group || source.weapon?.proficiency_group || "",
+    attack_bonus: abilityMod + proficiencyBonus + magicBonus,
+    formula: baseDice ? `${baseDice}${damageBonus > 0 ? `+${damageBonus}` : damageBonus < 0 ? damageBonus : ""}` : "",
+    damage_type: damage.type || damage.type_key || "",
+    damage_raw: damage.raw || baseDice,
+    formula_valid: Boolean(baseDice),
+    attack_type: attackType,
+    range: range ? `${range.normal_ft || ""}${range.long_ft ? `/${range.long_ft}` : ""} ft` : "5 ft",
+    properties: normalizeArray(source.weapon.properties || []),
+    magic_bonus: magicBonus,
+    source_type: "item",
+    source_id: source.id,
+    source_name: source.name,
+    item_instance_id: instance.instance_id,
+  };
+}
+
+function compileLssItemSources(profile) {
+  const inventory = getLssInventory(profile);
+  const compiledItems = [];
+  const passives = [];
+  const actions = [];
+  const warnings = [];
+  const acSources = [];
+  const weaponActions = [];
+  let bodyArmorAc = null;
+  let bodyArmorName = "";
+  let shieldBonus = 0;
+  let persistentAcBonus = 0;
+
+  inventory.forEach((instance) => {
+    const source = getLssInventoryItemSource(instance);
+    const active = isLssItemEffectActive(instance, source);
+    const attunementBlocked = Boolean(instance.equipped && source?.attunement_required && !instance.attuned);
+    const reviewBlocked = Boolean(instance.equipped && lssItemRequiresParserReview(source) && !instance.automation_approved);
+    const slot = instance.slot || normalizeLssItemSlot(source?.equip?.slot, source);
+    const persistentBonuses = getPersistentMagicBonuses(source);
+    const itemRecord = {
+      instance_id: instance.instance_id,
+      catalog_id: source?.id || instance.catalog_id || "",
+      name: instance.name || source?.name || "Предмет",
+      quantity: instance.quantity,
+      equipped: Boolean(instance.equipped),
+      attuned: Boolean(instance.attuned),
+      attunement_required: Boolean(source?.attunement_required),
+      active,
+      slot,
+      rarity: source?.rarity || "common",
+      rarity_display: source?.rarity_display || source?.rarity || "Обычный",
+      source_family: source?.source_family || "",
+      charges_current: instance.charges_current,
+      charges_max: instance.charges_max,
+      review_required: lssItemRequiresParserReview(source),
+      automation_approved: Boolean(instance.automation_approved),
+      automation_blocked: reviewBlocked,
+    };
+    compiledItems.push(itemRecord);
+    if (!source) {
+      warnings.push(`${itemRecord.name}: источник каталога не найден`);
+      return;
+    }
+    if (attunementBlocked) warnings.push(`${itemRecord.name}: экипирован, но не настроен`);
+    if (reviewBlocked) warnings.push(`${itemRecord.name}: числовая автоматика заблокирована до подтверждения парсинга`);
+    if (source?.equip?.requires_proficiency && instance.equipped && !hasLssItemProficiency(profile, source)) {
+      warnings.push(`${itemRecord.name}: владение не подтверждено`);
+    }
+    if (!active) return;
+
+    if (source.armor) {
+      const slotKey = normalizeLssItemSlot(source?.equip?.slot, source);
+      if (slotKey === "off_hand" || source.armor.ac_bonus) {
+        const bonus = Math.max(0, toNumber(source.armor.ac_bonus, 0));
+        shieldBonus += bonus;
+        if (bonus) acSources.push({ source_type: "item", source_id: source.id, source_name: source.name, type: "shield", value: bonus });
+      } else {
+        const ac = calculateLssArmorAc(profile, source);
+        if (Number.isFinite(ac) && (bodyArmorAc === null || ac > bodyArmorAc)) {
+          bodyArmorAc = ac;
+          bodyArmorName = source.name;
+        }
+      }
+    }
+
+    persistentBonuses.forEach((bonus) => {
+      if (bonus.type === "armor_class") {
+        persistentAcBonus += toNumber(bonus.value, 0);
+        acSources.push({ source_type: "item", source_id: source.id, source_name: source.name, type: "armor_class", value: toNumber(bonus.value, 0), raw: bonus.source_text || "" });
+      }
+    });
+
+    normalizeArray(source?.mechanics?.passives || []).forEach((passive, index) => passives.push({
+      id: `${instance.instance_id}:passive:${index}`,
+      source_type: "item",
+      source_id: source.id,
+      source_name: source.name,
+      name: passive.name || passive.title || `Пассивное свойство ${index + 1}`,
+      trigger: passive.trigger || "equipped_or_held",
+      effect: passive.effect || passive.source_text || "",
+      confidence: passive.confidence || "manual",
+      automation: "card",
+    }));
+    normalizeArray(source?.mechanics?.granted_actions || []).forEach((action, index) => actions.push({
+      id: `${instance.instance_id}:action:${index}`,
+      source_type: "item",
+      source_id: source.id,
+      source_name: source.name,
+      name: action.name || action.title || `Действие предмета ${index + 1}`,
+      activation: action.activation || "action",
+      trigger: action.trigger || "on_use",
+      target: action.target || "varies",
+      effect: action.effect || action.source_text || "",
+      damage: action.damage || null,
+      damage_dice: normalizeArray(action.damage_dice || []),
+      damage_type: action.damage_type || "",
+      confidence: action.confidence || "manual",
+      charges_current: instance.charges_current,
+      charges_max: instance.charges_max,
+      automation: "gm_confirm",
+    }));
+
+    const weapon = compileLssCatalogWeapon(profile, instance, source);
+    if (weapon) weaponActions.push(weapon);
+  });
+
+  if (bodyArmorAc !== null) acSources.unshift({ source_type: "item", source_id: "body-armor", source_name: bodyArmorName, type: "armor_base", value: bodyArmorAc });
+  const sheetAc = Math.max(0, toNumber(unwrapValue(profile?.vitality?.ac, 10), 10));
+  const calculatedAc = bodyArmorAc !== null ? bodyArmorAc + shieldBonus + persistentAcBonus : null;
+  const authoritative = Boolean(profile?.item_ac_authoritative && calculatedAc !== null);
+  const effectiveAc = authoritative ? calculatedAc : sheetAc;
+  const attunedCount = inventory.filter((item) => item.attuned).length;
+  if (attunedCount > 3) warnings.push(`Настроено ${attunedCount} предмета(ов): лимит 3`);
+
+  return {
+    inventory: compiledItems,
+    equipped_count: compiledItems.filter((item) => item.equipped).length,
+    active_count: compiledItems.filter((item) => item.active).length,
+    attuned_count: attunedCount,
+    attunement_limit: 3,
+    review_blocked_count: compiledItems.filter((item) => item.automation_blocked).length,
+    review_approved_count: compiledItems.filter((item) => item.review_required && item.automation_approved).length,
+    passives,
+    actions,
+    weapons: weaponActions,
+    ac: {
+      sheet: sheetAc,
+      calculated: calculatedAc,
+      effective: effectiveAc,
+      authoritative,
+      body_armor: bodyArmorName,
+      shield_bonus: shieldBonus,
+      persistent_bonus: persistentAcBonus,
+      sources: acSources,
+    },
+    warnings: Array.from(new Set(warnings)),
+    catalog_status: LSS_STATE.itemCatalogStatus,
+    catalog_count: LSS_STATE.itemCatalog.length,
+    catalog_sources: cloneData(LSS_STATE.itemCatalogSources || []),
+  };
+}
+
+function applyLssCalculatedEquipmentAc() {
+  if (!LSS_STATE.profile) return;
+  const compiled = compileLssItemSources(LSS_STATE.profile);
+  if (compiled.ac.calculated === null) {
+    showToast("Экипированный доспех не даёт полной формулы КД");
+    return;
+  }
+  const profile = cloneData(LSS_STATE.profile);
+  profile.vitality = profile.vitality || {};
+  profile.vitality.ac = preserveValueNode(profile.vitality.ac, compiled.ac.calculated);
+  profile.item_ac_authoritative = true;
+  setLssData(profile, { persistLocal: true, source: "manual" });
+  renderLSS();
+  showToast(`КД из экипировки применён: ${compiled.ac.calculated}`);
+}
+
+// ------------------------------------------------------------
+// 🧠 LEVEL 1–20 PROFILE COMPILER / IMPORT AUDIT
+// ------------------------------------------------------------
+// Этот слой не переписывает пользовательский лист. Он собирает безопасный
+// исполняемый профиль и отдельно отмечает места, где исходные данные требуют
+// подтверждения. Особенно важно для старых импортов: бонусы расы/подрасы не
+// применяются повторно без source_key, поэтому характеристики не задваиваются.
+
+const LSS_FULL_CASTER_SLOTS = {
+  1: [2], 2: [3], 3: [4, 2], 4: [4, 3], 5: [4, 3, 2],
+  6: [4, 3, 3], 7: [4, 3, 3, 1], 8: [4, 3, 3, 2], 9: [4, 3, 3, 3, 1],
+  10: [4, 3, 3, 3, 2], 11: [4, 3, 3, 3, 2, 1], 12: [4, 3, 3, 3, 2, 1],
+  13: [4, 3, 3, 3, 2, 1, 1], 14: [4, 3, 3, 3, 2, 1, 1],
+  15: [4, 3, 3, 3, 2, 1, 1, 1], 16: [4, 3, 3, 3, 2, 1, 1, 1],
+  17: [4, 3, 3, 3, 2, 1, 1, 1, 1], 18: [4, 3, 3, 3, 3, 1, 1, 1, 1],
+  19: [4, 3, 3, 3, 3, 2, 1, 1, 1], 20: [4, 3, 3, 3, 3, 2, 2, 1, 1],
+};
+
+const LSS_HALF_CASTER_SLOTS = {
+  1: [], 2: [2], 3: [3], 4: [3], 5: [4, 2], 6: [4, 2], 7: [4, 3],
+  8: [4, 3], 9: [4, 3, 2], 10: [4, 3, 2], 11: [4, 3, 3], 12: [4, 3, 3],
+  13: [4, 3, 3, 1], 14: [4, 3, 3, 1], 15: [4, 3, 3, 2], 16: [4, 3, 3, 2],
+  17: [4, 3, 3, 3, 1], 18: [4, 3, 3, 3, 1], 19: [4, 3, 3, 3, 2],
+  20: [4, 3, 3, 3, 2],
+};
+
+const LSS_ARTIFICER_SLOTS = {
+  1: [2], 2: [2], 3: [3], 4: [3], 5: [4, 2], 6: [4, 2], 7: [4, 3],
+  8: [4, 3], 9: [4, 3, 2], 10: [4, 3, 2], 11: [4, 3, 3], 12: [4, 3, 3],
+  13: [4, 3, 3, 1], 14: [4, 3, 3, 1], 15: [4, 3, 3, 2], 16: [4, 3, 3, 2],
+  17: [4, 3, 3, 3, 1], 18: [4, 3, 3, 3, 1], 19: [4, 3, 3, 3, 2],
+  20: [4, 3, 3, 3, 2],
+};
+
+const LSS_PACT_SLOTS = {
+  1: { slots: 1, level: 1 }, 2: { slots: 2, level: 1 }, 3: { slots: 2, level: 2 },
+  4: { slots: 2, level: 2 }, 5: { slots: 2, level: 3 }, 6: { slots: 2, level: 3 },
+  7: { slots: 2, level: 4 }, 8: { slots: 2, level: 4 }, 9: { slots: 2, level: 5 },
+  10: { slots: 2, level: 5 }, 11: { slots: 3, level: 5 }, 12: { slots: 3, level: 5 },
+  13: { slots: 3, level: 5 }, 14: { slots: 3, level: 5 }, 15: { slots: 3, level: 5 },
+  16: { slots: 3, level: 5 }, 17: { slots: 4, level: 5 }, 18: { slots: 4, level: 5 },
+  19: { slots: 4, level: 5 }, 20: { slots: 4, level: 5 },
+};
+
+function compactText(value) {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function normalizeLssRuntimeDamage(value) {
+  const raw = compactText(unwrapValue(value, ""));
+  if (!raw) return { raw: "", formula: "", damage_type: "", valid: false };
+  const normalized = raw
+    .replace(/(\d)\s*[кК]\s*(\d)/g, "$1d$2")
+    .replace(/[×хХ]/g, "x")
+    .replace(/\s*([+-])\s*/g, "$1")
+    .trim();
+  const formulaMatch = normalized.match(/\b(\d+d\d+(?:[+-]\d+)?)\b/i);
+  const formula = formulaMatch?.[1]?.toLowerCase() || "";
+  const tail = formulaMatch ? normalized.slice((formulaMatch.index || 0) + formulaMatch[0].length).trim() : "";
+  return {
+    raw,
+    formula,
+    damage_type: tail.replace(/^[,;:\-–—]+\s*/, ""),
+    valid: Boolean(formula),
+  };
+}
+
+function normalizeLssConditionList(profile) {
+  const values = [profile?.conditions, profile?.vitality?.conditions, profile?.active_conditions]
+    .flatMap((value) => Array.isArray(value) ? value : (value ? String(value).split(/[,;]+/) : []))
+    .map((value) => compactText(unwrapValue(value, "")))
+    .filter(Boolean);
+  return Array.from(new Set(values));
+}
+
+
+// ------------------------------------------------------------
+// 🧬 STRUCTURED MULTICLASS CONTRACT
+// ------------------------------------------------------------
+// Каноническая форма хранится в profile.class_progression. Старое текстовое
+// поле info.multiclass поддерживается только как импортный fallback.
+// Один и тот же класс нельзя добавлять дважды: при нормализации его уровни
+// объединяются, а audit сообщает о дубликате.
+
+const LSS_THIRD_CASTER_SLOTS = {
+  1: [], 2: [], 3: [2], 4: [3], 5: [3], 6: [3], 7: [4, 2],
+  8: [4, 2], 9: [4, 2], 10: [4, 3], 11: [4, 3], 12: [4, 3],
+  13: [4, 3, 2], 14: [4, 3, 2], 15: [4, 3, 2], 16: [4, 3, 3],
+  17: [4, 3, 3], 18: [4, 3, 3], 19: [4, 3, 3, 1], 20: [4, 3, 3, 1],
+};
+
+function getLssClassGuideByAny(value) {
+  return getLssClassGuide(value) || getRulesClassList().find((guide) => {
+    const needle = normalizeGuideLookup(value);
+    return needle && [guide?.id, guide?.label, ...(guide?.aliases || [])].some((item) => normalizeGuideLookup(item) === needle);
+  }) || null;
+}
+
+function normalizeLssClassProgressionEntry(raw, index = 0) {
+  const source = raw && typeof raw === "object" ? raw : { class_name: raw };
+  const requestedClass = compactText(source.class_id || source.class_name || source.name || source.label || "");
+  const guide = getLssClassGuideByAny(requestedClass);
+  const className = guide?.label || requestedClass;
+  const classId = guide?.id || normalizeGuideLookup(requestedClass);
+  const level = clampNumber(source.level ?? source.class_level ?? 1, 1, 20, 1);
+  const requestedSubclass = compactText(source.subclass_name || source.subclass || source.subclass_id || "");
+  const subclassGuide = guide ? getLssSubclassGuide(guide.label, requestedSubclass) : null;
+  return {
+    id: compactText(source.id || `class-row-${index + 1}`),
+    class_id: classId,
+    class_name: className,
+    level,
+    subclass_id: subclassGuide?.id || compactText(source.subclass_id || ""),
+    subclass_name: subclassGuide?.label || requestedSubclass,
+    is_starting_class: Boolean(source.is_starting_class || source.starting || index === 0),
+    source: compactText(source.source || "lss_constructor"),
+    resolved: Boolean(guide?.id),
+  };
+}
+
+function parseLegacyLssMulticlassText(profile) {
+  const raw = compactText(unwrapValue(profile?.info?.multiclass, ""));
+  if (!raw) return [];
+  return raw.split(/\s*(?:\/|;|\||\+)\s*/).map((chunk, index) => {
+    const value = compactText(chunk);
+    if (!value) return null;
+    const levelMatch = value.match(/(?:^|\s)(\d{1,2})\s*(?:ур(?:ов(?:ень|ня|ней)?)?\.?|lvl|level)?\s*$/i);
+    const level = levelMatch ? clampNumber(levelMatch[1], 1, 20, 1) : 1;
+    let body = levelMatch ? compactText(value.slice(0, levelMatch.index)) : value;
+    let subclassName = "";
+    const subclassMatch = body.match(/\(([^)]+)\)\s*$/);
+    if (subclassMatch) {
+      subclassName = compactText(subclassMatch[1]);
+      body = compactText(body.slice(0, subclassMatch.index));
+    }
+    return normalizeLssClassProgressionEntry({
+      id: `legacy-class-row-${index + 1}`,
+      class_name: body,
+      subclass_name: subclassName,
+      level,
+      source: "legacy_multiclass_text",
+      is_starting_class: index === 0,
+    }, index);
+  }).filter(Boolean);
+}
+
+function getLssClassProgressionContract(profile) {
+  const info = profile?.info || {};
+  const enabled = Boolean(unwrapValue(info.multiclassEnabled, false));
+  const sheetLevel = clampNumber(unwrapValue(info.level, 1), 1, 20, 1);
+  const primaryClassName = compactText(unwrapValue(info.charClass, ""));
+  const primarySubclassName = compactText(unwrapValue(info.charSubclass, ""));
+  const structured = Array.isArray(profile?.class_progression) ? profile.class_progression : [];
+  const sourceRows = structured.length ? structured : (enabled ? parseLegacyLssMulticlassText(profile) : []);
+  const normalizedSource = sourceRows.map(normalizeLssClassProgressionEntry).filter((row) => row.class_name || row.class_id);
+  const primaryGuide = getLssClassGuideByAny(primaryClassName);
+  const primaryId = primaryGuide?.id || normalizeGuideLookup(primaryClassName);
+  const duplicateIds = [];
+  const unknownRows = normalizedSource.filter((row) => !row.resolved).map((row) => row.class_name || row.class_id);
+
+  if (!enabled) {
+    const only = normalizeLssClassProgressionEntry({
+      id: "class-row-primary",
+      class_id: primaryId,
+      class_name: primaryGuide?.label || primaryClassName,
+      subclass_name: primarySubclassName,
+      level: sheetLevel,
+      is_starting_class: true,
+      source: structured.length ? "class_progression" : "single_class",
+    }, 0);
+    return {
+      enabled: false,
+      source: structured.length ? "class_progression_disabled" : "single_class",
+      rows: only.class_name ? [only] : [],
+      total_level: sheetLevel,
+      sheet_level: sheetLevel,
+      level_mismatch: false,
+      duplicate_class_ids: [],
+      unknown_rows: only.resolved || !only.class_name ? [] : [only.class_name],
+      legacy_text: "",
+    };
+  }
+
+  let rows = normalizedSource;
+  let primaryIndex = rows.findIndex((row) => row.class_id === primaryId || normalizeGuideLookup(row.class_name) === normalizeGuideLookup(primaryClassName));
+  if (primaryIndex < 0 && primaryClassName) {
+    const extras = rows.reduce((sum, row) => sum + row.level, 0);
+    rows.unshift(normalizeLssClassProgressionEntry({
+      id: "class-row-primary",
+      class_id: primaryId,
+      class_name: primaryGuide?.label || primaryClassName,
+      subclass_name: primarySubclassName,
+      level: Math.max(1, sheetLevel - extras),
+      is_starting_class: true,
+      source: structured.length ? "class_progression_primary_recovered" : "legacy_primary_recovered",
+    }, 0));
+    primaryIndex = 0;
+  }
+
+  rows = rows.map((row, index) => ({
+    ...row,
+    is_starting_class: index === primaryIndex || Boolean(row.is_starting_class && primaryIndex < 0),
+    subclass_name: index === primaryIndex && primarySubclassName ? primarySubclassName : row.subclass_name,
+  }));
+  if (rows.length && !rows.some((row) => row.is_starting_class)) rows[0].is_starting_class = true;
+
+  const merged = [];
+  const byClass = new Map();
+  rows.forEach((row) => {
+    const key = row.class_id || normalizeGuideLookup(row.class_name);
+    if (!key) return;
+    if (!byClass.has(key)) {
+      const copy = { ...row };
+      byClass.set(key, copy);
+      merged.push(copy);
+      return;
+    }
+    duplicateIds.push(key);
+    const target = byClass.get(key);
+    target.level = clampNumber(target.level + row.level, 1, 20, target.level);
+    target.is_starting_class = target.is_starting_class || row.is_starting_class;
+    if (!target.subclass_name && row.subclass_name) {
+      target.subclass_name = row.subclass_name;
+      target.subclass_id = row.subclass_id;
+    }
+  });
+
+  merged.sort((a, b) => Number(b.is_starting_class) - Number(a.is_starting_class));
+  if (merged.length) {
+    merged.forEach((row, index) => { row.is_starting_class = index === 0; });
+  }
+  const totalLevel = merged.reduce((sum, row) => sum + row.level, 0);
+  const legacyText = merged.map((row) => `${row.class_name}${row.subclass_name ? ` (${row.subclass_name})` : ""} ${row.level}`).join(" / ");
+  return {
+    enabled: true,
+    source: structured.length ? "class_progression" : "legacy_multiclass_text",
+    rows: merged,
+    total_level: totalLevel || sheetLevel,
+    sheet_level: sheetLevel,
+    level_mismatch: Boolean(totalLevel && totalLevel !== sheetLevel),
+    duplicate_class_ids: Array.from(new Set(duplicateIds)),
+    unknown_rows: Array.from(new Set(unknownRows)),
+    legacy_text: legacyText,
+  };
+}
+
+function getLssStructuredTotalLevel(profile) {
+  const contract = getLssClassProgressionContract(profile);
+  return clampNumber(contract.total_level || unwrapValue(profile?.info?.level, 1), 1, 20, 1);
+}
+
+function getLssMulticlassRequirementResult(profile, row) {
+  const guide = getLssClassGuideByAny(row?.class_id || row?.class_name);
+  if (!guide) return { ok: false, text: "класс не найден в rules", rules: [] };
+  const result = evaluateMulticlassRule(profile, guide.id);
+  return { ...result, class_id: guide.id, class_name: guide.label };
+}
+
+function getLssCasterKind(row) {
+  const guide = row?.guide || getLssClassGuideByAny(row?.class_id || row?.class_name);
+  const id = String(guide?.id || row?.class_id || "").toLowerCase();
+  const subclassId = normalizeGuideLookup(row?.subclass_id || row?.subclass_name || "");
+  if (id === "warlock") return "pact";
+  if (id === "artificer") return "artificer";
+  if (["paladin", "ranger"].includes(id)) return "half";
+  if ((id === "fighter" && /misticheskiy_rytsar|мистический рыцарь|eldritch knight/.test(subclassId)) ||
+      (id === "rogue" && /arcane trickster|мистический ловкач|чародейский плут/.test(subclassId))) return "third";
+  if (guide?.spellcasting) return "full";
+  return "none";
+}
+
+function slotsArrayToRows(row = []) {
+  return normalizeArray(row).map((total, index) => ({ level: index + 1, total: Number(total || 0) })).filter((slot) => slot.total > 0);
+}
+
+function getExpectedSpellSlotsForProgression(contract) {
+  const rows = normalizeArray(contract?.rows).map((row) => ({ ...row, guide: getLssClassGuideByAny(row.class_id || row.class_name) }));
+  const contributors = rows.map((row) => ({ ...row, caster_kind: getLssCasterKind(row) })).filter((row) => row.caster_kind !== "none");
+  const pactRow = contributors.find((row) => row.caster_kind === "pact");
+  const normalCasters = contributors.filter((row) => row.caster_kind !== "pact");
+  let slots = [];
+  let casterLevel = 0;
+  let type = "none";
+  let usesMulticlassTable = false;
+
+  if (normalCasters.length === 1) {
+    const row = normalCasters[0];
+    const lvl = clampNumber(row.level, 1, 20, 1);
+    if (row.caster_kind === "third") {
+      type = "third";
+      slots = slotsArrayToRows(LSS_THIRD_CASTER_SLOTS[lvl] || []);
+    } else {
+      const single = getExpectedSingleClassSlots(row.guide, lvl);
+      type = single.type;
+      slots = normalizeArray(single.slots);
+    }
+  } else if (normalCasters.length > 1) {
+    usesMulticlassTable = true;
+    type = "multiclass";
+    casterLevel = normalCasters.reduce((sum, row) => {
+      if (row.caster_kind === "full") return sum + row.level;
+      if (row.caster_kind === "half") return sum + Math.floor(row.level / 2);
+      if (row.caster_kind === "artificer") return sum + Math.ceil(row.level / 2);
+      if (row.caster_kind === "third") return sum + Math.floor(row.level / 3);
+      return sum;
+    }, 0);
+    slots = slotsArrayToRows(LSS_FULL_CASTER_SLOTS[clampNumber(casterLevel, 0, 20, 0)] || []);
+  }
+
+  const pact = pactRow ? { ...(LSS_PACT_SLOTS[clampNumber(pactRow.level, 1, 20, 1)] || {}), class_id: pactRow.class_id, class_level: pactRow.level } : null;
+  if (!normalCasters.length && pact) type = "pact";
+  if (normalCasters.length && pact) type = `${type}+pact`;
+  return {
+    type,
+    slots,
+    pact,
+    caster_level: casterLevel || null,
+    uses_multiclass_table: usesMulticlassTable,
+    contributors: contributors.map((row) => ({
+      class_id: row.guide?.id || row.class_id,
+      class_name: row.guide?.label || row.class_name,
+      class_level: row.level,
+      caster_kind: row.caster_kind,
+      ability: row.guide?.spellAbility || row.guide?.raw?.spellcasting?.ability || "",
+    })),
+  };
+}
+
+function getActualLssPactSlot(profile) {
+  const raw = profile?.spellsPact;
+  if (!raw || typeof raw !== "object") return null;
+  const total = Math.max(0, toNumber(unwrapValue(raw.slots ?? raw.total ?? raw.value, 0), 0));
+  const filled = Math.max(0, toNumber(unwrapValue(raw.filled ?? raw.used, 0), 0));
+  const level = Math.max(1, toNumber(unwrapValue(raw.level ?? raw.slot_level, 1), 1));
+  return total ? { total, filled, level } : null;
+}
+
+function getLssClassProgressionDisplay(contract) {
+  return normalizeArray(contract?.rows).map((row) => `${row.class_name} ${row.level}${row.subclass_name ? ` • ${row.subclass_name}` : ""}`).join(" / ");
+}
+
+function getExpectedSingleClassSlots(classGuide, level) {
+  if (!classGuide?.spellcasting) return { type: "none", slots: [], pact: null };
+  const classId = String(classGuide.id || "").toLowerCase();
+  const lvl = clampNumber(level, 1, 20, 1);
+  if (classId === "warlock") {
+    return { type: "pact", slots: [], pact: LSS_PACT_SLOTS[lvl] || null };
+  }
+  let row = [];
+  let type = "full";
+  if (["paladin", "ranger"].includes(classId)) {
+    type = "half";
+    row = LSS_HALF_CASTER_SLOTS[lvl] || [];
+  } else if (classId === "artificer") {
+    type = "artificer";
+    row = LSS_ARTIFICER_SLOTS[lvl] || [];
+  } else {
+    row = LSS_FULL_CASTER_SLOTS[lvl] || [];
+  }
+  return {
+    type,
+    slots: row.map((total, index) => ({ level: index + 1, total })),
+    pact: null,
+  };
+}
+
+function getActualLssSlotMap(profile) {
+  const result = {};
+  getSpellSlots(profile).forEach((slot) => {
+    result[String(slot.level)] = { total: Number(slot.total || 0), filled: Number(slot.filled || 0) };
+  });
+  return result;
+}
+
+function getLssProgressionFeatures(classGuide, level) {
+  const rows = getClassFeaturesUpToLevel(classGuide, level);
+  return rows.flatMap((row) => (row.features || []).map((name) => ({
+    source_type: "class",
+    source_id: classGuide?.id || "",
+    source_name: classGuide?.label || "Класс",
+    level: Number(row.level || 1),
+    name: compactText(name),
+    confidence: "table_row",
+  }))).filter((item) => item.name && !/^[—-]+$/.test(item.name));
+}
+
+function getLssSubclassProgressionFeatures(subclassGuide, level) {
+  const rows = getSubclassFeaturesUpToLevel(subclassGuide, level);
+  return rows.flatMap((row) => (row.features || []).map((feature) => ({
+    source_type: "subclass",
+    source_id: subclassGuide?.id || "",
+    source_name: subclassGuide?.label || "Подкласс",
+    level: Number(row.level || 1),
+    name: compactText(typeof feature === "string" ? feature : (feature?.name || feature?.title || feature?.label || "")),
+    raw: typeof feature === "object" ? (feature.raw || feature.text || feature.description || "") : "",
+    confidence: "parsed_subclass",
+  }))).filter((item) => item.name && !/^[—-]+$/.test(item.name));
+}
+
+function getLssSafeSourceBonusMap(profile) {
+  const info = profile?.info || {};
+  const className = unwrapValue(info.charClass, "");
+  const raceName = unwrapValue(info.race, "");
+  const sources = [
+    ["race", getLssRaceGuide(raceName)],
+    ["subrace", getLssSubraceGuide(raceName, unwrapValue(info.subrace, ""))],
+    ["background", getLssBackgroundGuide(unwrapValue(info.background, ""))],
+    ["subclass", getLssSubclassGuide(className, unwrapValue(info.charSubclass, ""))],
+  ];
+  const records = [];
+  const bySource = {};
+  sources.forEach(([sourceType, guide]) => {
+    const bonuses = normalizeAbilityBonusMap(getGuideAbilityBonuses(guide));
+    if (!hasAbilityBonuses(bonuses)) return;
+    bySource[sourceType] = bonuses;
+    records.push({
+      source_type: sourceType,
+      source_id: guide?.id || "",
+      source_name: guide?.label || sourceType,
+      bonuses,
+      source_key: `${sourceType}:${guide?.id || normalizeGuideLookup(guide?.label || "unknown")}:ability-bonus`,
+      confidence: guide?.reviewFlags?.length ? "review" : "structured",
+      review_flags: normalizeArray(guide?.reviewFlags || []),
+    });
+  });
+  const lineage = mergeLineageAbilityBonusMaps(bySource.race || {}, bySource.subrace || {});
+  const total = mergeAbilityBonusMaps(lineage, bySource.background || {}, bySource.subclass || {});
+  return { total, records };
+}
+
+function getLssRulesDataContractSnapshot() {
+  const rules = getLssRules();
+  const buildReport = rules?.build_report || {};
+  const races = Object.values(rules?.races || {});
+  const classCount = Object.keys(rules?.classes || {}).length;
+  const raceCount = races.length;
+  const backgroundCount = Object.keys(rules?.backgrounds || {}).length;
+  const featCount = Object.keys(rules?.feats || {}).length || getLssFeatList().length;
+  const spellCount = Object.keys(rules?.spells || {}).length;
+  const subraceCount = races.reduce((sum, race) => sum + normalizeArray(race?.subrace_options).length, 0);
+  const unassignedTraitCount = races.reduce((sum, race) => sum + normalizeArray(race?.subrace_unassigned_traits).length, 0);
+  const reviewedItems = normalizeArray(LSS_STATE.itemCatalog).filter((item) => lssItemRequiresParserReview(item)).length;
+  return {
+    loaded: Boolean(rules),
+    source: LSS_STATE.constructorRulesSource,
+    schema_version: rules?.schema_version || "",
+    generated_at: rules?.generated_at || "",
+    classes: classCount,
+    races: raceCount,
+    subraces: subraceCount,
+    backgrounds: backgroundCount,
+    feats: featCount,
+    spells: spellCount,
+    parser_warnings: toNumber(buildReport.warning_count, normalizeArray(buildReport.warnings).length),
+    unassigned_subrace_traits: unassignedTraitCount,
+    items: LSS_STATE.itemCatalog.length,
+    items_requiring_review: reviewedItems,
+  };
+}
+
+function getLssGrantAutomation(grant) {
+  const type = String(grant?.type || "feature");
+  const confidence = String(grant?.confidence || grant?.candidate_confidence || "").toLowerCase();
+  const flags = normalizeArray(grant?.review_flags || grant?.flags);
+  if (flags.length || /low|candidate|review/.test(confidence)) return "gm_confirm";
+  const autoTypes = new Set([
+    "ability_bonus", "saving_throw_proficiency", "skill_proficiency",
+    "armor_proficiency", "weapon_proficiency", "tool_proficiency",
+    "resistance", "immunity", "vision", "speed", "movement", "language",
+  ]);
+  if (autoTypes.has(type) && !/display_only/.test(confidence)) return "auto";
+  if (/display_only/.test(confidence) || type === "feature") return "card";
+  return "gm_confirm";
+}
+
+function compileLssGrantEffects(guide, sourceType, level = 20) {
+  if (!guide) return [];
+  const sourceId = guide.id || normalizeGuideLookup(guide.label || sourceType);
+  return getGuideSourceGrants(guide).filter((grant) => {
+    const grantLevel = toNumber(grant?.level, 0);
+    return !grantLevel || grantLevel <= level;
+  }).map((grant, index) => ({
+    id: `${sourceType}:${sourceId}:${grant.id || normalizeGuideLookup(grant.name || grant.type || index)}:${index}`,
+    source_type: sourceType,
+    source_id: sourceId,
+    source_name: guide.label || sourceType,
+    type: grant.type || "feature",
+    name: compactText(grant.name || grant.value || grant.type || "Особенность"),
+    level: toNumber(grant.level, null),
+    ability: grant.ability || "",
+    value: grant.value ?? null,
+    raw: compactText(grant.raw || grant.text || grant.text_preview || ""),
+    confidence: grant.confidence || grant.candidate_confidence || "unknown",
+    review_flags: normalizeArray(grant.review_flags || grant.flags),
+    automation: getLssGrantAutomation(grant),
+  }));
+}
+
+function compileLssFeatSources(profile, level = 1) {
+  return normalizeArray(profile?.feats).map((record, index) => {
+    const feat = getLssFeatByValue(record?.feat_id || record?.id || record?.name || "");
+    const grants = feat ? normalizeArray(feat.sourceGrants || feat.raw?.source_grants) : [];
+    return {
+      id: record?.feat_id || record?.id || feat?.id || `feat-${index + 1}`,
+      name: feat?.label || record?.name || "Неизвестная черта",
+      source_key: record?.source_key || "",
+      level: toNumber(record?.level, null),
+      resolved: Boolean(feat),
+      requirements: normalizeArray(feat?.requirements || []),
+      review_required: Boolean(feat && (normalizeArray(feat.reviewFlags || feat.raw?.review_flags).length || grants.some((grant) => getLssGrantAutomation(grant) !== "auto"))),
+      effects: grants.map((grant, grantIndex) => ({
+        id: `feat:${feat?.id || index}:${grant.id || grantIndex}`,
+        source_type: "feat",
+        source_id: feat?.id || record?.feat_id || "",
+        source_name: feat?.label || record?.name || "Черта",
+        type: grant.type || "feat_rule",
+        name: compactText(grant.name || grant.value || grant.type || "Правило черты"),
+        level: toNumber(record?.level, null),
+        raw: compactText(grant.raw || grant.text || ""),
+        confidence: grant.confidence || "unknown",
+        automation: getLssGrantAutomation(grant),
+      })),
+    };
+  });
+}
+
+function compileLssSourceEffectContract(profile, guides, level, classFeatures, subclassFeatures) {
+  const featSources = compileLssFeatSources(profile, level);
+  const effects = [
+    ...compileLssGrantEffects(guides.classGuide, "class", level),
+    ...compileLssGrantEffects(guides.subclassGuide, "subclass", level),
+    ...compileLssGrantEffects(guides.raceGuide, "race", level),
+    ...compileLssGrantEffects(guides.subraceGuide, "subrace", level),
+    ...compileLssGrantEffects(guides.backgroundGuide, "background", level),
+    ...featSources.flatMap((feat) => feat.effects),
+    ...normalizeArray(classFeatures).map((feature, index) => ({
+      id: `class-feature:${guides.classGuide?.id || "class"}:${feature.level}:${index}`,
+      ...feature,
+      type: "class_feature",
+      automation: "card",
+    })),
+    ...normalizeArray(subclassFeatures).map((feature, index) => ({
+      id: `subclass-feature:${guides.subclassGuide?.id || "subclass"}:${feature.level}:${index}`,
+      ...feature,
+      type: "subclass_feature",
+      automation: "card",
+    })),
+  ];
+  const deduped = [];
+  const seen = new Set();
+  effects.forEach((effect) => {
+    const key = [effect.source_type, effect.source_id, effect.type, normalizeGuideLookup(effect.name), effect.level || ""].join("|");
+    if (seen.has(key)) return;
+    seen.add(key);
+    deduped.push(effect);
+  });
+  return {
+    all: deduped,
+    auto: deduped.filter((effect) => effect.automation === "auto"),
+    gm_confirm: deduped.filter((effect) => effect.automation === "gm_confirm"),
+    cards: deduped.filter((effect) => effect.automation === "card"),
+    feats: featSources,
+    by_type: deduped.reduce((acc, effect) => {
+      const key = effect.type || "feature";
+      (acc[key] ||= []).push(effect);
+      return acc;
+    }, {}),
+  };
+}
+
+function compileLssProgressionSourceEffectContract(profile, classRows, guides) {
+  const featSources = compileLssFeatSources(profile, classRows.reduce((sum, row) => sum + row.level, 0));
+  const effects = [
+    ...compileLssGrantEffects(guides.raceGuide, "race", 20),
+    ...compileLssGrantEffects(guides.subraceGuide, "subrace", 20),
+    ...compileLssGrantEffects(guides.backgroundGuide, "background", 20),
+    ...featSources.flatMap((feat) => feat.effects),
+  ];
+  classRows.forEach((row) => {
+    effects.push(...compileLssGrantEffects(row.guide, "class", row.level));
+    effects.push(...compileLssGrantEffects(row.subclassGuide, "subclass", row.level));
+    row.classFeatures.forEach((feature, index) => effects.push({
+      id: `class-feature:${row.class_id}:${feature.level}:${index}`,
+      ...feature,
+      source_id: row.class_id,
+      source_name: row.class_name,
+      type: "class_feature",
+      automation: "card",
+    }));
+    row.subclassFeatures.forEach((feature, index) => effects.push({
+      id: `subclass-feature:${row.subclass_id || row.class_id}:${feature.level}:${index}`,
+      ...feature,
+      source_id: row.subclass_id || row.class_id,
+      source_name: row.subclass_name || row.class_name,
+      type: "subclass_feature",
+      automation: "card",
+    }));
+  });
+  const deduped = [];
+  const seen = new Set();
+  effects.forEach((effect) => {
+    const key = [effect.source_type, effect.source_id, effect.type, normalizeGuideLookup(effect.name), effect.level || ""].join("|");
+    if (seen.has(key)) return;
+    seen.add(key);
+    deduped.push(effect);
+  });
+  return {
+    all: deduped,
+    auto: deduped.filter((effect) => effect.automation === "auto"),
+    gm_confirm: deduped.filter((effect) => effect.automation === "gm_confirm"),
+    cards: deduped.filter((effect) => effect.automation === "card"),
+    feats: featSources,
+    by_type: deduped.reduce((acc, effect) => {
+      const key = effect.type || "feature";
+      (acc[key] ||= []).push(effect);
+      return acc;
+    }, {}),
+  };
+}
+
+function getLssProgressionAttacksPerAction(classRows) {
+  return Math.max(1, ...normalizeArray(classRows).map((row) => getLssAttacksPerAction(row.guide, row.classFeatures)));
+}
+
+function getLssAttacksPerAction(classGuide, classFeatures = []) {
+  const names = normalizeArray(classFeatures).map((feature) => normalizeGuideLookup(feature?.name || feature));
+  const fighter = String(classGuide?.id || "") === "fighter";
+  if (fighter && names.some((name) => /дополнительная атака 3|extra attack 3/.test(name))) return 4;
+  if (fighter && names.some((name) => /дополнительная атака 2|extra attack 2/.test(name))) return 3;
+  if (names.some((name) => name.includes("дополнительная атака") || name.includes("extra attack"))) return 2;
+  return 1;
+}
+
+function getLssCompiledSaveProficiency(profile, key, classGuide) {
+  return hasSaveProficiency(profile, key) || normalizeArray(classGuide?.saves).includes(key);
+}
+
+function getLssCompiledSaveModifier(profile, key, classGuide) {
+  return getStatModifier(profile, key) + (getLssCompiledSaveProficiency(profile, key, classGuide) ? getProficiencyBonus(profile) : 0);
+}
+
+function compileLssWeapons(profile, itemCompilation = null) {
+  const weapons = Array.isArray(profile?.weaponsList) ? profile.weaponsList : [];
+  const manualWeapons = weapons.map((weapon, index) => {
+    const damage = normalizeLssRuntimeDamage(weapon?.dmg);
+    const notes = compactText(unwrapValue(weapon?.notes, ""));
+    const ranged = /метат|дальн|дистанц|лук|арбалет|стрел/i.test(`${notes} ${normalizeWeaponName(weapon)}`);
+    return {
+      id: weapon?.id || `weapon-${index + 1}`,
+      name: normalizeWeaponName(weapon),
+      ability: String(weapon?.ability || "str").toLowerCase(),
+      proficient: Boolean(weapon?.isProf),
+      attack_bonus: weaponAttackBonus(profile, weapon),
+      formula: damage.formula,
+      damage_type: damage.damage_type,
+      damage_raw: damage.raw,
+      formula_valid: damage.valid,
+      attack_type: ranged ? "ranged" : "melee",
+      range: ranged ? compactText(weapon?.range || notes.match(/\d+\s*\/?\s*\d*\s*(?:фут|ft)/i)?.[0] || "") : "5 ft",
+      notes,
+      source_type: "lss_weapon",
+    };
+  });
+  const itemWeapons = normalizeArray(itemCompilation?.weapons || []);
+  return [...manualWeapons, ...itemWeapons];
+}
+
+function getLssStoredResourceCurrent(profile, key, total) {
+  const raw = profile?.resources?.[key] ?? profile?.resources?.[key.split(":").pop()];
+  if (raw === undefined || raw === null) return total;
+  return clampNumber(unwrapValue(raw?.current ?? raw?.value ?? raw, total), 0, Math.max(total, 999), total);
+}
+
+function makeLssClassResource(profile, classGuide, key, label, total, options = {}) {
+  const classId = classGuide?.id || "class";
+  const id = `${classId}:${key}`;
+  const record = {
+    id,
+    key,
+    label,
+    source_class_id: classId,
+    source_class_name: classGuide?.label || classId,
+    total,
+    current: Number.isFinite(Number(total)) ? getLssStoredResourceCurrent(profile, id, Number(total)) : null,
+    restore: options.restore || "long_rest",
+  };
+  if (options.formula) record.formula = options.formula;
+  if (options.once_per) record.once_per = options.once_per;
+  if (options.activation) record.activation = options.activation;
+  if (options.shared_pool) record.shared_pool = options.shared_pool;
+  return record;
+}
+
+function deriveLssClassResources(classGuide, level, profile, subclassGuide = null) {
+  const id = String(classGuide?.id || "").toLowerCase();
+  const lvl = clampNumber(level, 1, 20, 1);
+  const resources = [];
+  const abilityUses = (key) => Math.max(1, getStatModifier(profile, key));
+  if (id === "barbarian" && lvl >= 1) {
+    const rageTable = [0, 2, 2, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, Infinity];
+    const total = rageTable[lvl];
+    resources.push(makeLssClassResource(profile, classGuide, "rage", "Ярость", Number.isFinite(total) ? total : 999, { restore: "long_rest", formula: Number.isFinite(total) ? "" : "без ограничений" }));
+  }
+  if (id === "bard" && lvl >= 1) resources.push(makeLssClassResource(profile, classGuide, "bardic_inspiration", "Бардовское вдохновение", abilityUses("cha"), { restore: lvl >= 5 ? "short_rest" : "long_rest" }));
+  if (id === "druid" && lvl >= 2) resources.push(makeLssClassResource(profile, classGuide, "wild_shape", "Дикий облик", 2, { restore: "short_rest" }));
+  if (id === "monk" && lvl >= 2) resources.push(makeLssClassResource(profile, classGuide, "ki", "Ки", lvl, { restore: "short_rest" }));
+  if (id === "sorcerer" && lvl >= 2) resources.push(makeLssClassResource(profile, classGuide, "sorcery_points", "Очки чародейства", lvl, { restore: "long_rest" }));
+  if (id === "fighter" && lvl >= 2) resources.push(makeLssClassResource(profile, classGuide, "action_surge", "Всплеск действий", lvl >= 17 ? 2 : 1, { restore: "short_rest" }));
+  if (id === "fighter" && lvl >= 1) resources.push(makeLssClassResource(profile, classGuide, "second_wind", "Второе дыхание", 1, { restore: "short_rest", formula: `1d10+${lvl}` }));
+  if (id === "cleric" && lvl >= 2) resources.push(makeLssClassResource(profile, classGuide, "channel_divinity", "Божественный канал", lvl >= 18 ? 3 : (lvl >= 6 ? 2 : 1), { restore: "short_rest", shared_pool: "channel_divinity" }));
+  if (id === "paladin" && lvl >= 1) {
+    resources.push(makeLssClassResource(profile, classGuide, "lay_on_hands", "Наложение рук", lvl * 5, { restore: "long_rest" }));
+    resources.push(makeLssClassResource(profile, classGuide, "divine_sense", "Божественное чувство", abilityUses("cha") + 1, { restore: "long_rest" }));
+    if (lvl >= 3) resources.push(makeLssClassResource(profile, classGuide, "channel_divinity", "Божественный канал паладина", 1, { restore: "short_rest", shared_pool: "paladin_channel_divinity" }));
+  }
+  if (id === "rogue" && lvl >= 1) resources.push(makeLssClassResource(profile, classGuide, "sneak_attack", "Скрытая атака", 0, { formula: `${Math.ceil(lvl / 2)}d6`, once_per: "turn" }));
+  if (id === "wizard" && lvl >= 1) resources.push(makeLssClassResource(profile, classGuide, "arcane_recovery", "Магическое восстановление", 1, { restore: "long_rest", formula: `уровни ячеек ≤ ${Math.ceil(lvl / 2)}` }));
+
+  const subclassId = normalizeGuideLookup(subclassGuide?.id || subclassGuide?.label || "");
+  if (id === "cleric" && /domen voyny|домен войны|war domain/.test(subclassId) && lvl >= 1) {
+    resources.push(makeLssClassResource(profile, classGuide, "war_priest", "Военный жрец", abilityUses("wis"), { restore: "long_rest", activation: "bonus_action" }));
+  }
+  if (id === "cleric" && /domen buri|домен бури|tempest/.test(subclassId) && lvl >= 1) {
+    resources.push(makeLssClassResource(profile, classGuide, "wrath_of_the_storm", "Гнев бури", abilityUses("wis"), { restore: "long_rest", activation: "reaction" }));
+  }
+  return resources;
+}
+
+function deriveLssProgressionResources(classRows, profile) {
+  return normalizeArray(classRows).flatMap((row) => deriveLssClassResources(row.guide, row.level, profile, row.subclassGuide));
+}
+
+
+function buildLssImportAudit(profile, rawProfile, compiled) {
+  const rows = [];
+  const push = (status, key, title, detail = "", options = {}) => rows.push({
+    status, key, title, detail,
+    blocking: Boolean(options.blocking),
+    repairable: Boolean(options.repairable),
+  });
+  const level = compiled.identity.level;
+  const classGuide = compiled.sources.class;
+  const raceGuide = compiled.sources.race;
+  const subclassGuide = compiled.sources.subclass;
+  const subraceGuide = compiled.sources.subrace;
+  const contract = compiled.rules_contract || {};
+
+  push(contract.loaded && contract.classes && contract.races ? "ok" : "error", "rules-contract", "Связка распарсенных данных",
+    contract.loaded
+      ? `${contract.classes} классов • ${contract.races} рас • ${contract.subraces} вариантов • ${contract.feats} черт • ${contract.spells} заклинаний • ${contract.items} предметов`
+      : "lss_constructor_rules.json не загружен; конструктор работает на fallback",
+    { blocking: !contract.loaded });
+
+  push(classGuide?.id ? "ok" : "error", "class", "Класс",
+    classGuide?.id ? `${classGuide.label} найден в rules` : "Класс не сопоставлен с rules",
+    { blocking: !classGuide?.id });
+
+  const multiclassContract = compiled.multiclass_contract || {};
+  const classLevels = normalizeArray(compiled.progression?.class_levels || []);
+  if (multiclassContract.enabled) {
+    const invalidTotal = Number(multiclassContract.total_level || 0) < 1 || Number(multiclassContract.total_level || 0) > 20;
+    const hasUnknown = normalizeArray(multiclassContract.unknown_rows).length > 0;
+    const hasDuplicates = normalizeArray(multiclassContract.duplicate_class_ids).length > 0;
+    push(invalidTotal || hasUnknown || hasDuplicates || multiclassContract.level_mismatch ? "warning" : "ok", "multiclass-structure", "Схема мультикласса",
+      `${classLevels.map((row) => `${row.class_name} ${row.level}`).join(" / ")} • всего ${multiclassContract.total_level}/20${multiclassContract.level_mismatch ? ` • поле уровня было ${multiclassContract.sheet_level}` : ""}${hasDuplicates ? " • дубликаты классов объединены" : ""}${hasUnknown ? ` • не найдено: ${multiclassContract.unknown_rows.join(", ")}` : ""}`,
+      { blocking: Boolean(invalidTotal || hasUnknown || hasDuplicates || multiclassContract.level_mismatch), repairable: Boolean(multiclassContract.level_mismatch || hasDuplicates) });
+    const failedRequirements = classLevels.filter((row) => row.requirement && !row.requirement.ok);
+    push(failedRequirements.length ? "warning" : "ok", "multiclass-requirements", "Требования мультикласса",
+      failedRequirements.length ? failedRequirements.map((row) => `${row.class_name}: ${row.requirement.text}`).join(" • ") : "характеристики подходят для всех выбранных классов",
+      { blocking: Boolean(failedRequirements.length) });
+    const badSubclasses = classLevels.filter((row) => row.subclass_name && (!row.subclass_id || row.level < Number(row.subclass_unlock_level || 1)));
+    if (badSubclasses.length) push("warning", "multiclass-subclasses", "Подклассы мультикласса", badSubclasses.map((row) => `${row.class_name}: ${row.subclass_name || "не выбран"} (доступ с ${row.subclass_unlock_level})`).join(" • "), { blocking: true });
+  }
+
+  const raceUnknown = Boolean(compiled.identity.race && !raceGuide?.id);
+  push(raceGuide?.id ? "ok" : (compiled.identity.race ? "warning" : "error"), "race", "Раса",
+    raceGuide?.id ? `${raceGuide.label} найдена в rules` : (compiled.identity.race ? "Домашняя/неизвестная раса: нужен ручной контракт механики" : "Раса не выбрана"),
+    { blocking: raceUnknown || !compiled.identity.race });
+
+  const raceUnassigned = toNumber(compiled.sources?.selection_contract?.race_unassigned_subrace_traits, 0);
+  if (raceUnassigned) {
+    push("warning", "race-parser-review", "Нераспределённые черты вариантов",
+      `${raceUnassigned} фрагм. сохранено в audit и не применяется автоматически. Это защита от подмешивания чужой подрасы.`);
+  }
+
+  if (compiled.identity.subclass) {
+    const unlocked = level >= Number(compiled.sources.subclass_unlock_level || 1);
+    const valid = Boolean(subclassGuide?.id && unlocked);
+    push(valid ? "ok" : "warning", "subclass", "Подкласс",
+      subclassGuide?.id
+        ? `${subclassGuide.label}${unlocked ? "" : ` открывается на ${compiled.sources.subclass_unlock_level} уровне`}`
+        : "Домашний/неизвестный подкласс: нужен структурированный источник",
+      { blocking: !valid });
+  }
+  if (compiled.identity.subrace) {
+    const flags = normalizeArray(subraceGuide?.reviewFlags || []);
+    const valid = Boolean(subraceGuide?.id && !flags.length);
+    push(valid ? "ok" : "warning", "subrace", "Подраса",
+      subraceGuide?.id ? `${subraceGuide.label}${flags.length ? ` • review: ${flags.join(", ")}` : ""}` : "Подраса не сопоставлена с выбранной расой",
+      { blocking: !valid });
+  }
+
+  const expectedProf = getProficiencyBonusByLevel(level);
+  const sheetProf = getSheetProficiencyBonus(profile);
+  const effectiveProf = getProficiencyBonus(profile);
+  push(sheetProf === expectedProf ? "ok" : "warning", "proficiency", "Бонус мастерства",
+    `лист ${formatSigned(sheetProf)} • формулы ${formatSigned(effectiveProf)} • ожидается ${formatSigned(expectedProf)} на ${level} уровне`,
+    { repairable: sheetProf !== expectedProf });
+
+  const expectedSaves = normalizeArray(classGuide?.saves || []);
+  const missingSaves = expectedSaves.filter((key) => !hasSaveProficiency(profile, key));
+  push(missingSaves.length ? "warning" : "ok", "saves", "Спасброски класса",
+    missingSaves.length ? `в листе не отмечены: ${formatStatList(missingSaves)}; compiled-профиль учитывает их по классу` : formatStatList(expectedSaves),
+    { repairable: Boolean(missingSaves.length) });
+
+  const bonusRecords = compiled.sources.ability_bonus_records || [];
+  if (bonusRecords.length) {
+    const trackedKeys = new Set([
+      ...(Array.isArray(profile?.applied_source_keys) ? profile.applied_source_keys : []),
+      ...(Array.isArray(profile?.applied_source_bonuses) ? profile.applied_source_bonuses.flatMap((item) => normalizeArray(item?.source_keys || item?.source_key)) : []),
+      ...(Array.isArray(profile?.ability_improvements) ? profile.ability_improvements.map((item) => item?.source_key).filter(Boolean) : []),
+    ].map(String));
+    const untracked = bonusRecords.filter((record) => !trackedKeys.has(String(record.source_key || "")));
+    push(untracked.length ? "warning" : "ok", "source-bonuses", "Бонусы расы/подрасы",
+      untracked.length
+        ? `не подтверждено применение: ${formatStatBonusMap(compiled.sources.expected_ability_bonuses)}; источники: ${untracked.map((record) => record.source_name).join(", ")}`
+        : `${formatStatBonusMap(compiled.sources.expected_ability_bonuses)} • source keys сохранены`,
+      { blocking: Boolean(untracked.length) });
+  }
+
+  const feats = normalizeArray(compiled.progression?.feats || []);
+  const unresolvedFeats = feats.filter((feat) => !feat.resolved);
+  const reviewFeats = feats.filter((feat) => feat.resolved && feat.review_required);
+  if (feats.length) {
+    push(unresolvedFeats.length || reviewFeats.length ? "warning" : "ok", "feats", "Черты",
+      `${feats.length} выбрано • не найдено ${unresolvedFeats.length} • ручная проверка ${reviewFeats.length}`,
+      { blocking: Boolean(unresolvedFeats.length) });
+  }
+
+  const badWeapons = compiled.combat.weapons.filter((weapon) => !weapon.formula_valid);
+  push(compiled.combat.weapons.length ? (badWeapons.length ? "warning" : "ok") : "warning", "weapons", "Оружие",
+    compiled.combat.weapons.length ? `${compiled.combat.weapons.length} шт.; не распознано формул: ${badWeapons.length}` : "структурированного оружия нет",
+    { blocking: Boolean(badWeapons.length) });
+
+  if (compiled.spellcasting.enabled) {
+    const expectedContract = compiled.spellcasting.expected_slots || {};
+    const expected = expectedContract.slots || [];
+    const actual = compiled.spellcasting.actual_slots || {};
+    const mismatches = expected.filter((slot) => Number(actual[String(slot.level)]?.total || 0) !== Number(slot.total || 0));
+    const expectedPact = expectedContract.pact;
+    const actualPact = compiled.spellcasting.actual_pact;
+    const pactMismatch = Boolean(expectedPact && (Number(actualPact?.total || 0) !== Number(expectedPact.slots || 0) || Number(actualPact?.level || 0) !== Number(expectedPact.level || 0)));
+    const detail = [
+      expected.length ? `общие: ${expected.map((slot) => `${slot.level}:${slot.total}`).join(" • ")}` : "общие ячейки не требуются",
+      expectedContract.caster_level ? `уровень заклинателя ${expectedContract.caster_level}` : "",
+      expectedPact ? `договор: ${expectedPact.slots} яч. ${expectedPact.level} круга` : "",
+      mismatches.length || pactMismatch ? "лист отличается" : "",
+    ].filter(Boolean).join(" • ");
+    push(mismatches.length || pactMismatch ? "warning" : "ok", "slots", "Ячейки заклинаний", detail,
+      { blocking: Boolean(mismatches.length || pactMismatch), repairable: true });
+  }
+
+  const bridge = LSS_STATE.externalSpellBridge || {};
+  if (Number(bridge.externalCount || 0) > 0) {
+    const unresolved = Number(bridge.unresolvedIds?.length || 0);
+    push(unresolved ? "warning" : "ok", "spell-ids", "ID заклинаний LSS",
+      `карточек восстановлено: ${bridge.resolvedCount || 0}; точных ID не сопоставлено: ${unresolved} из ${bridge.externalCount || 0}`,
+      { blocking: Boolean(unresolved) });
+  }
+
+  const structuredItems = compiled.items?.inventory?.length || 0;
+  const equipmentText = compactText(unwrapValue(profile?.equipment, "")) || compactText(getRichTextPlainLines(profile?.text?.equipment?.value?.data || profile?.text?.equipment?.value || profile?.text?.equipment).join(" "));
+  const itemWarnings = normalizeArray(compiled.items?.warnings || []);
+  const reviewBlocked = toNumber(compiled.items?.review_blocked_count, 0);
+  push(structuredItems ? (itemWarnings.length ? "warning" : "ok") : (equipmentText ? "warning" : "info"), "items", "Предметы и экипировка",
+    structuredItems
+      ? `${structuredItems} структурированных • экипировано ${compiled.items.equipped_count} • активно ${compiled.items.active_count} • parser-gate ${reviewBlocked}`
+      : (equipmentText ? "есть только текст; он не меняет формулы" : "не заполнено"),
+    { blocking: Boolean(reviewBlocked) });
+  if (compiled.items?.ac?.calculated !== null) {
+    const acMismatch = Number(compiled.items.ac.sheet) !== Number(compiled.items.ac.calculated);
+    push(acMismatch ? "warning" : "ok", "item-ac", "КД от экипировки",
+      `лист ${compiled.items.ac.sheet} • расчёт ${compiled.items.ac.calculated}${compiled.items.ac.authoritative ? " • источник применён" : " • требуется подтверждение"}`,
+      { blocking: Boolean(acMismatch && compiled.items.ac.authoritative), repairable: Boolean(acMismatch && !compiled.items.ac.authoritative) });
+  }
+  if (compiled.items?.attuned_count > 3) push("error", "attunement", "Настройка предметов", `${compiled.items.attuned_count}/3`, { blocking: true });
+
+  const sourceEffects = compiled.combat?.source_effects || {};
+  if (sourceEffects.gm_confirm?.length) {
+    push("warning", "source-effects-review", "Эффекты требуют решения GM",
+      `${sourceEffects.gm_confirm.length} эффект(ов) распознано, но не включено в авторасчёт`);
+  }
+
+  if (compiled.conditions.length) push("warning", "conditions", "Активные состояния", compiled.conditions.join(", "));
+
+  const outerEdition = compactText(rawProfile?.edition || profile?.exportMeta?.edition || "");
+  const spellEdition = compactText(rawProfile?.spells?.edition || profile?.spellsMeta?.edition || "");
+  if (outerEdition && spellEdition && outerEdition !== spellEdition) {
+    push("warning", "edition", "Редакция правил", `лист ${outerEdition}, заклинания ${spellEdition}`, { blocking: true });
+  }
+
+  if (compiled.combat?.resources?.length) {
+    push("ok", "class-resources", "Классовые ресурсы", compiled.combat.resources.map((resource) => `${resource.source_class_name}: ${resource.label} ${resource.total || resource.formula || "—"}`).join(" • "));
+  }
+
+  if (level === 5) {
+    push("ok", "level5", "Контроль уровня 5",
+      `мастерство ${formatSigned(effectiveProf)} • классовых фич ${compiled.progression.class_features.length} • фич подкласса ${compiled.progression.subclass_features.length} • атак за действие ${compiled.combat.extra_attack_count}`);
+  }
+
+  const counts = rows.reduce((acc, row) => {
+    acc[row.status] = (acc[row.status] || 0) + 1;
+    return acc;
+  }, {});
+  const blockingKeys = rows.filter((row) => row.blocking).map((row) => row.key);
+  const repairableKeys = rows.filter((row) => row.repairable).map((row) => row.key);
+  return {
+    version: LSS_MODULE_VERSION,
+    generated_at: new Date().toISOString(),
+    rows,
+    counts,
+    blocking_keys: Array.from(new Set(blockingKeys)),
+    repairable_keys: Array.from(new Set(repairableKeys)),
+    ready_for_combat: !(counts.error || 0) && blockingKeys.length === 0,
+    has_warnings: Boolean(counts.warning),
+  };
+}
+
+function compileLssRuntimeProfile(profile, rawProfile = null) {
+  if (!profile || typeof profile !== "object") return null;
+  const info = profile.info || {};
+  const classContract = getLssClassProgressionContract(profile);
+  const level = clampNumber(classContract.total_level || unwrapValue(info.level, 1), 1, 20, 1);
+  const effectiveProfile = cloneData(profile);
+  effectiveProfile.info = effectiveProfile.info || {};
+  effectiveProfile.info.level = preserveValueNode(effectiveProfile.info.level, level, "level");
+  effectiveProfile.proficiency = profile?.proficiency_override === true ? getSheetProficiencyBonus(profile) : getProficiencyBonusByLevel(level);
+
+  const classRows = classContract.rows.map((entry, index) => {
+    const guide = getLssClassGuideByAny(entry.class_id || entry.class_name);
+    const subclassGuide = guide ? getLssSubclassGuide(guide.label, entry.subclass_name || entry.subclass_id) : null;
+    const classFeatures = getLssProgressionFeatures(guide, entry.level);
+    const subclassFeatures = getLssSubclassProgressionFeatures(subclassGuide, entry.level);
+    return {
+      ...entry,
+      is_starting_class: index === 0,
+      guide,
+      subclassGuide,
+      class_id: guide?.id || entry.class_id,
+      class_name: guide?.label || entry.class_name,
+      subclass_id: subclassGuide?.id || entry.subclass_id || "",
+      subclass_name: subclassGuide?.label || entry.subclass_name || "",
+      classFeatures,
+      subclassFeatures,
+      subclass_unlock_level: getSubclassUnlockLevel(guide?.id || entry.class_name),
+      requirement: getLssMulticlassRequirementResult(effectiveProfile, entry),
+      multiclass_granted_proficiencies: guide?.raw?.multiclass?.granted_proficiencies || getLssRules()?.rules?.multiclass_granted_proficiencies?.[guide?.id] || {},
+    };
+  });
+  const startingRow = classRows[0] || null;
+  const classGuide = startingRow?.guide || getLssClassGuide(unwrapValue(info.charClass, ""));
+  const subclassGuide = startingRow?.subclassGuide || getLssSubclassGuide(unwrapValue(info.charClass, ""), unwrapValue(info.charSubclass, ""));
+  const raceName = compactText(unwrapValue(info.race, ""));
+  const subraceName = compactText(unwrapValue(info.subrace, ""));
+  const backgroundName = compactText(unwrapValue(info.background, ""));
+  const raceGuide = getLssRaceGuide(raceName);
+  const subraceGuide = getLssSubraceGuide(raceName, subraceName);
+  const backgroundGuide = getLssBackgroundGuide(backgroundName);
+  const sourceBonuses = getLssSafeSourceBonusMap(effectiveProfile);
+  const allClassFeatures = classRows.flatMap((row) => row.classFeatures);
+  const allSubclassFeatures = classRows.flatMap((row) => row.subclassFeatures);
+  const attacksPerAction = getLssProgressionAttacksPerAction(classRows);
+  const sourceEffects = compileLssProgressionSourceEffectContract(effectiveProfile, classRows, { raceGuide, subraceGuide, backgroundGuide });
+  const rulesContract = getLssRulesDataContractSnapshot();
+  const itemCompilation = compileLssItemSources(effectiveProfile);
+  const weapons = compileLssWeapons(effectiveProfile, itemCompilation);
+  const expectedSlots = getExpectedSpellSlotsForProgression(classContract);
+  const actualSlots = getActualLssSlotMap(effectiveProfile);
+  const actualPact = getActualLssPactSlot(effectiveProfile);
+  const spellcastingClasses = classRows.filter((row) => getLssCasterKind(row) !== "none").map((row) => {
+    const ability = row.guide?.spellAbility || row.guide?.raw?.spellcasting?.ability || "";
+    const modifier = ability ? getStatModifier(effectiveProfile, ability) : 0;
+    return {
+      class_id: row.class_id,
+      class_name: row.class_name,
+      class_level: row.level,
+      subclass_id: row.subclass_id,
+      subclass_name: row.subclass_name,
+      type: row.guide?.spellType || row.guide?.raw?.spellcasting?.type || getLssCasterKind(row),
+      caster_kind: getLssCasterKind(row),
+      ability,
+      modifier,
+      attack_bonus: ability ? modifier + getProficiencyBonusByLevel(level) : null,
+      save_dc: ability ? 8 + modifier + getProficiencyBonusByLevel(level) : null,
+      max_spell_level: getSpellMaxLevelForClass(row.guide, row.level),
+      spell_list_id: row.guide?.spellListId || row.guide?.raw?.spellcasting?.spell_list_id || "",
+    };
+  });
+  const primarySpellcasting = spellcastingClasses.find((row) => row.class_id === startingRow?.class_id) || spellcastingClasses[0] || null;
+  const hitDice = classRows.map((row) => ({
+    class_id: row.class_id,
+    class_name: row.class_name,
+    die: `d${row.guide?.hitDie || 8}`,
+    total: row.level,
+    current: row.level,
+  }));
+  const resources = deriveLssProgressionResources(classRows, effectiveProfile);
+  const classLabel = classRows.length > 1 ? classRows.map((row) => `${row.class_name} ${row.level}`).join(" / ") : (startingRow?.class_name || compactText(unwrapValue(info.charClass, "")));
+  const subclassLabel = classRows.map((row) => row.subclass_name).filter(Boolean).join(" / ");
+
+  const compiled = {
+    version: LSS_MODULE_VERSION,
+    generated_at: new Date().toISOString(),
+    identity: {
+      name: getProfileName(effectiveProfile),
+      level,
+      class_name: classLabel,
+      class_id: startingRow?.class_id || classGuide?.id || "",
+      primary_class_name: startingRow?.class_name || classGuide?.label || "",
+      subclass: subclassLabel || compactText(unwrapValue(info.charSubclass, "")),
+      primary_subclass: startingRow?.subclass_name || "",
+      classes: classRows.map((row) => ({
+        class_id: row.class_id,
+        class_name: row.class_name,
+        level: row.level,
+        subclass_id: row.subclass_id,
+        subclass_name: row.subclass_name,
+        is_starting_class: row.is_starting_class,
+      })),
+      race: raceName,
+      subrace: subraceName,
+      background: backgroundName,
+      size: normalizeSize(unwrapValue(info.size, raceGuide?.size || "medium")),
+      portrait: effectiveProfile?.portrait || effectiveProfile?.avatar?.webp || effectiveProfile?.avatar?.jpeg || effectiveProfile?.__lssRoot?.avatar?.webp || effectiveProfile?.__lssRoot?.avatar?.jpeg || "",
+    },
+    sources: {
+      class: classGuide ? { id: classGuide.id, label: classGuide.label, source: classGuide.source, saves: normalizeArray(classGuide.saves || []) } : null,
+      classes: classRows.map((row) => ({
+        id: row.class_id,
+        label: row.class_name,
+        level: row.level,
+        source: row.guide?.source || "",
+        saves: row.is_starting_class ? normalizeArray(row.guide?.saves || []) : [],
+        multiclass_granted_proficiencies: row.is_starting_class ? {} : row.multiclass_granted_proficiencies,
+      })),
+      subclass: subclassGuide ? { id: subclassGuide.id, label: subclassGuide.label, source: subclassGuide.source, reviewFlags: normalizeArray(subclassGuide.reviewFlags || []) } : null,
+      subclasses: classRows.filter((row) => row.subclass_name).map((row) => ({ id: row.subclass_id, label: row.subclass_name, class_id: row.class_id, class_level: row.level, source: row.subclassGuide?.source || "", reviewFlags: normalizeArray(row.subclassGuide?.reviewFlags || []) })),
+      race: raceGuide ? { id: raceGuide.id, label: raceGuide.label, source: raceGuide.source } : null,
+      subrace: subraceGuide ? { id: subraceGuide.id, label: subraceGuide.label, source: subraceGuide.source, reviewFlags: normalizeArray(subraceGuide.reviewFlags || []) } : null,
+      background: backgroundGuide ? { id: backgroundGuide.id, label: backgroundGuide.label, source: backgroundGuide.source } : null,
+      subclass_unlock_level: startingRow?.subclass_unlock_level || getSubclassUnlockLevel(classGuide?.id || ""),
+      expected_ability_bonuses: sourceBonuses.total,
+      ability_bonus_records: sourceBonuses.records,
+      selection_contract: {
+        race_review_flags: normalizeArray(raceGuide?.raw?.review_flags || raceGuide?.reviewFlags || []),
+        race_unassigned_subrace_traits: normalizeArray(raceGuide?.raw?.subrace_unassigned_traits || []).length,
+        subrace_review_flags: normalizeArray(subraceGuide?.reviewFlags || subraceGuide?.raw?.review_flags || []),
+        subclass_status: subclassGuide?.raw?.status || "",
+      },
+    },
+    progression: {
+      total_level: level,
+      multiclass_enabled: classContract.enabled,
+      class_progression_source: classContract.source,
+      class_levels: classRows.map((row) => ({
+        class_id: row.class_id,
+        class_name: row.class_name,
+        level: row.level,
+        subclass_id: row.subclass_id,
+        subclass_name: row.subclass_name,
+        is_starting_class: row.is_starting_class,
+        requirement: row.requirement,
+        subclass_unlock_level: row.subclass_unlock_level,
+      })),
+      proficiency_bonus: getProficiencyBonusByLevel(level),
+      proficiency_bonus_sheet: getSheetProficiencyBonus(effectiveProfile),
+      hit_dice: hitDice,
+      class_features: allClassFeatures,
+      subclass_features: allSubclassFeatures,
+      features_by_class: classRows.map((row) => ({ class_id: row.class_id, class_name: row.class_name, level: row.level, features: row.classFeatures, subclass_features: row.subclassFeatures })),
+      feats: sourceEffects.feats,
+      asi_or_feat_levels: classRows.flatMap((row) => getAsiMilestoneLevels(row.guide).filter((value) => value <= row.level).map((value) => ({ class_id: row.class_id, class_name: row.class_name, class_level: value }))),
+    },
+    derived: {
+      hp_current: Math.max(0, toNumber(unwrapValue(effectiveProfile?.vitality?.["hp-current"], 0), 0)),
+      hp_max: Math.max(1, toNumber(unwrapValue(effectiveProfile?.vitality?.["hp-max"], 1), 1)),
+      ac: itemCompilation.ac.effective,
+      ac_sheet: itemCompilation.ac.sheet,
+      ac_equipment_calculated: itemCompilation.ac.calculated,
+      ac_source_authoritative: itemCompilation.ac.authoritative,
+      speed: Math.max(0, toNumber(unwrapValue(effectiveProfile?.vitality?.speed, raceGuide?.speed || 30), raceGuide?.speed || 30)),
+      initiative: getInitiativeModifier(effectiveProfile),
+      spell_attack: primarySpellcasting?.attack_bonus ?? null,
+      spell_save_dc: primarySpellcasting?.save_dc ?? null,
+      abilities: Object.fromEntries(STAT_DEFS.map(({ key }) => [key, {
+        score: getStatScore(effectiveProfile, key),
+        modifier: getStatModifier(effectiveProfile, key),
+        save: getLssCompiledSaveModifier(effectiveProfile, key, classGuide),
+        save_sheet: getSaveModifier(effectiveProfile, key),
+        save_proficient: getLssCompiledSaveProficiency(effectiveProfile, key, classGuide),
+        save_proficient_sheet: hasSaveProficiency(effectiveProfile, key),
+      }])),
+    },
+    combat: {
+      weapons,
+      extra_attack_count: attacksPerAction,
+      resources,
+      source_effects: sourceEffects,
+      item_actions: itemCompilation.actions,
+      item_passives: itemCompilation.passives,
+    },
+    items: itemCompilation,
+    spellcasting: {
+      enabled: Boolean(spellcastingClasses.length),
+      ability: primarySpellcasting?.ability || getSpellcastingAbilityCode(effectiveProfile),
+      type: classRows.length > 1 ? "multiclass" : (primarySpellcasting?.type || "none"),
+      classes: spellcastingClasses,
+      expected_slots: expectedSlots,
+      actual_slots: actualSlots,
+      actual_pact: actualPact,
+      prepared_ids: getPreparedSpellIds(effectiveProfile),
+      book_ids: getBookSpellIds(effectiveProfile),
+      cards: getSpellCardsExpanded(effectiveProfile).map(normalizeSpellCard),
+    },
+    multiclass_contract: classContract,
+    conditions: normalizeLssConditionList(effectiveProfile),
+    rules_contract: rulesContract,
+  };
+  compiled.audit = buildLssImportAudit(effectiveProfile, rawProfile || effectiveProfile?.__lssRoot || null, compiled);
+  return compiled;
+}
+
+function hydrateLssCompiledProfile(profile, rawProfile = null) {
+  if (!profile || typeof profile !== "object") return profile;
+  profile.__lssCompiled = compileLssRuntimeProfile(profile, rawProfile);
+  profile.__lssImportAudit = profile.__lssCompiled?.audit || null;
+  LSS_STATE.lastCompileReport = profile.__lssImportAudit;
+  return profile;
+}
+
+function repairLssDeterministicRules() {
+  if (!LSS_STATE.profile) return;
+  const profile = cloneData(LSS_STATE.profile);
+  const classContract = getLssClassProgressionContract(profile);
+  const level = clampNumber(classContract.total_level || unwrapValue(profile?.info?.level, 1), 1, 20, 1);
+  const starting = classContract.rows[0];
+  const classGuide = getLssClassGuideByAny(starting?.class_id || starting?.class_name || unwrapValue(profile?.info?.charClass, ""));
+  if (!classGuide) {
+    showToast("Сначала сопоставь стартовый класс с rules JSON");
+    return;
+  }
+  profile.proficiency = getProficiencyBonusByLevel(level);
+  profile.proficiency_override = false;
+  profile.info = profile.info || {};
+  profile.info.level = preserveValueNode(profile.info.level, level, "level");
+  profile.class_progression = classContract.rows.map((row, index) => ({ ...row, is_starting_class: index === 0 }));
+  applyClassGuideToProfile(profile, { source: "deterministic-repair" });
+  const expectedSlots = getExpectedSpellSlotsForProgression(classContract);
+  profile.spells = profile.spells && typeof profile.spells === "object" ? profile.spells : {};
+  Object.keys(profile.spells).filter((key) => /^slots-\d+$/.test(key)).forEach((key) => {
+    const slotLevel = Number(key.replace("slots-", ""));
+    if (!expectedSlots.slots.some((slot) => slot.level === slotLevel)) delete profile.spells[key];
+  });
+  expectedSlots.slots.forEach((slot) => {
+    const key = `slots-${slot.level}`;
+    const oldFilled = toNumber(profile.spells[key]?.filled, 0);
+    profile.spells[key] = {
+      ...(profile.spells[key] || {}),
+      value: slot.total,
+      filled: Math.min(slot.total, Math.max(0, oldFilled)),
+    };
+  });
+  if (expectedSlots.pact) {
+    const oldPact = profile.spellsPact && typeof profile.spellsPact === "object" ? profile.spellsPact : {};
+    profile.spellsPact = {
+      ...oldPact,
+      value: expectedSlots.pact.slots,
+      total: expectedSlots.pact.slots,
+      slots: expectedSlots.pact.slots,
+      level: expectedSlots.pact.level,
+      filled: Math.min(expectedSlots.pact.slots, Math.max(0, toNumber(oldPact.filled ?? oldPact.used, 0))),
+    };
+  } else {
+    profile.spellsPact = {};
+  }
+  profile.__lssDeterministicRepair = {
+    version: LSS_MODULE_VERSION,
+    repaired_at: new Date().toISOString(),
+    level,
+    class_id: classGuide.id,
+    class_progression: classContract.rows,
+    expected_slots: expectedSlots,
+  };
+  setLssData(profile, { persistLocal: true, source: "manual" });
+  renderLSS();
+  showToast("Исправлены общий уровень, мастерство, стартовые спасы, общие ячейки и Магия договора");
+}
+
+function renderLssImportAuditPanel(profile) {
+  const compiled = profile?.__lssCompiled || compileLssRuntimeProfile(profile, profile?.__lssRoot || null);
+  const audit = compiled?.audit;
+  if (!audit) return "";
+  const counts = audit.counts || {};
+  const blocked = !audit.ready_for_combat;
+  const statusLabel = blocked ? `Не готов к бою • блокеров ${audit.blocking_keys?.length || 0}` : (counts.warning ? "Готов, но нужна проверка" : "Профиль собран");
+  const statusColor = blocked ? "rgba(232,95,95,.22)" : (counts.warning ? "rgba(228,176,75,.18)" : "rgba(91,190,145,.18)");
+  const statusIcon = blocked ? "×" : (counts.warning ? "!" : "✓");
+  const level5 = compiled.identity.level === 5;
+  return `
+    <details class="cabinet-block" style="padding:12px; background:${statusColor};" ${counts.error || level5 ? "open" : ""}>
+      <summary style="cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:10px; list-style:none;">
+        <span style="font-weight:900;">${statusIcon} Проверка исполняемого профиля</span>
+        <span class="meta-item">${escapeHtml(statusLabel)} • v23</span>
+      </summary>
+      <div class="muted" style="font-size:12px; margin-top:8px;">LSS не меняет лист молча: раса, класс и экипировка собираются как источники; спорная КД и неструктурированные свойства требуют подтверждения.</div>
+      <div style="display:grid; gap:7px; margin-top:10px;">
+        ${audit.rows.map((row) => {
+          const icon = row.status === "ok" ? "✓" : row.status === "error" ? "×" : row.status === "warning" ? "!" : "•";
+          return `<div class="lss-inline-row" style="padding:8px 10px; align-items:flex-start;"><span style="font-weight:900; min-width:18px;">${icon}</span><span style="min-width:0; flex:1;"><strong>${escapeHtml(row.title)}</strong><span class="muted" style="display:block; font-size:12px; margin-top:2px;">${escapeHtml(row.detail || "")}</span></span></div>`;
+        }).join("")}
+      </div>
+      ${audit.repairable_keys?.length ? `<div style="margin-top:10px;"><button class="btn btn-secondary" type="button" id="lssRepairDeterministicRulesBtn">Исправить детерминированные поля</button><span class="muted" style="font-size:12px; margin-left:8px;">Не трогает расовые бонусы, homebrew и спорные предметы.</span></div>` : ""}
+      <div class="trader-meta" style="margin-top:10px; gap:6px;">
+        <span class="meta-item">Уровень ${escapeHtml(String(compiled.identity.level))}</span>
+        <span class="meta-item">Фичи класса ${escapeHtml(String(compiled.progression.class_features.length))}</span>
+        <span class="meta-item">Фичи подкласса ${escapeHtml(String(compiled.progression.subclass_features.length))}</span>
+        <span class="meta-item">Оружие ${escapeHtml(String(compiled.combat.weapons.length))}</span>
+        <span class="meta-item">Атак за действие ${escapeHtml(String(compiled.combat.extra_attack_count))}</span>
+      </div>
+    </details>
+  `;
+}
+
 // ------------------------------------------------------------
 // 🔄 NORMALIZATION
 // ------------------------------------------------------------
@@ -5508,7 +7578,7 @@ export async function loadLSS() {
     return;
   }
 
-  const profile = hydrateOriginalLssSpellExport(mergeOriginalLssSpellMeta(normalizeProfile(raw), raw));
+  const profile = hydrateLssCompiledProfile(hydrateOriginalLssSpellExport(mergeOriginalLssSpellMeta(normalizeProfile(raw), raw)), raw);
   const characterId = getProfileCharacterId(profile);
   if (characterId) LSS_STATE.selectedCharacterId = String(characterId);
 
@@ -5549,6 +7619,20 @@ function applyBasicFormToProfile(formData) {
   setLssValue(profile, "info.statsMethod", normalizeStatsMethod(formData.statsMethod || unwrapValue(getNested(profile, "info.statsMethod", "manual"))), "statsMethod");
   setLssValue(profile, "info.multiclass", safeText(formData.multiclass, unwrapValue(getNested(profile, "info.multiclass", ""))), "multiclass");
   setLssValue(profile, "info.multiclassEnabled", Boolean(formData.multiclassEnabled), "multiclassEnabled");
+  if (Array.isArray(formData.classProgression) && formData.classProgression.length) {
+    profile.class_progression = formData.classProgression.map((row, index) => normalizeLssClassProgressionEntry({ ...row, is_starting_class: index === 0 }, index));
+    const draftContract = getLssClassProgressionContract(profile);
+    if (formData.multiclassEnabled && draftContract.rows.length) {
+      const primary = draftContract.rows[0];
+      setLssValue(profile, "info.level", clampNumber(draftContract.total_level, 1, 20, 1), "level");
+      setLssValue(profile, "info.charClass", primary.class_name, "charClass");
+      setLssValue(profile, "info.charSubclass", primary.subclass_name || "", "charSubclass");
+      setLssValue(profile, "info.multiclass", draftContract.legacy_text, "multiclass");
+    }
+  }
+  if (formData.hunterPrey !== undefined) {
+    setLssValue(profile, "info.hunterPrey", formData.hunterPrey, "hunterPrey");
+  }
   profile.ability_improvements = safeParseJsonArray(formData.abilityImprovements, Array.isArray(profile.ability_improvements) ? profile.ability_improvements : []);
   profile.feats = safeParseJsonArray(formData.feats, Array.isArray(profile.feats) ? profile.feats : []);
 
@@ -5625,6 +7709,7 @@ function collectEditFormData() {
     "name",
     "charClass",
     "charSubclass",
+    "hunterPrey",
     "subrace",
     "level",
     "background",
@@ -5685,6 +7770,8 @@ function collectEditFormData() {
     result[key] = safeText(getSection(`lssEdit_${key}`)?.value, "");
   });
   result.multiclassEnabled = Boolean(getSection("lssEdit_multiclassEnabled")?.checked);
+  result.classProgression = collectLssMulticlassRowsFromDom();
+  result.multiclass = result.classProgression.map((row) => `${row.class_name}${row.subclass_name ? ` (${row.subclass_name})` : ""} ${row.level}`).join(" / ");
   result.abilityImprovements = getSection("lssEditAppliedAsiRecords")?.value || result.AppliedAsiRecords || "[]";
   result.feats = getSection("lssEditSelectedFeats")?.value || result.SelectedFeats || "[]";
 
@@ -5990,39 +8077,116 @@ function renderHpRulePanel(profile, mode = "edit") {
   `;
 }
 
+function renderLssMulticlassAdditionalRow(row, index, enabled = true) {
+  const guide = getLssClassGuideByAny(row?.class_id || row?.class_name);
+  const className = guide?.label || row?.class_name || "";
+  const subclassName = row?.subclass_name || "";
+  const requirement = guide ? getLssMulticlassRequirementResult(LSS_STATE.profile || {}, row) : { ok: false, text: "класс не найден" };
+  return `
+    <div class="lss-multiclass-row" data-lss-multiclass-row="${index}" style="display:grid; grid-template-columns:minmax(170px,1.1fr) 82px minmax(180px,1fr) auto; gap:8px; align-items:end; padding:9px; border:1px solid rgba(117,203,198,.16); border-radius:12px; background:rgba(4,10,16,.34);">
+      <div class="filter-group"><label>Класс</label><select data-lss-multiclass-class ${enabled ? "" : "disabled"}>${getLssClassSelectOptionsHtml(className)}</select></div>
+      <div class="filter-group"><label>Уровни</label><input data-lss-multiclass-level type="number" min="1" max="20" value="${escapeHtml(String(row?.level || 1))}" ${enabled ? "" : "disabled"}></div>
+      <div class="filter-group"><label>Подкласс</label><select data-lss-multiclass-subclass ${enabled ? "" : "disabled"}>${getLssSubclassSelectOptionsHtml(className, subclassName)}</select></div>
+      <button class="btn btn-danger" type="button" data-lss-multiclass-remove ${enabled ? "" : "disabled"}>Убрать</button>
+      <div class="muted" data-lss-multiclass-requirement style="grid-column:1/-1; font-size:.76rem;">${requirement.ok ? "✓" : "!"} ${escapeHtml(requirement.text || "требования не определены")}</div>
+    </div>`;
+}
+
+function collectLssMulticlassRowsFromDom() {
+  const profile = LSS_STATE.profile || {};
+  const primaryClass = compactText(getSection("lssEdit_charClass")?.value || unwrapValue(profile?.info?.charClass, ""));
+  const primarySubclass = compactText(getSection("lssEdit_charSubclass")?.value || unwrapValue(profile?.info?.charSubclass, ""));
+  const primaryGuide = getLssClassGuideByAny(primaryClass);
+  const primaryLevel = clampNumber(getSection("lssMultiPrimaryLevel")?.value || unwrapValue(profile?.info?.level, 1), 1, 20, 1);
+  const rows = [normalizeLssClassProgressionEntry({
+    id: "class-row-primary",
+    class_id: primaryGuide?.id || "",
+    class_name: primaryGuide?.label || primaryClass,
+    subclass_name: primarySubclass,
+    level: primaryLevel,
+    is_starting_class: true,
+    source: "lss_constructor",
+  }, 0)];
+  document.querySelectorAll("#lssMulticlassRows [data-lss-multiclass-row]").forEach((node, index) => {
+    const className = compactText(node.querySelector("[data-lss-multiclass-class]")?.value || "");
+    if (!className) return;
+    const guide = getLssClassGuideByAny(className);
+    rows.push(normalizeLssClassProgressionEntry({
+      id: `class-row-${index + 2}`,
+      class_id: guide?.id || "",
+      class_name: guide?.label || className,
+      subclass_name: compactText(node.querySelector("[data-lss-multiclass-subclass]")?.value || ""),
+      level: clampNumber(node.querySelector("[data-lss-multiclass-level]")?.value, 1, 20, 1),
+      is_starting_class: false,
+      source: "lss_constructor",
+    }, index + 1));
+  });
+  return rows;
+}
+
+function refreshLssMulticlassPanelSummary() {
+  const rows = collectLssMulticlassRowsFromDom();
+  const total = rows.reduce((sum, row) => sum + row.level, 0);
+  const target = getSection("lssMulticlassTotal");
+  if (target) {
+    target.textContent = `${total}/20 уровней • ${rows.map((row) => `${row.class_name} ${row.level}`).join(" / ")}`;
+    target.style.color = total > 20 ? "#ff8c8c" : "";
+  }
+}
+
 function renderMulticlassPanel(profile) {
   const p = profile || {};
   const info = p.info || {};
+  const contract = getLssClassProgressionContract(p);
   const enabled = Boolean(unwrapValue(info.multiclassEnabled, false));
-  const mainGuide = getLssClassGuide(unwrapValue(info.charClass, ""));
-  const mainRule = mainGuide ? evaluateMulticlassRule(p, mainGuide.id) : null;
-  const currentText = safeText(unwrapValue(info.multiclass, ""), "");
-  const ruleRows = (getRulesClassList().length ? getRulesClassList() : LSS_CLASS_GUIDES).map((guide) => {
-    const result = evaluateMulticlassRule(p, guide.id);
-    const marker = result.ok ? "✓" : "•";
-    return `<span class="meta-item" style="white-space:normal; ${result.ok ? "border-color:rgba(134,239,172,.32);" : ""}">${marker} ${escapeHtml(guide.label)}: ${escapeHtml(result.text)}</span>`;
-  }).join("");
+  const primary = contract.rows[0] || normalizeLssClassProgressionEntry({
+    class_name: unwrapValue(info.charClass, ""),
+    subclass_name: unwrapValue(info.charSubclass, ""),
+    level: unwrapValue(info.level, 1),
+    is_starting_class: true,
+  }, 0);
+  const additional = enabled ? contract.rows.slice(1) : [];
+  const primaryRequirement = primary.class_id ? getLssMulticlassRequirementResult(p, primary) : null;
+  const expectedSlots = getExpectedSpellSlotsForProgression({ ...contract, rows: enabled ? contract.rows : [primary] });
+  const slotLabel = expectedSlots.slots.length
+    ? expectedSlots.slots.map((slot) => `${slot.level}:${slot.total}`).join(" • ")
+    : "общих ячеек нет";
+  const pactLabel = expectedSlots.pact ? ` • договор ${expectedSlots.pact.slots}×${expectedSlots.pact.level}` : "";
 
   return `
     <div class="lss-editor-checks-block" style="margin:10px 0 12px; padding:10px 12px; border:1px solid rgba(117,203,198,.16); border-radius:14px; background:rgba(5,12,18,.28);">
       <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
         <div>
-          <div class="muted" style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em;">Мультикласс</div>
-          <div style="font-weight:900; color:var(--gold,#d6b36a);">Дополнительные классы</div>
+          <div class="muted" style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em;">Мультикласс 5e 2014</div>
+          <div style="font-weight:900; color:var(--gold,#d6b36a);">Уровни классов, ячейки и ресурсы</div>
         </div>
         <label class="btn ${enabled ? "btn-primary" : "btn-secondary"}" style="cursor:pointer;">
           <input id="lssEdit_multiclassEnabled" type="checkbox" style="display:none;" ${enabled ? "checked" : ""}>
           ${enabled ? "✓ Мультикласс включён" : "＋ Мультикласс"}
         </label>
       </div>
-      <div class="profile-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:8px;">
-        <div class="filter-group"><label>Классы и уровни</label><input id="lssEdit_multiclass" type="text" maxlength="120" data-lss-text="short" value="${escapeHtml(currentText)}" placeholder="Напр.: Воин 2 / Волшебник 3"></div>
-        <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Главный класс:</strong>&nbsp;${escapeHtml(mainGuide?.label || "не выбран")} ${mainRule ? `• требования: ${escapeHtml(mainRule.text)} ${mainRule.ok ? "✓" : "не выполнены"}` : ""}</div>
-        <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Важно:</strong>&nbsp;сейчас это безопасная заготовка правил. Ячейки заклинаний и прогресс классов подключим после data-layer.</div>
+      <input id="lssEdit_multiclass" type="hidden" value="${escapeHtml(contract.legacy_text || "")}">
+      <div style="display:grid; gap:8px;">
+        <div style="display:grid; grid-template-columns:minmax(200px,1fr) 90px minmax(220px,1.2fr); gap:8px; align-items:end; padding:9px; border:1px solid rgba(199,162,91,.24); border-radius:12px; background:rgba(22,17,8,.24);">
+          <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Стартовый класс:</strong>&nbsp;${escapeHtml(primary.class_name || "не выбран")}<br><span class="muted">Даёт стартовые спасброски и полный набор владений.</span></div>
+          <div class="filter-group"><label>Уровни</label><input id="lssMultiPrimaryLevel" type="number" min="1" max="20" value="${escapeHtml(String(primary.level || 1))}" ${enabled ? "" : "disabled"}></div>
+          <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Требования:</strong>&nbsp;${primaryRequirement ? `${primaryRequirement.ok ? "✓" : "!"} ${escapeHtml(primaryRequirement.text)}` : "выбери класс"}</div>
+        </div>
+        <div id="lssMulticlassRows" style="display:grid; gap:8px;">${additional.map((row, index) => renderLssMulticlassAdditionalRow(row, index, enabled)).join("")}</div>
+      </div>
+      <div class="modal-actions" style="gap:7px; margin:10px 0 0; flex-wrap:wrap;">
+        <button class="btn btn-secondary" type="button" id="lssAddMulticlassRowBtn" ${enabled ? "" : "disabled"}>＋ Добавить класс</button>
+        <button class="btn btn-primary" type="button" id="lssApplyMulticlassBtn" ${enabled ? "" : "disabled"}>Применить схему</button>
+        <span class="meta-item" id="lssMulticlassTotal">${escapeHtml(`${contract.total_level}/20 уровней • ${getLssClassProgressionDisplay(contract) || "один класс"}`)}</span>
+      </div>
+      <div class="profile-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:8px; margin-top:8px;">
+        <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Общие ячейки:</strong>&nbsp;${escapeHtml(slotLabel + pactLabel)}${expectedSlots.caster_level ? ` • уровень заклинателя ${escapeHtml(String(expectedSlots.caster_level))}` : ""}</div>
+        <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Extra Attack:</strong>&nbsp;не складывается; берётся лучший результат среди классов.</div>
+        <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Ресурсы:</strong>&nbsp;Ки, очки чародейства, Божественный канал, Всплеск действий и другие считаются по уровню своего класса.</div>
       </div>
       <details style="margin-top:8px;">
-        <summary class="muted" style="cursor:pointer;">Показать требования ко всем классам</summary>
-        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">${ruleRows}</div>
+        <summary class="muted" style="cursor:pointer;">Как считаются ячейки</summary>
+        <div class="muted" style="margin-top:7px; line-height:1.45;">Полные заклинатели дают весь уровень, паладин/следопыт — половину с округлением вниз, изобретатель — половину вверх, Мистический рыцарь — треть. Магия договора колдуна остаётся отдельным пулом.</div>
       </details>
     </div>
   `;
@@ -6088,6 +8252,14 @@ function renderEditPanel(profile) {
             <div class="filter-group"><label>Имя</label><input id="lssEdit_name" type="text" maxlength="60" data-lss-text="name" value="${escapeHtml(safeText(unwrapValue(p.name, ""), ""))}" /></div>
             <div class="filter-group"><label>Класс</label><select id="lssEdit_charClass" data-lss-text="short">${getLssClassSelectOptionsHtml(unwrapValue(info.charClass, ""))}</select></div>
             <div class="filter-group"><label>Подкласс</label><select id="lssEdit_charSubclass" data-lss-text="short">${getLssSubclassSelectOptionsHtml(unwrapValue(info.charClass, ""), unwrapValue(info.charSubclass, ""))}</select><div id="lssEditSubclassHint">${renderLssSubclassHint(unwrapValue(info.charClass, ""), unwrapValue(info.charSubclass, ""), unwrapValue(info.level, 1))}</div></div>
+            <div class="filter-group" id="lssEditHunterPreyGroup" ${/^(охотник|hunter)$/i.test(unwrapValue(info.charSubclass, "")) && Number(unwrapValue(info.level, 1)) >= 3 ? "" : "hidden"}>
+              <label for="lssEdit_hunterPrey">Добыча охотника</label>
+              <select id="lssEdit_hunterPrey">
+                <option value="">Не выбрано</option>
+                ${Object.entries({ colossus_slayer: "Убийца колоссов", giant_killer: "Убийца великанов", horde_breaker: "Сокрушитель орд" }).map(([value,label]) =>
+                  `<option value="${value}" ${unwrapValue(info.hunterPrey, "") === value ? "selected" : ""}>${label}</option>`).join("")}
+              </select>
+            </div>
             <div class="filter-group"><label>Уровень</label><input id="lssEdit_level" ${numericInputAttrs(1, 20)} value="${escapeHtml(safeText(unwrapValue(info.level, "1"), "1"))}" /></div>
             <div class="filter-group"><label>Раса</label><select id="lssEdit_race" data-lss-text="short">${getLssRaceSelectOptionsHtml(unwrapValue(info.race, ""))}</select></div>
             <div class="filter-group"><label>Подраса / вариант</label><select id="lssEdit_subrace" data-lss-text="short">${getLssSubraceSelectOptionsHtml(unwrapValue(info.race, ""), unwrapValue(info.subrace, ""))}</select><div id="lssEditSubraceHint">${renderLssSubraceHint(unwrapValue(info.race, ""), unwrapValue(info.subrace, ""))}</div></div>
@@ -6357,6 +8529,9 @@ function refreshLssChoiceHintBlocks(mode = "quick") {
   const ctx = getFormSelectionContext(mode);
   const level = getLssFormLevel(mode);
 
+  const hunterPreyGroup = isEdit ? getSection("lssEditHunterPreyGroup") : null;
+  if (hunterPreyGroup) hunterPreyGroup.hidden = !/^(охотник|hunter)$/i.test(ctx.subclassName) || level < 3;
+
   const subclassHint = getSection(isEdit ? "lssEditSubclassHint" : "lssQuickSubclassHint");
   if (subclassHint) {
     subclassHint.innerHTML = renderLssSubclassHint(ctx.className, ctx.subclassName, level);
@@ -6398,9 +8573,9 @@ function bindLssConstructorDelegatedRefresh() {
       refreshLssDependentChoiceLists("quick");
       applyQuickClassDefaults();
       applyQuickDexDefaults();
-      LSS_STATE.quickAppliedAbilityBonusKey = "";
+      reconcileQuickSourceAbilityBonuses();
     } else if (id === "lssQuickCreateRace") {
-      LSS_STATE.quickAppliedAbilityBonusKey = "";
+      reconcileQuickSourceAbilityBonuses();
       applyQuickRaceDefaults();
     } else if (id === "lssEdit_charClass") {
       refreshClassGuidePanel("lssEdit_charClass", "lssEditClassGuide");
@@ -6586,6 +8761,7 @@ function bindLssConstructorRuleButtons() {
     ["lssQuickApplySourceBonusesBtn", () => applyQuickSourceAbilityBonuses()],
     ["lssQuickApplyAsiFeatBtn", () => applyAsiFeatToForm("quick")],
     ["lssEditApplyAsiFeatBtn", () => applyAsiFeatToForm("edit")],
+    ["lssRepairDeterministicRulesBtn", () => repairLssDeterministicRules()],
   ];
 
   pairs.forEach(([id, handler]) => {
@@ -6599,6 +8775,65 @@ function bindLssConstructorRuleButtons() {
   if (multiToggle && multiToggle.dataset.bound !== "1") {
     multiToggle.dataset.bound = "1";
     multiToggle.addEventListener("change", () => applyEditFormLive(multiToggle.checked ? "Мультикласс включён" : "Мультикласс выключен"));
+  }
+
+  const multiRows = getSection("lssMulticlassRows");
+  if (multiRows && multiRows.dataset.bound !== "1") {
+    multiRows.dataset.bound = "1";
+    multiRows.addEventListener("click", (event) => {
+      const remove = event.target?.closest?.("[data-lss-multiclass-remove]");
+      if (!remove) return;
+      remove.closest("[data-lss-multiclass-row]")?.remove();
+      refreshLssMulticlassPanelSummary();
+    });
+    multiRows.addEventListener("change", (event) => {
+      const row = event.target?.closest?.("[data-lss-multiclass-row]");
+      if (!row) return;
+      const classSelect = row.querySelector("[data-lss-multiclass-class]");
+      const subclassSelect = row.querySelector("[data-lss-multiclass-subclass]");
+      if (event.target === classSelect && subclassSelect) {
+        subclassSelect.innerHTML = getLssSubclassSelectOptionsHtml(classSelect.value, "");
+      }
+      const tempRow = normalizeLssClassProgressionEntry({
+        class_name: classSelect?.value || "",
+        subclass_name: subclassSelect?.value || "",
+        level: row.querySelector("[data-lss-multiclass-level]")?.value || 1,
+      });
+      const check = getLssMulticlassRequirementResult(LSS_STATE.profile || {}, tempRow);
+      const hint = row.querySelector("[data-lss-multiclass-requirement]");
+      if (hint) hint.textContent = `${check.ok ? "✓" : "!"} ${check.text || "требования не определены"}`;
+      refreshLssMulticlassPanelSummary();
+    });
+    multiRows.addEventListener("input", refreshLssMulticlassPanelSummary);
+  }
+
+  const addMulti = getSection("lssAddMulticlassRowBtn");
+  if (addMulti && addMulti.dataset.bound !== "1") {
+    addMulti.dataset.bound = "1";
+    addMulti.addEventListener("click", () => {
+      const existing = collectLssMulticlassRowsFromDom();
+      const used = new Set(existing.map((row) => row.class_id));
+      const nextGuide = (getRulesClassList().length ? getRulesClassList() : LSS_CLASS_GUIDES).find((guide) => !used.has(guide.id));
+      if (!nextGuide) {
+        showToast("Все доступные классы уже добавлены");
+        return;
+      }
+      const root = getSection("lssMulticlassRows");
+      root?.insertAdjacentHTML("beforeend", renderLssMulticlassAdditionalRow({ class_id: nextGuide.id, class_name: nextGuide.label, level: 1 }, existing.length - 1, true));
+      refreshLssMulticlassPanelSummary();
+    });
+  }
+
+  const applyMulti = getSection("lssApplyMulticlassBtn");
+  if (applyMulti && applyMulti.dataset.bound !== "1") {
+    applyMulti.dataset.bound = "1";
+    applyMulti.addEventListener("click", () => applyEditFormLive("Схема мультикласса, ячейки и ресурсы пересчитаны"));
+  }
+
+  const primaryMultiLevel = getSection("lssMultiPrimaryLevel");
+  if (primaryMultiLevel && primaryMultiLevel.dataset.bound !== "1") {
+    primaryMultiLevel.dataset.bound = "1";
+    primaryMultiLevel.addEventListener("input", refreshLssMulticlassPanelSummary);
   }
 
   ["lssQuickCreateHpMode", "lssEdit_hpMode"].forEach((id) => {
@@ -6687,6 +8922,12 @@ function validateQuickCreateForm() {
   if (level < 1 || level > 20) errors.push("уровень должен быть 1–20");
   if (ac < 1 || ac > 40) errors.push("КБ должна быть в разумном диапазоне");
 
+  const expectedSourceBonuses = getCurrentSourceAbilityBonuses("quick");
+  const expectedSourceKey = getSourceBonusKey("quick");
+  if (hasAbilityBonuses(expectedSourceBonuses) && LSS_STATE.quickAppliedAbilityBonusRecord?.selection_key !== expectedSourceKey) {
+    errors.push("примени показанные бонусы расы/подрасы кнопкой «Применить бонусы к статам»");
+  }
+
   STAT_DEFS.forEach(({ key, label }) => {
     const score = clampNumber(getSection(`lssQuickCreateStat_${key}`)?.value, 1, 30, 10);
     if (score < 1 || score > 30) errors.push(`${label}: значение 1–30`);
@@ -6738,7 +8979,7 @@ function bindLssClassGuideInputs() {
       refreshLssDependentChoiceLists("quick");
       applyQuickClassDefaults();
       applyQuickDexDefaults();
-      LSS_STATE.quickAppliedAbilityBonusKey = "";
+      reconcileQuickSourceAbilityBonuses();
       refreshLssSourceBonusesPanel("quick");
       refreshLssRulesProgressionPanel("quick");
       refreshLssAsiFeatPanel("quick");
@@ -6748,7 +8989,7 @@ function bindLssClassGuideInputs() {
       refreshLssDependentChoiceLists("quick");
       applyQuickClassDefaults();
       applyQuickDexDefaults();
-      LSS_STATE.quickAppliedAbilityBonusKey = "";
+      reconcileQuickSourceAbilityBonuses();
       refreshLssSourceBonusesPanel("quick");
       refreshLssRulesProgressionPanel("quick");
       refreshLssAsiFeatPanel("quick");
@@ -6784,7 +9025,7 @@ function bindLssClassGuideInputs() {
   if (quickRaceInput && quickRaceInput.dataset.raceDefaultsBound !== "1") {
     quickRaceInput.dataset.raceDefaultsBound = "1";
     const onQuickRaceChange = () => {
-      LSS_STATE.quickAppliedAbilityBonusKey = "";
+      reconcileQuickSourceAbilityBonuses();
       applyQuickRaceDefaults();
       syncLssChoiceSnapshot("quick");
       refreshLssSourceBonusesPanel("quick");
@@ -6799,7 +9040,7 @@ function bindLssClassGuideInputs() {
   if (quickBackgroundInput && quickBackgroundInput.dataset.backgroundChoiceBound !== "1") {
     quickBackgroundInput.dataset.backgroundChoiceBound = "1";
     const onQuickBackgroundChange = () => {
-      LSS_STATE.quickAppliedAbilityBonusKey = "";
+      reconcileQuickSourceAbilityBonuses();
       refreshLssSourceBonusesPanel("quick");
       refreshLssRulesProgressionPanel("quick");
       refreshLssAsiFeatPanel("quick");
@@ -6832,7 +9073,7 @@ function bindLssClassGuideInputs() {
     input.dataset.choiceHintBound = "1";
     input.addEventListener("change", () => {
       const mode = input.id.includes("Edit") ? "edit" : "quick";
-      if (mode === "quick") LSS_STATE.quickAppliedAbilityBonusKey = "";
+      if (mode === "quick") reconcileQuickSourceAbilityBonuses();
       refreshLssDependentChoiceLists(mode);
       syncLssChoiceSnapshot(mode);
       refreshLssSourceBonusesPanel(mode);
@@ -6944,6 +9185,72 @@ function bindLssSpellCatalogActions() {
   });
 }
 
+function bindLssItemCatalogActions() {
+  const search = getSection("lssItemCatalogSearch");
+  const category = getSection("lssItemCatalogCategory");
+  const results = getSection("lssItemCatalogResults");
+
+  if (search && search.dataset.bound !== "1") {
+    search.dataset.bound = "1";
+    search.addEventListener("input", () => {
+      LSS_STATE.itemCatalogQuery = search.value || "";
+      clearTimeout(LSS_ITEM_SEARCH_TIMER);
+      LSS_ITEM_SEARCH_TIMER = setTimeout(() => {
+        if (!results || !LSS_STATE.profile) return;
+        const replacement = document.createElement("div");
+        replacement.innerHTML = renderLssItemCatalog(LSS_STATE.profile);
+        const next = replacement.querySelector("#lssItemCatalogResults");
+        if (next) results.innerHTML = next.innerHTML;
+        bindLssItemCatalogActions();
+      }, 120);
+    });
+  }
+
+  if (category && category.dataset.bound !== "1") {
+    category.dataset.bound = "1";
+    category.addEventListener("change", () => {
+      LSS_STATE.itemCatalogCategory = category.value || "all";
+      renderLSS();
+    });
+  }
+
+  document.querySelectorAll("[data-lss-item-add]").forEach((btn) => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => addLssCatalogItem(btn.dataset.lssItemAdd));
+  });
+  document.querySelectorAll("[data-lss-item-equip]").forEach((btn) => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => toggleLssItemEquipped(btn.dataset.lssItemEquip));
+  });
+  document.querySelectorAll("[data-lss-item-attune]").forEach((btn) => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => toggleLssItemAttuned(btn.dataset.lssItemAttune));
+  });
+  document.querySelectorAll("[data-lss-item-approve]").forEach((btn) => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => toggleLssItemAutomationApproval(btn.dataset.lssItemApprove));
+  });
+  document.querySelectorAll("[data-lss-item-remove]").forEach((btn) => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => removeLssInventoryItem(btn.dataset.lssItemRemove));
+  });
+  document.querySelectorAll("[data-lss-item-charge]").forEach((btn) => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => adjustLssItemCharge(btn.dataset.lssItemCharge, toNumber(btn.dataset.lssItemChargeDelta, 0)));
+  });
+  document.querySelectorAll("[data-lss-item-apply-ac]").forEach((btn) => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", applyLssCalculatedEquipmentAc);
+  });
+}
+
 function bindLssActions() {
   const toggleImportBtn = getSection("lssToggleImportBtn");
   const toggleEditBtn = getSection("lssToggleEditBtn");
@@ -7006,6 +9313,7 @@ function bindLssActions() {
         size: getSection("lssQuickCreateSize")?.value || "medium",
         abilityImprovements: getSection("lssQuickAppliedAsiRecords")?.value || "[]",
         feats: getSection("lssQuickSelectedFeats")?.value || "[]",
+        sourceAbilityBonuses: JSON.stringify(LSS_STATE.quickAppliedAbilityBonusRecord ? [LSS_STATE.quickAppliedAbilityBonusRecord] : []),
       };
       STAT_DEFS.forEach(({ key }) => {
         form[`stat_${key}`] = getSection(`lssQuickCreateStat_${key}`)?.value;
@@ -7016,6 +9324,8 @@ function bindLssActions() {
       profile = normalizeLssProfileForSave(syncResult.profile || profile);
 
       setLssData(profile, { persistLocal: true, source: "manual" });
+      LSS_STATE.quickAppliedAbilityBonusRecord = null;
+      LSS_STATE.quickAppliedAbilityBonusKey = "";
       LSS_STATE.editPanelOpen = true;
       LSS_STATE.activeTab = "overview";
       renderLSS();
@@ -7327,6 +9637,7 @@ function bindLssActions() {
   bindLssAlignmentPickers();
   bindLssConstructorRuleButtons();
   bindLssSpellCatalogActions();
+  bindLssItemCatalogActions();
 }
 
 // ------------------------------------------------------------
@@ -7929,6 +10240,7 @@ function renderOverviewTab(profile) {
   return `
     <div class="lss-ref-overview-grid">
       <div class="lss-ref-overview-main">
+        ${renderLssImportAuditPanel(profile)}
         ${renderQuickSummary(profile)}
         ${renderStatsCompact(profile)}
       </div>
@@ -8007,32 +10319,153 @@ function parseCoins(profile) {
   return hasAny ? coins : null;
 }
 
+function getLssItemCatalogCategories() {
+  const counts = new Map();
+  getLssItemCatalogIndex().entries.forEach((item) => {
+    const key = item.ui_category || "Остальное";
+    counts.set(key, (counts.get(key) || 0) + 1);
+  });
+  return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0], "ru"));
+}
+
+function searchLssItemCatalog(query = LSS_STATE.itemCatalogQuery, category = LSS_STATE.itemCatalogCategory, limit = LSS_STATE.itemCatalogLimit) {
+  const normalizedQuery = normalizeGuideLookup(query);
+  return getLssItemCatalogIndex().entries
+    .filter((item) => category === "all" || item.ui_category === category)
+    .filter((item) => {
+      if (!normalizedQuery) return true;
+      const haystack = normalizeGuideLookup([
+        item.name,
+        item.en_name,
+        item.ui_category,
+        item.display_group,
+        item.item_subtype,
+        item.rarity_display,
+        ...(item.tags || []),
+      ].join(" "));
+      return haystack.includes(normalizedQuery);
+    })
+    .slice(0, limit || 36);
+}
+
+function renderLssItemSourceBadges(source, instance = null) {
+  const badges = [
+    source?.rarity_display || source?.rarity,
+    source?.ui_category,
+    source?.display_group,
+    source?.attunement_required ? "Требует настройки" : "",
+    instance?.equipped ? "Экипировано" : "",
+    instance?.attuned ? "Настроено" : "",
+  ].filter(Boolean);
+  return badges.map((label) => `<span class="meta-item">${escapeHtml(label)}</span>`).join("");
+}
+
+function renderLssStructuredInventory(profile) {
+  const inventory = getLssInventory(profile);
+  if (!inventory.length) {
+    return `<div class="muted">Структурированный инвентарь пуст. Ниже выбери предмет из распарсенного каталога.</div>`;
+  }
+  return `<div style="display:grid; gap:9px;">
+    ${inventory.map((instance) => {
+      const source = getLssInventoryItemSource(instance);
+      const active = isLssItemEffectActive(instance, source);
+      const passiveCount = normalizeArray(source?.mechanics?.passives || []).length;
+      const actionCount = normalizeArray(source?.mechanics?.granted_actions || []).length;
+      const bonusCount = normalizeArray(source?.mechanics?.bonuses || []).length;
+      return `<article class="lss-rich-block" style="padding:10px 12px; border-color:${active ? "rgba(117,203,198,.35)" : "rgba(255,255,255,.08)"};">
+        <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap;">
+          <div style="min-width:0; flex:1;">
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><strong>${escapeHtml(instance.name)}</strong><span class="muted">${escapeHtml(LSS_ITEM_SLOT_LABELS[instance.slot] || instance.slot)}</span></div>
+            <div class="trader-meta" style="gap:5px; margin-top:6px;">${renderLssItemSourceBadges(source, instance)}</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+            ${source?.equip?.equippable || source?.weapon || source?.armor || source?.attunement_required ? `<button class="btn btn-secondary" type="button" data-lss-item-equip="${escapeHtml(instance.instance_id)}">${instance.equipped ? "Снять" : "Экипировать"}</button>` : ""}
+            ${source?.attunement_required ? `<button class="btn btn-secondary" type="button" data-lss-item-attune="${escapeHtml(instance.instance_id)}">${instance.attuned ? "Снять настройку" : "Настроиться"}</button>` : ""}
+            ${lssItemRequiresParserReview(source) ? `<button class="btn btn-secondary" type="button" data-lss-item-approve="${escapeHtml(instance.instance_id)}">${instance.automation_approved ? "Отключить автоматику" : "Подтвердить механику"}</button>` : ""}
+            <button class="btn btn-secondary" type="button" data-lss-item-remove="${escapeHtml(instance.instance_id)}">Удалить</button>
+          </div>
+        </div>
+        ${source?.summary ? `<div style="font-size:13px; line-height:1.4; margin-top:8px;">${escapeHtml(source.summary)}</div>` : ""}
+        <div class="trader-meta" style="gap:6px; margin-top:8px;">
+          ${source?.armor ? `<span class="meta-item">КД: ${escapeHtml(String(source.armor.armor_class_text || source.armor.armor_class || source.armor.ac_bonus || "см. описание"))}</span>` : ""}
+          ${source?.weapon?.damage ? `<span class="meta-item">Урон: ${escapeHtml(String(source.weapon.damage.raw || source.weapon.damage.dice || "—"))}</span>` : ""}
+          ${passiveCount ? `<span class="meta-item">Пассивы: ${passiveCount}</span>` : ""}
+          ${actionCount ? `<span class="meta-item">Действия: ${actionCount}</span>` : ""}
+          ${bonusCount ? `<span class="meta-item">Модификаторы: ${bonusCount}</span>` : ""}
+          ${lssItemRequiresParserReview(source) ? `<span class="meta-item">${instance.automation_approved ? "Парсинг подтверждён" : "Автоматика заблокирована"}</span>` : ""}
+        </div>
+        ${instance.charges_max ? `<div style="display:flex; gap:7px; align-items:center; flex-wrap:wrap; margin-top:9px;"><span class="meta-item">Заряды ${instance.charges_current}/${instance.charges_max}</span><button class="btn btn-secondary" type="button" data-lss-item-charge="${escapeHtml(instance.instance_id)}" data-lss-item-charge-delta="-1">−</button><button class="btn btn-secondary" type="button" data-lss-item-charge="${escapeHtml(instance.instance_id)}" data-lss-item-charge-delta="1">＋</button>${source?.charges?.recharge ? `<span class="muted" style="font-size:12px;">${escapeHtml(source.charges.recharge)}</span>` : ""}</div>` : ""}
+        ${instance.equipped && source?.attunement_required && !instance.attuned ? `<div class="muted" style="font-size:12px; margin-top:8px;">Эффекты отключены: требуется настройка.</div>` : ""}
+        ${instance.equipped && lssItemRequiresParserReview(source) && !instance.automation_approved ? `<div class="muted" style="font-size:12px; margin-top:8px;">Карточка доступна, но КД, атаки, пассивы и действия не применяются до ручного подтверждения.</div>` : ""}
+      </article>`;
+    }).join("")}
+  </div>`;
+}
+
+function renderLssEquipmentSourceSummary(profile) {
+  const compiled = profile?.__lssCompiled?.items || compileLssItemSources(profile);
+  const ac = compiled.ac || {};
+  const calculated = ac.calculated === null ? "—" : String(ac.calculated);
+  return `<div class="cabinet-block" style="padding:12px;">
+    <div class="flex-between" style="gap:10px; align-items:flex-start; flex-wrap:wrap;">
+      <div><h3 style="margin:0;">Источники экипировки</h3><div class="muted" style="font-size:12px; margin-top:4px;">Каталог → экземпляр → экипировано/настроено → итоговые значения.</div></div>
+      <div class="trader-meta" style="gap:6px;">
+        <span class="meta-item">Предметов ${compiled.inventory.length}</span>
+        <span class="meta-item">Экипировано ${compiled.equipped_count}</span>
+        <span class="meta-item">Настройка ${compiled.attuned_count}/3</span>
+        <span class="meta-item">Parser-gate ${compiled.review_blocked_count || 0}</span>
+      </div>
+    </div>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin-top:10px;">
+      <div class="stat-box lss-mini-box"><div class="muted">КД в листе</div><div style="font-size:18px;font-weight:900;">${escapeHtml(String(ac.sheet ?? "—"))}</div></div>
+      <div class="stat-box lss-mini-box"><div class="muted">КД экипировки</div><div style="font-size:18px;font-weight:900;">${escapeHtml(calculated)}</div></div>
+      <div class="stat-box lss-mini-box"><div class="muted">Оружие из предметов</div><div style="font-size:18px;font-weight:900;">${escapeHtml(String(compiled.weapons.length))}</div></div>
+      <div class="stat-box lss-mini-box"><div class="muted">Действия предметов</div><div style="font-size:18px;font-weight:900;">${escapeHtml(String(compiled.actions.length))}</div></div>
+    </div>
+    ${ac.calculated !== null && Number(ac.sheet) !== Number(ac.calculated) ? `<div class="lss-rich-block" style="padding:9px 11px; margin-top:10px; border-style:dashed;"><strong>КД отличается:</strong> лист ${escapeHtml(String(ac.sheet))}, экипировка ${escapeHtml(String(ac.calculated))}. <button class="btn btn-secondary" type="button" data-lss-item-apply-ac style="margin-left:8px;">Применить расчёт</button><div class="muted" style="font-size:12px; margin-top:5px;">Импортированный лист не переписывается автоматически, чтобы не задвоить «Доспех мага», щит или домашний эффект.</div></div>` : ""}
+    ${compiled.warnings.length ? `<details style="margin-top:10px;"><summary style="cursor:pointer;">Предупреждения (${compiled.warnings.length})</summary><div style="display:grid; gap:6px; margin-top:8px;">${compiled.warnings.map((warning) => `<div class="meta-item" style="white-space:normal; justify-content:flex-start;">${escapeHtml(warning)}</div>`).join("")}</div></details>` : ""}
+  </div>`;
+}
+
+function renderLssItemCatalog(profile) {
+  const status = LSS_STATE.itemCatalogStatus;
+  const categories = getLssItemCatalogCategories();
+  const matches = searchLssItemCatalog();
+  const sourceSummary = normalizeArray(LSS_STATE.itemCatalogSources || []).map((source) => `${source.label}: ${source.count || 0}`).join(" • ");
+  return `<details class="cabinet-block" style="padding:12px;" ${LSS_STATE.itemCatalogQuery ? "open" : ""}>
+    <summary style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:10px; list-style:none;"><strong>Добавить из каталога</strong><span class="meta-item">${escapeHtml(String(LSS_STATE.itemCatalog.length))} предметов</span></summary>
+    <div class="muted" style="font-size:12px; margin-top:8px;">${escapeHtml(status === "loaded" ? sourceSummary : status === "loading" ? "Каталог загружается…" : "Каталог не найден по static-путям")}</div>
+    <div style="display:grid; grid-template-columns:minmax(220px,1fr) minmax(180px,.45fr); gap:8px; margin-top:10px;">
+      <input id="lssItemCatalogSearch" class="input" type="search" autocomplete="off" placeholder="Меч, доспех, амулет…" value="${escapeHtml(LSS_STATE.itemCatalogQuery || "")}">
+      <select id="lssItemCatalogCategory" class="input"><option value="all">Все категории</option>${categories.map(([name, count]) => `<option value="${escapeHtml(name)}" ${LSS_STATE.itemCatalogCategory === name ? "selected" : ""}>${escapeHtml(name)} (${count})</option>`).join("")}</select>
+    </div>
+    <div id="lssItemCatalogResults" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:8px; margin-top:10px;">
+      ${matches.map((item) => `<article class="lss-rich-block" style="padding:10px 12px;">
+        <div class="flex-between" style="align-items:flex-start; gap:8px;"><strong style="overflow-wrap:anywhere;">${escapeHtml(item.name)}</strong><span class="meta-item">${escapeHtml(item.rarity_display)}</span></div>
+        <div class="trader-meta" style="gap:5px; margin-top:6px;">${renderLssItemSourceBadges(item)}</div>
+        ${item.summary ? `<div class="muted" style="font-size:12px; line-height:1.4; margin-top:7px;">${escapeHtml(String(item.summary).slice(0, 260))}${String(item.summary).length > 260 ? "…" : ""}</div>` : ""}
+        <button class="btn btn-primary" type="button" data-lss-item-add="${escapeHtml(item.id)}" style="margin-top:9px;">＋ В инвентарь</button>
+      </article>`).join("") || `<div class="muted">Ничего не найдено.</div>`}
+    </div>
+  </details>`;
+}
+
 function renderEquipment(profile) {
   const equipment = profile?.equipment;
   const coins = parseCoins(profile);
 
   return `
-    <div class="cabinet-block">
-      <h3>Снаряжение</h3>
-      ${
-        coins
-          ? `
-            <div class="trader-meta" style="margin-bottom:12px;">
-              ${Object.entries(coins)
-                .filter(([, value]) => String(value || "").trim())
-                .map(
-                  ([key, value]) =>
-                    `<span class="meta-item">${escapeHtml(key.toUpperCase())}: ${escapeHtml(String(value))}</span>`
-                )
-                .join("")}
-            </div>
-          `
-          : ""
-      }
-      <div class="lss-rich-block">
-        ${renderRichText(equipment, "Снаряжение не заполнено.")}
-      </div>
+    ${renderLssEquipmentSourceSummary(profile)}
+    <div class="cabinet-block" style="padding:12px;">
+      <div class="flex-between" style="gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px;"><h3 style="margin:0;">Структурированный инвентарь</h3>${coins ? `<div class="trader-meta" style="gap:6px;">${Object.entries(coins).filter(([, value]) => String(value || "").trim()).map(([key, value]) => `<span class="meta-item">${escapeHtml(key.toUpperCase())}: ${escapeHtml(String(value))}</span>`).join("")}</div>` : ""}</div>
+      ${renderLssStructuredInventory(profile)}
     </div>
+    ${renderLssItemCatalog(profile)}
+    <details class="cabinet-block" style="padding:12px;">
+      <summary style="cursor:pointer; font-weight:800;">Старое текстовое снаряжение</summary>
+      <div class="lss-rich-block" style="margin-top:10px;">${renderRichText(equipment, "Снаряжение не заполнено.")}</div>
+      <div class="muted" style="font-size:12px; margin-top:8px;">Этот текст сохранён без потерь, но сам по себе не меняет КД, атаки или ресурсы.</div>
+    </details>
   `;
 }
 
@@ -8396,6 +10829,14 @@ export function getLssRaw() {
   return LSS_STATE.raw;
 }
 
+export function getLssCompiledProfile() {
+  return cloneData(LSS_STATE.profile?.__lssCompiled || null);
+}
+
+export function getLssImportAudit() {
+  return cloneData(LSS_STATE.profile?.__lssImportAudit || null);
+}
+
 export function setLssData(raw, options = {}) {
   const {
     persistLocal = true,
@@ -8406,7 +10847,7 @@ export function setLssData(raw, options = {}) {
   const normalizedProfile = mergeOriginalLssSpellMeta(normalizeProfile(inputRaw) || inputRaw, inputRaw);
   const normalizedRaw = normalizeLssProfileForSave(normalizedProfile);
   LSS_STATE.raw = cloneData(normalizedRaw);
-  LSS_STATE.profile = hydrateOriginalLssSpellExport(mergeOriginalLssSpellMeta(normalizeProfile(cloneData(normalizedRaw)), inputRaw));
+  LSS_STATE.profile = hydrateLssCompiledProfile(hydrateOriginalLssSpellExport(mergeOriginalLssSpellMeta(normalizeProfile(cloneData(normalizedRaw)), inputRaw)), inputRaw);
   LSS_STATE.source = source;
   broadcastLssProfile(LSS_STATE.profile);
   if (!LSS_TAB_DEFS.some((tab) => tab.key === LSS_STATE.activeTab)) {
@@ -8422,11 +10863,21 @@ export function setLssData(raw, options = {}) {
   if (LSS_STATE.parsedSpellCatalogStatus === "idle" || LSS_STATE.parsedSpellCatalogStatus === "loading") {
     ensureLssParsedSpellCatalogLoaded().then(() => {
       if (!LSS_STATE.profile) return;
-      LSS_STATE.profile = hydrateOriginalLssSpellExport(LSS_STATE.profile);
+      LSS_STATE.profile = hydrateLssCompiledProfile(hydrateOriginalLssSpellExport(LSS_STATE.profile), LSS_STATE.raw);
       LSS_STATE.raw = normalizeLssProfileForSave(LSS_STATE.profile);
       if (persistLocal) saveLocalLssRaw(LSS_STATE.raw);
       broadcastLssProfile(LSS_STATE.profile);
       if (LSS_STATE.activeTab === "spells") renderLSS();
+    }).catch(() => {});
+  }
+  if (LSS_STATE.itemCatalogStatus === "idle" || LSS_STATE.itemCatalogStatus === "loading") {
+    ensureLssItemCatalogLoaded().then(() => {
+      if (!LSS_STATE.profile) return;
+      LSS_STATE.profile = hydrateLssCompiledProfile(LSS_STATE.profile, LSS_STATE.raw);
+      LSS_STATE.raw = normalizeLssProfileForSave(LSS_STATE.profile);
+      if (persistLocal) saveLocalLssRaw(LSS_STATE.raw);
+      broadcastLssProfile(LSS_STATE.profile);
+      if (LSS_STATE.activeTab === "equipment" || LSS_STATE.activeTab === "overview") renderLSS();
     }).catch(() => {});
   }
 }
@@ -8447,6 +10898,7 @@ export function clearLssData(options = {}) {
 export async function initLSS() {
   await ensureLssConstructorRulesLoaded();
   await ensureLssFeatRulesLoaded();
+  await ensureLssItemCatalogLoaded();
   await loadLSS();
   renderLSS();
 }
@@ -8460,6 +10912,11 @@ window.lssModule = {
   renderHistory,
   getLssProfile,
   getLssRaw,
+  getLssCompiledProfile,
+  getLssImportAudit,
+  getLssRulesDataContractSnapshot,
+  ensureLssItemCatalogLoaded,
+  compileLssItemSources,
   setLssData,
   clearLssData,
   initLSS,

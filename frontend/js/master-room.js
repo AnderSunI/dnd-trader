@@ -1,10 +1,14 @@
-// Round 22: HP runtime — temporary HP, healing caps, concentration checks and serialized combat mutations.
+// Combat Integrity Pass для round23–26: атомарное применение серий атак/заклинаний, корректные ячейки, эффекты и концентрация.
 // ============================================================
 // frontend/js/master-room.js
 // Active runtime module for Master Room.
 // Round 51: LSS parsed-spell runtime bridge — expanded cards, live sync and spell-slot state.
 // Round 50: combat stat resolver — LSS + equipment + effects -> current combat profile.
-// Round 49: LSS combat profile bridge and compact/filterable table journal.
+// Round 51: multiclass LSS bridge — class progression, separate spellcasting profiles, pact magic and class resources.
+// Round 52: atomic combat costs — selected slot pool, pact magic and class resources are validated and spent as one action.
+// Round 54: Bestiary compiled contract — actions, multiattack, recharge, boss resources and defenses.
+// Round 55: monster turn runtime — automatic recharge, legendary reset and initiative-20 lair windows.
+// Round 53: four-profile party isolation — every member owns an independent compiled snapshot and runtime resource namespace.
 // Round 48: strict grid movement, token collision protection and debounced Bestiary search.
 // Round 30: extracted from cabinet runtime into a dedicated module.
 // Owns table lobby, party, access, grants, journal and combat embed.
@@ -20,7 +24,9 @@ import {
   formatTime,
   getCurrentRole,
   getCurrentUser,
+  getHeaders,
   getSection,
+  getToken,
   normalizeRole,
   safeArray,
   safeNumber,
@@ -33,18 +39,28 @@ import {
 import {
   getLssProfile,
   getLssRaw,
+  getLssCompiledProfile,
+  getLssImportAudit,
 } from "./longstoryshort.js";
 
 import {
   bindCombatModule,
+  findOpportunityAttack,
   renderCombatModule,
+  rollOpportunityAttack,
 } from "./combat.js";
+
+import {
+  buildCombatVisionPolygon,
+  buildCombatVisionSnapshot,
+  normalizeSceneRulesScene,
+} from "./modules/combat-scene-rules.js";
 
 import {
   getCodexState,
 } from "./bestiari.js";
 
-const MASTER_ROOM_VERSION = "round51-lss-spell-runtime-bridge";
+const MASTER_ROOM_VERSION = "master-room-v26-monster-turn-resets-lair";
 const MASTER_ROOM_API_SYNC_ENABLED = false;
 const MASTER_ROOM_LOBBY_ID = "__master_room_lobby__";
 const MASTER_ROOM_BESTIARY_RESULT_LIMIT = 60;
@@ -127,6 +143,15 @@ const MASTER_ROOM_STATE = {
     bestiaryBridgeError: "",
     bestiaryBridgeSource: "",
     combatSetupOpen: false,
+    gameBoardOpen: false,
+    // Редактор игрового поля: один активный инструмент и черновая первая точка.
+    gameBoardTool: "select",
+    gameBoardDraft: null,
+    // Режим обзора игрового поля: GM видит всю сцену, token — глазами выбранного токена.
+    gameBoardVisionMode: "gm",
+    gameBoardVisionObserverId: "",
+    selectedSceneObjectId: "",
+    selectedSceneObjectType: "",
     selectedNoteId: "",
   },
 };
@@ -204,6 +229,10 @@ function writeUiState() {
       combatHideSecondary: MASTER_ROOM_STATE.ui.combatHideSecondary,
       journalFilter: MASTER_ROOM_STATE.ui.journalFilter,
       journalActor: MASTER_ROOM_STATE.ui.journalActor,
+      combatSetupOpen: MASTER_ROOM_STATE.ui.combatSetupOpen,
+      gameBoardOpen: MASTER_ROOM_STATE.ui.gameBoardOpen,
+      gameBoardVisionMode: MASTER_ROOM_STATE.ui.gameBoardVisionMode,
+      gameBoardVisionObserverId: MASTER_ROOM_STATE.ui.gameBoardVisionObserverId,
     }));
   } catch (_) {}
 }
@@ -223,7 +252,7 @@ function loadLocal() {
 
 function saveLocal() {
   try {
-    localStorage.setItem(getStorageKey(), JSON.stringify({ tables: MASTER_ROOM_STATE.tables }));
+    localStorage.setItem(getStorageKey(), JSON.stringify({ tables: MASTER_ROOM_STATE.tables.filter((table) => !table.sharedCombatId) }));
   } catch (_) {}
 }
 
@@ -361,15 +390,26 @@ function normalizeMembers(list = []) {
     return {
       id: String(raw.id || raw.member_id || raw.user_id || makeId(`member_${index}`)),
       user_id: raw.user_id || raw.id || null,
+      profile_binding_id: displayText(raw.profile_binding_id, ""),
+      profile_character_id: displayText(raw.profile_character_id, ""),
+      profile_fingerprint: displayText(raw.profile_fingerprint, ""),
+      profile_revision: displayText(raw.profile_revision, ""),
+      profile_updated_at: raw.profile_updated_at || "",
+      profile_owner_user_id: displayText(raw.profile_owner_user_id, ""),
       nickname: name,
       email: displayText(raw.email, ""),
       role: displayText(raw.role, index === 0 ? "leader" : "player"),
+      role_in_table: raw.role_in_table,
+      status: raw.status,
       online: raw.online ?? raw.is_online ?? index < 3,
       selected_character_name: displayText(raw.selected_character_name || profile.name || profile.info?.name, name),
       portrait_url: displayText(raw.portrait_url || raw.avatar_url || profile.portrait_url || profile.avatar_url, ""),
       level: safeNumber(raw.level || profile.level || profile.info?.level, 1),
       class_name: displayText(raw.class_name || raw.class || profile.class_name || profile.info?.class, "Персонаж"),
+      subclass: displayText(raw.subclass || profile.subclass || profile.info?.subclass || profile.info?.charSubclass, ""),
       race: displayText(raw.race || profile.race || profile.info?.race, ""),
+      subrace: displayText(raw.subrace || profile.subrace || profile.info?.subrace, ""),
+      background: displayText(raw.background || profile.background || profile.info?.background, ""),
       hp_current: safeNumber(raw.hp_current ?? profile.hp_current ?? profile.hp?.current, 10),
       hp_max: safeNumber(raw.hp_max ?? profile.hp_max ?? profile.hp?.max, 10),
       mp_current: safeNumber(raw.mp_current ?? profile.mp_current ?? profile.mp?.current, 0),
@@ -385,8 +425,22 @@ function normalizeMembers(list = []) {
       attacks: safeArray(raw.attacks || profile.attacksList || profile.weaponsList),
       spells: sanitizeMasterCombatSpellCollection(raw.spells || profile.spellCards || profile.spellsCards || profile.spellsList),
       spell_slots: safeArray(raw.spell_slots || raw.spellSlots),
+      spell_slot_pools: safeArray(raw.spell_slot_pools),
+      pact_magic: cloneCombatProfileValue(raw.pact_magic, null),
+      spellcasting_profiles: safeArray(raw.spellcasting_profiles || raw.spellcasting?.classes),
+      class_progression: safeArray(raw.class_progression || raw.combat_profile?.class_progression),
+      hit_dice: safeArray(raw.hit_dice || raw.combat_profile?.hit_dice),
       spellcasting: cloneCombatProfileValue(raw.spellcasting, {}),
       combat_profile: cloneCombatProfileValue(raw.combat_profile || profile.combat_profile, {}),
+      attacks_per_action: Math.max(1, safeNumber(raw.attacks_per_action ?? raw.combat_profile?.attacks_per_action, 1)),
+      class_resources: safeArray(raw.class_resources || raw.combat_profile?.resources),
+      class_resources_by_class: cloneCombatProfileValue(raw.class_resources_by_class || raw.combat_profile?.resources_by_class, {}),
+      source_effects: cloneCombatProfileValue(raw.source_effects || raw.combat_profile?.source_effects, {}),
+      item_actions: safeArray(raw.item_actions || raw.combat_profile?.item_actions),
+      item_passives: safeArray(raw.item_passives || raw.combat_profile?.item_passives),
+      lss_compiled: cloneCombatProfileValue(raw.lss_compiled || profile.__lssCompiled, {}),
+      lss_readiness: cloneCombatProfileValue(raw.lss_readiness || raw.combat_profile?.readiness || profile.__lssImportAudit, {}),
+      lss_bridge_mode: displayText(raw.lss_bridge_mode, raw.lss_compiled || profile.__lssCompiled ? "compiled" : "legacy"),
       features: safeArray(raw.features || raw.traits),
       visibility: { ...DEFAULT_VISIBILITY, ...(raw.visibility || {}) },
       sheet: profile,
@@ -530,7 +584,8 @@ function normalizeCombatConditionKey(value = "") {
   const raw = displayText(value, "").toLowerCase();
   if (!raw) return "";
   if (raw.includes("dead") || raw.includes("мертв") || raw.includes("убит") || raw.includes("выбыл")) return "dead";
-  if (raw.includes("down") || raw.includes("unconscious") || raw.includes("без созн") || raw.includes("нок")) return "unconscious";
+  const knockoutWord = /(^|[\s,;:()])(?:нок|нокаут|нокдаун|knockout|knocked out)(?=$|[\s,;:()])/i.test(raw);
+  if (raw.includes("down") || raw.includes("unconscious") || raw.includes("без созн") || knockoutWord) return "unconscious";
   if (raw.includes("paraly") || raw.includes("паралич")) return "paralyzed";
   if (raw.includes("stun") || raw.includes("оглуш")) return "stunned";
   if (raw.includes("grappl") || raw.includes("схвачен") || raw.includes("захвачен")) return "grappled";
@@ -677,10 +732,36 @@ function removeCombatCondition(entry = {}, conditionKey = "") {
 
 function inferCombatEntityKind(entry = {}) {
   const kind = displayText(entry.entity_kind || entry.kind, "").toLowerCase();
-  if (kind) return kind;
+  if (["enemy", "monster", "hostile"].includes(kind)) return "enemy";
+  if (["character", "member", "player", "ally", "friendly"].includes(kind)) return "character";
   const type = displayText(entry.type || entry.entry_type, "").toLowerCase();
-  if (type === "enemy" || type === "monster") return "enemy";
+  if (["enemy", "monster", "hostile"].includes(type)) return "enemy";
   return "character";
+}
+
+function normalizeCombatDisposition(entry = {}) {
+  // Принадлежность существа — отдельный постоянный слой. Состояния вроде
+  // оглушения, нокаута, текущего хода или выбранной цели не должны превращать
+  // врага в союзника и не должны определять его базовый цвет.
+  const raw = displayText(
+    entry.disposition || entry.attitude || entry.relationship || entry.allegiance || entry.side,
+    "",
+  ).toLowerCase();
+
+  if (["hostile", "enemy", "foe", "враг", "враждебный", "враждебная", "враждебное"].includes(raw)) return "hostile";
+  if (["ally", "friendly", "friend", "party", "союзник", "дружественный", "дружественная"].includes(raw)) return "ally";
+  if (["neutral", "нейтральный", "нейтральная", "нейтральное"].includes(raw)) return "neutral";
+
+  if (inferCombatEntityKind(entry) === "enemy") return "hostile";
+  if (entry.membership_id || ["member", "character", "player"].includes(displayText(entry.type, "").toLowerCase())) return "ally";
+  return "neutral";
+}
+
+function getCombatSideClass(entry = {}) {
+  const disposition = normalizeCombatDisposition(entry);
+  if (disposition === "hostile") return "enemy hostile";
+  if (disposition === "ally") return "ally friendly";
+  return "neutral";
 }
 
 function deriveMasterCombatStatus(entry = {}) {
@@ -709,8 +790,102 @@ function isEligibleCombatTurn(entry = {}) {
 }
 
 function resetCombatEntryTurnResources(entry = {}) {
-  entry.turn_resources = makeDefaultTurnResources(safeNumber(entry.speed, 30));
+  const turn = makeDefaultTurnResources(safeNumber(entry.speed, 30));
+  const isDownCharacter = inferCombatEntityKind(entry) !== "enemy" && safeNumber(entry.hp_current, 1) <= 0;
+
+  // Персонаж с 0 HP остаётся в инициативе для будущих спасбросков смерти,
+  // но не получает обычное действие, бонусное действие, реакцию и движение.
+  if (isDownCharacter) {
+    turn.action_available = false;
+    turn.bonus_action_available = false;
+    turn.reaction_available = false;
+    turn.free_action_available = false;
+    turn.object_interaction_available = false;
+    turn.movement_total = 0;
+    turn.movement_used = 0;
+    turn.movement_remaining = 0;
+    turn.down_turn = true;
+  }
+
+  entry.turn_resources = turn;
+  // Флаги рывка/отступления живут только в пределах текущего хода.
+  entry.turn_flags = {};
   return entry;
+}
+
+
+function normalizeSceneWallList(raw = []) {
+  return safeArray(raw).map((item, index) => {
+    const source = item && typeof item === "object" ? item : {};
+    return {
+      id: String(source.id || makeId(`wall_${index}`)),
+      label: displayText(source.label || source.name, `Стена ${index + 1}`),
+      x1: safeNumber(source.x1 ?? source.from?.x, 0),
+      y1: safeNumber(source.y1 ?? source.from?.y, 0),
+      x2: safeNumber(source.x2 ?? source.to?.x, 5),
+      y2: safeNumber(source.y2 ?? source.to?.y, 5),
+      height: Math.max(0, safeNumber(source.height ?? source.height_ft, 10)),
+      blocks_vision: readCombatBool(source.blocks_vision ?? source.opaque, true),
+      blocks_movement: readCombatBool(source.blocks_movement ?? source.solid, true),
+    };
+  });
+}
+
+function normalizeSceneObstacleList(raw = []) {
+  return safeArray(raw).map((item, index) => {
+    const source = item && typeof item === "object" ? item : {};
+    return {
+      id: String(source.id || makeId(`obstacle_${index}`)),
+      label: displayText(source.label || source.name, `Препятствие ${index + 1}`),
+      x: safeNumber(source.x ?? source.left, 0),
+      y: safeNumber(source.y ?? source.top, 0),
+      width: Math.max(1, safeNumber(source.width ?? source.w, 5)),
+      height: Math.max(1, safeNumber(source.height ?? source.h, 5)),
+      elevation: safeNumber(source.elevation ?? source.z, 0),
+      object_height: Math.max(0, safeNumber(source.object_height ?? source.height_ft, 5)),
+      cover: displayText(source.cover || source.cover_type, "half"),
+      blocks_vision: readCombatBool(source.blocks_vision ?? source.opaque, false),
+      blocks_movement: readCombatBool(source.blocks_movement ?? source.solid, true),
+    };
+  });
+}
+
+function normalizeSceneLightList(raw = []) {
+  return safeArray(raw).map((item, index) => {
+    const source = item && typeof item === "object" ? item : {};
+    return {
+      id: String(source.id || makeId(`light_${index}`)),
+      label: displayText(source.label || source.name, `Источник света ${index + 1}`),
+      x: safeNumber(source.x ?? source.position?.x, 0),
+      y: safeNumber(source.y ?? source.position?.y, 0),
+      z: safeNumber(source.z ?? source.position?.z, 0),
+      bright_radius_ft: Math.max(0, safeNumber(source.bright_radius_ft ?? source.bright ?? source.radius_bright, 20)),
+      dim_radius_ft: Math.max(0, safeNumber(source.dim_radius_ft ?? source.dim ?? source.radius_dim, 40)),
+      color: displayText(source.color, "#f3c86b"),
+      active: readCombatBool(source.active, true),
+      magical: readCombatBool(source.magical, false),
+    };
+  });
+}
+
+function normalizeSceneZoneList(raw = []) {
+  return safeArray(raw).map((item, index) => {
+    const source = item && typeof item === "object" ? item : {};
+    return {
+      ...source,
+      id: String(source.id || makeId(`zone_${index}`)),
+      label: displayText(source.label || source.name, `Зона ${index + 1}`),
+      type: displayText(source.type || source.zone_type, "zone"),
+      shape: displayText(source.shape, "rect"),
+      x: safeNumber(source.x ?? source.left ?? source.center?.x, 0),
+      y: safeNumber(source.y ?? source.top ?? source.center?.y, 0),
+      width: Math.max(1, safeNumber(source.width ?? source.w ?? source.radius * 2, 5)),
+      height: Math.max(1, safeNumber(source.height ?? source.h ?? source.radius * 2, 5)),
+      radius: Math.max(0, safeNumber(source.radius, 0)),
+      magical: readCombatBool(source.magical, /magical/i.test(displayText(source.type || source.zone_type, ""))),
+      blocks_vision: readCombatBool(source.blocks_vision, /darkness|тьм/i.test(displayText(source.type || source.zone_type, ""))),
+    };
+  });
 }
 
 function normalizeMasterScene(raw = {}, tableLike = {}) {
@@ -725,12 +900,17 @@ function normalizeMasterScene(raw = {}, tableLike = {}) {
     grid_size_ft: Math.max(1, safeNumber(source.grid_size_ft ?? source.grid_size ?? source.cell_size ?? 5, 5)),
     width,
     height,
+    vision_radius_ft: Math.max(1, safeNumber(source.vision_radius_ft ?? source.vision_max_ft, 30)),
     visibility_mode: safeText(source.visibility_mode || source.fog_mode || "party", "party"),
     light: safeText(source.light || source.lighting || "обычное освещение", "обычное освещение"),
     terrain: safeText(source.terrain || source.surface || "обычная поверхность", "обычная поверхность"),
     elevation_mode: safeText(source.elevation_mode || "manual", "manual"),
-    cover_mode: safeText(source.cover_mode || "manual", "manual"),
-    zones: safeArray(source.zones || source.effects || source.areas),
+    cover_mode: safeText(source.cover_mode || "hybrid", "hybrid"),
+    diagonal_rule: safeText(source.diagonal_rule || source.diagonals || "grid", "grid"),
+    walls: normalizeSceneWallList(source.walls || source.wall_segments),
+    obstacles: normalizeSceneObstacleList(source.obstacles || source.cover_objects),
+    light_sources: normalizeSceneLightList(source.light_sources || source.lights),
+    zones: normalizeSceneZoneList(source.zones || source.effects || source.areas),
   };
 }
 
@@ -755,6 +935,11 @@ function normalizeCombatSceneToken(raw = {}, index = 0, type = "member") {
     terrain: safeText(position.terrain || source.terrain || "normal", "normal"),
     visible_to_players: readCombatBool(position.visible_to_players ?? source.visible_to_players ?? (!isEnemy), !isEnemy),
     hidden: readCombatBool(position.hidden ?? source.hidden, false),
+    ...(position.known_position !== undefined || source.known_position !== undefined
+      ? { known_position: readCombatBool(position.known_position ?? source.known_position, false) }
+      : {}),
+    detected_by: safeArray(position.detected_by || source.detected_by),
+    revealed: readCombatBool(position.revealed ?? source.revealed, false),
     movement_mode: safeText(position.movement_mode || source.movement_mode || "walk", "walk"),
   };
 }
@@ -858,7 +1043,14 @@ function normalizeCombat(raw = {}, table = null) {
     const entry = {
       entry_id: `member:${member.id}`,
       membership_id: member.id,
+      profile_binding_id: displayText(member.profile_binding_id, ""),
+      profile_character_id: displayText(member.profile_character_id, ""),
+      profile_fingerprint: displayText(member.profile_fingerprint, ""),
+      profile_revision: displayText(member.profile_revision, ""),
+      profile_owner_user_id: displayText(member.profile_owner_user_id, ""),
       type: "member",
+      entity_kind: "character",
+      disposition: "ally",
       name: member.selected_character_name || member.nickname,
       player_name: member.nickname,
       portrait_url: member.portrait_url,
@@ -868,35 +1060,52 @@ function normalizeCombat(raw = {}, table = null) {
       ac: safeNumber(member.ac, 10),
       speed: safeNumber(member.speed, 30),
       status: displayText(member.status, "ready"),
-      conditions: safeArray(member.conditions),
+      conditions: safeArray(cloneCombatProfileValue(member.conditions, [])),
       source_kind: "lss",
       source: "lss",
       entity_kind: "character",
       sheet: cloneCombatProfileValue(member.sheet, {}),
       level: safeNumber(member.level, 1),
       class_name: displayText(member.class_name, ""),
+      subclass: displayText(member.subclass, ""),
       race: displayText(member.race, ""),
+      subrace: displayText(member.subrace, ""),
+      background: displayText(member.background, ""),
       temp_hp: safeNumber(member.temp_hp, 0),
       proficiency_bonus: safeNumber(member.proficiency_bonus, 2),
       abilities: cloneCombatProfileValue(member.abilities, {}),
       saves: cloneCombatProfileValue(member.saves, {}),
       skills: cloneCombatProfileValue(member.skills, {}),
-      attacks: safeArray(member.attacks),
-      spells: sanitizeMasterCombatSpellCollection(member.spells),
+      attacks: safeArray(cloneCombatProfileValue(member.attacks, [])),
+      spells: sanitizeMasterCombatSpellCollection(cloneCombatProfileValue(member.spells, [])),
       spell_slots: normalizeMasterRuntimeSpellSlots(member.spell_slots),
+      spell_slot_pools: safeArray(cloneCombatProfileValue(member.spell_slot_pools, [])),
+      pact_magic: cloneCombatProfileValue(member.pact_magic, null),
+      spellcasting_profiles: safeArray(cloneCombatProfileValue(member.spellcasting_profiles || member.spellcasting?.classes, [])),
+      class_progression: safeArray(cloneCombatProfileValue(member.class_progression || member.combat_profile?.class_progression, [])),
+      hit_dice: safeArray(cloneCombatProfileValue(member.hit_dice || member.combat_profile?.hit_dice, [])),
       spells_meta: cloneCombatProfileValue(member.spells_meta, {}),
       spellcasting: cloneCombatProfileValue(member.spellcasting, {}),
       concentration: cloneCombatProfileValue(member.concentration, null),
       combat_profile: cloneCombatProfileValue(member.combat_profile, {}),
-      features: safeArray(member.features),
-      items: safeArray(member.inventory),
-      inventory: safeArray(member.inventory),
-      equipped_items: safeArray(member.equipped_items),
-      buffs: safeArray(member.buffs),
-      debuffs: safeArray(member.debuffs),
-      resistances: safeArray(member.resistances),
-      vulnerabilities: safeArray(member.vulnerabilities),
-      immunities: safeArray(member.immunities),
+      attacks_per_action: Math.max(1, safeNumber(member.attacks_per_action ?? member.combat_profile?.attacks_per_action, 1)),
+      class_resources: safeArray(cloneCombatProfileValue(member.class_resources || member.combat_profile?.resources, [])),
+      class_resources_by_class: cloneCombatProfileValue(member.class_resources_by_class || member.combat_profile?.resources_by_class, {}),
+      source_effects: cloneCombatProfileValue(member.source_effects || member.combat_profile?.source_effects, {}),
+      item_actions: safeArray(cloneCombatProfileValue(member.item_actions || member.combat_profile?.item_actions, [])),
+      item_passives: safeArray(cloneCombatProfileValue(member.item_passives || member.combat_profile?.item_passives, [])),
+      lss_compiled: cloneCombatProfileValue(member.lss_compiled, {}),
+      lss_readiness: cloneCombatProfileValue(member.lss_readiness || member.combat_profile?.readiness, {}),
+      lss_bridge_mode: displayText(member.lss_bridge_mode, member.lss_compiled ? "compiled" : "legacy"),
+      features: safeArray(cloneCombatProfileValue(member.features, [])),
+      items: safeArray(cloneCombatProfileValue(member.inventory, [])),
+      inventory: safeArray(cloneCombatProfileValue(member.inventory, [])),
+      equipped_items: safeArray(cloneCombatProfileValue(member.equipped_items, [])),
+      buffs: safeArray(cloneCombatProfileValue(member.buffs, [])),
+      debuffs: safeArray(cloneCombatProfileValue(member.debuffs, [])),
+      resistances: safeArray(cloneCombatProfileValue(member.resistances, [])),
+      vulnerabilities: safeArray(cloneCombatProfileValue(member.vulnerabilities, [])),
+      immunities: safeArray(cloneCombatProfileValue(member.immunities, [])),
       turn_flags: member.turn_flags && typeof member.turn_flags === "object" ? { ...member.turn_flags } : {},
       scene_state: normalizeCombatSceneToken(member, index, "member"),
     };
@@ -910,6 +1119,11 @@ function normalizeCombat(raw = {}, table = null) {
     const normalized = {
       entry_id: String(entry.entry_id || entry.id || makeId(`combat_${index}`)),
       membership_id: entry.membership_id || null,
+      profile_binding_id: displayText(entry.profile_binding_id, ""),
+      profile_character_id: displayText(entry.profile_character_id, ""),
+      profile_fingerprint: displayText(entry.profile_fingerprint, ""),
+      profile_revision: displayText(entry.profile_revision, ""),
+      profile_owner_user_id: displayText(entry.profile_owner_user_id, ""),
       type,
       name: displayText(entry.name, `Участник ${index + 1}`),
       player_name: displayText(entry.player_name, ""),
@@ -917,29 +1131,73 @@ function normalizeCombat(raw = {}, table = null) {
       initiative: safeNumber(entry.initiative, 10),
       hp_current: safeNumber(entry.hp_current ?? entry.hp?.current, 10),
       hp_max: safeNumber(entry.hp_max ?? entry.hp?.max, 10),
+      hp_formula: displayText(entry.hp_formula, ""),
       ac: safeNumber(entry.ac ?? entry.armor_class, 10),
+      ac_raw: displayText(entry.ac_raw ?? entry.armor_class_raw, ""),
       speed: safeNumber(entry.speed, 30),
       status: displayText(entry.status, "ready"),
       conditions: safeArray(entry.conditions),
       source_kind: displayText(entry.source_kind || entry.source, type === "enemy" ? "bestiary/manual" : "lss"),
       source: displayText(entry.source, type === "enemy" ? "manual" : "lss"),
       entity_kind: displayText(entry.entity_kind, type === "enemy" ? "enemy" : "character"),
+      disposition: normalizeCombatDisposition({ ...entry, type }),
       sheet: cloneCombatProfileValue(entry.sheet, {}),
       level: safeNumber(entry.level, 0),
       class_name: displayText(entry.class_name || entry.class, ""),
+      subclass: displayText(entry.subclass, ""),
       race: displayText(entry.race || entry.species, ""),
+      subrace: displayText(entry.subrace, ""),
+      background: displayText(entry.background, ""),
       temp_hp: safeNumber(entry.temp_hp ?? entry.temporary_hp, 0),
       proficiency_bonus: safeNumber(entry.proficiency_bonus ?? entry.proficiency, 0),
       abilities: cloneCombatProfileValue(entry.abilities || entry.stats, {}),
+      ability_modifiers: cloneCombatProfileValue(entry.ability_modifiers, {}),
       saves: cloneCombatProfileValue(entry.saves, {}),
       skills: cloneCombatProfileValue(entry.skills, {}),
+      senses: entry.senses && typeof entry.senses === "object" && !Array.isArray(entry.senses)
+        ? cloneCombatProfileValue(entry.senses, {})
+        : safeArray(cloneCombatProfileValue(entry.senses, [])),
+      senses_raw: safeArray(cloneCombatProfileValue(entry.senses_raw, [])),
+      condition_immunities: safeArray(cloneCombatProfileValue(entry.condition_immunities, [])),
       attacks: safeArray(entry.attacks || entry.actions),
+      actions: safeArray(cloneCombatProfileValue(entry.actions, [])),
+      bonus_actions: safeArray(cloneCombatProfileValue(entry.bonus_actions, [])),
+      reactions: safeArray(cloneCombatProfileValue(entry.reactions, [])),
+      legendary_actions: safeArray(cloneCombatProfileValue(entry.legendary_actions, [])),
+      mythic_actions: safeArray(cloneCombatProfileValue(entry.mythic_actions, [])),
+      lair_actions: safeArray(cloneCombatProfileValue(entry.lair_actions, [])),
+      traits: safeArray(cloneCombatProfileValue(entry.traits, [])),
       spells: sanitizeMasterCombatSpellCollection(entry.spells),
       spell_slots: normalizeMasterRuntimeSpellSlots(entry.spell_slots || entry.spellSlots),
+      spell_slot_pools: safeArray(cloneCombatProfileValue(entry.spell_slot_pools, [])),
+      pact_magic: cloneCombatProfileValue(entry.pact_magic, null),
+      spellcasting_profiles: safeArray(cloneCombatProfileValue(entry.spellcasting_profiles || entry.spellcasting?.classes, [])),
+      class_progression: safeArray(cloneCombatProfileValue(entry.class_progression || entry.combat_profile?.class_progression, [])),
+      hit_dice: safeArray(cloneCombatProfileValue(entry.hit_dice || entry.combat_profile?.hit_dice, [])),
       spells_meta: cloneCombatProfileValue(entry.spells_meta, {}),
       spellcasting: cloneCombatProfileValue(entry.spellcasting, {}),
       concentration: cloneCombatProfileValue(entry.concentration, null),
       combat_profile: cloneCombatProfileValue(entry.combat_profile, {}),
+      attacks_per_action: Math.max(1, safeNumber(entry.attacks_per_action ?? entry.combat_profile?.attacks_per_action, 1)),
+      class_resources: safeArray(cloneCombatProfileValue(entry.class_resources || entry.combat_profile?.resources, [])),
+      class_resources_by_class: cloneCombatProfileValue(entry.class_resources_by_class || entry.combat_profile?.resources_by_class, {}),
+      source_effects: cloneCombatProfileValue(entry.source_effects || entry.combat_profile?.source_effects, {}),
+      item_actions: safeArray(cloneCombatProfileValue(entry.item_actions || entry.combat_profile?.item_actions, [])),
+      item_passives: safeArray(cloneCombatProfileValue(entry.item_passives || entry.combat_profile?.item_passives, [])),
+      lss_compiled: cloneCombatProfileValue(entry.lss_compiled, {}),
+      lss_readiness: cloneCombatProfileValue(entry.lss_readiness || entry.combat_profile?.readiness, {}),
+      lss_bridge_mode: displayText(entry.lss_bridge_mode, entry.lss_compiled ? "compiled" : "legacy"),
+      bestiary_adapter_version: safeNumber(entry.bestiary_adapter_version, 0),
+      bestiary_contract_version: safeNumber(entry.bestiary_contract_version ?? entry.bestiary_compiled?.version, 0),
+      bestiary_compiled: cloneCombatProfileValue(entry.bestiary_compiled || entry.bestiary_summary?.compiled, {}),
+      bestiary_readiness: cloneCombatProfileValue(entry.bestiary_readiness || entry.bestiary_summary?.readiness, {}),
+      multiattacks: safeArray(cloneCombatProfileValue(entry.multiattacks || entry.bestiary_summary?.multiattacks, [])),
+      multiattack_count: Math.max(1, safeNumber(entry.multiattack_count ?? entry.bestiary_summary?.multiattack_count, 1)),
+      monster_resources: safeArray(cloneCombatProfileValue(entry.monster_resources || entry.bestiary_summary?.resources, [])),
+      monster_resources_by_id: cloneCombatProfileValue(entry.monster_resources_by_id, {}),
+      legendary_action_points: cloneCombatProfileValue(entry.legendary_action_points, null),
+      movement: cloneCombatProfileValue(entry.movement || entry.bestiary_summary?.movement, {}),
+      defenses_contract: cloneCombatProfileValue(entry.defenses_contract || entry.bestiary_summary?.defenses_contract, {}),
       features: safeArray(entry.features || entry.traits),
       items: safeArray(entry.items || entry.inventory || entry.equipment),
       inventory: safeArray(entry.inventory || entry.items),
@@ -954,6 +1212,74 @@ function normalizeCombat(raw = {}, table = null) {
       snapshot: entry.snapshot || entry.bestiary_snapshot || null,
       scene_state: normalizeCombatSceneToken(entry, index, type),
     };
+    normalized.disposition = normalizeCombatDisposition(normalized);
+
+    // Recovery pass: старые экземпляры Бестиария были добавлены через неверную
+    // схему statblock.hp/statblock.ac и часто превращались в HP 10 / КД 10.
+    // Если у записи есть исходный snapshot, аккуратно восстанавливаем только
+    // явно дефолтные/пустые поля и структурированные боевые данные.
+    if (normalized.disposition === "hostile" && normalized.snapshot && typeof normalized.snapshot === "object") {
+      const summary = buildBestiaryCombatSummary(normalized.snapshot);
+      const oldMax = safeNumber(entry.hp_max ?? entry.hp?.max, 10);
+      const oldCurrent = safeNumber(entry.hp_current ?? entry.hp?.current, oldMax);
+      const looksLikeLegacyHp = !entry.bestiary_adapter_version && oldMax === 10 && oldCurrent === 10 && summary.hp !== 10;
+      const looksLikeLegacyAc = !entry.bestiary_adapter_version && safeNumber(entry.ac ?? entry.armor_class, 10) === 10 && summary.ac !== 10;
+      if (looksLikeLegacyHp) {
+        normalized.hp_max = summary.hp;
+        normalized.hp_current = summary.hp;
+      }
+      if (looksLikeLegacyAc) normalized.ac = summary.ac;
+      if (!safeNumber(entry.speed, 0) || (!entry.bestiary_adapter_version && safeNumber(entry.speed, 30) === 30 && summary.speed !== 30)) normalized.speed = summary.speed;
+      const oldAttacks = safeArray(entry.attacks || entry.actions);
+      const attacksAreLegacyText = !oldAttacks.length || oldAttacks.every((item) => typeof item === "string");
+      if (attacksAreLegacyText && summary.attacks.length) normalized.attacks = summary.attacks;
+      normalized.actions = safeArray(entry.actions).length ? normalized.actions : safeArray(summary.actions);
+      normalized.bonus_actions = safeArray(entry.bonus_actions).length ? normalized.bonus_actions : safeArray(summary.bonus_actions);
+      normalized.reactions = safeArray(entry.reactions).length ? normalized.reactions : safeArray(summary.reactions);
+      normalized.legendary_actions = safeArray(entry.legendary_actions).length ? normalized.legendary_actions : safeArray(summary.legendary_actions);
+      normalized.mythic_actions = safeArray(entry.mythic_actions).length ? normalized.mythic_actions : safeArray(summary.mythic_actions);
+      normalized.lair_actions = safeArray(entry.lair_actions).length ? normalized.lair_actions : safeArray(summary.lair_actions);
+      normalized.traits = safeArray(entry.traits).length ? normalized.traits : safeArray(summary.traits);
+      normalized.features = safeArray(entry.features || entry.traits).length ? normalized.features : [
+        ...safeArray(summary.traits),
+        ...safeArray(summary.bonus_actions),
+        ...safeArray(summary.reactions),
+        ...safeArray(summary.legendary_actions),
+      ];
+      normalized.abilities = Object.keys(normalized.abilities || {}).length ? normalized.abilities : cloneCombatProfileValue(summary.abilities, {});
+      normalized.saves = safeArray(normalized.saves).length ? normalized.saves : safeArray(summary.saves);
+      normalized.skills = safeArray(normalized.skills).length ? normalized.skills : safeArray(summary.skills);
+      normalized.resistances = safeArray(normalized.resistances).length ? normalized.resistances : safeArray(summary.resistances);
+      normalized.vulnerabilities = safeArray(normalized.vulnerabilities).length ? normalized.vulnerabilities : safeArray(summary.vulnerabilities);
+      normalized.immunities = safeArray(normalized.immunities).length ? normalized.immunities : safeArray(summary.immunities);
+      normalized.condition_immunities = safeArray(entry.condition_immunities).length ? safeArray(entry.condition_immunities) : safeArray(summary.condition_immunities);
+      normalized.senses = entry.senses && typeof entry.senses === "object" && !Array.isArray(entry.senses)
+        ? cloneCombatProfileValue(entry.senses, {})
+        : cloneCombatProfileValue(summary.senses_contract, {});
+      normalized.senses_raw = safeArray(entry.senses_raw).length ? safeArray(entry.senses_raw) : safeArray(summary.senses);
+      normalized.challenge_rating = displayText(entry.challenge_rating || summary.challenge, "");
+      normalized.proficiency_bonus = safeNumber(entry.proficiency_bonus, summary.proficiency_bonus);
+      normalized.bestiary_summary = summary;
+      normalized.bestiary_contract_version = summary.bestiary_contract_version;
+      normalized.bestiary_compiled = cloneCombatProfileValue(summary.compiled, {});
+      normalized.bestiary_readiness = cloneCombatProfileValue(summary.readiness, {});
+      normalized.multiattacks = safeArray(cloneCombatProfileValue(summary.multiattacks, []));
+      normalized.multiattack_count = Math.max(1, safeNumber(summary.multiattack_count, 1));
+      normalized.attacks_per_action = Math.max(1, safeNumber(summary.attacks_per_action, 1));
+      normalized.monster_resources = safeArray(cloneCombatProfileValue(summary.resources, []));
+      normalized.monster_resources_by_id = Object.fromEntries(normalized.monster_resources.map((resource) => [resource.id, resource]));
+      normalized.legendary_action_points = cloneCombatProfileValue(normalized.monster_resources_by_id["legendary-action-points"], null);
+      normalized.movement = cloneCombatProfileValue(summary.movement, {});
+      normalized.defenses_contract = cloneCombatProfileValue(summary.defenses_contract, {});
+      normalized.bestiary_adapter_version = 3;
+    }
+
+    // Старые сохранения могли иметь type="member" при entity_kind="enemy".
+    // Исправляем только технический тип, не затрагивая статблок и состояние.
+    if (normalized.disposition === "hostile") {
+      normalized.type = "enemy";
+      normalized.entity_kind = "enemy";
+    }
     normalized.status = deriveMasterCombatStatus(normalized);
     normalized.turn_resources = normalizeMasterTurnResources(entry, normalized.speed);
     return normalized;
@@ -995,6 +1321,10 @@ function normalizeCombat(raw = {}, table = null) {
       features: "сетка/позиции/видимость хранятся в combat.scene",
     },
     last_roll: source.last_roll || null,
+    // Round 55: служебное состояние окон действий логова. Оно хранится внутри
+    // combat, чтобы перезагрузка страницы не теряла точку возврата инициативы.
+    lair_runtime: cloneCombatProfileValue(source.lair_runtime, {}),
+    reaction_queue: cloneCombatProfileValue(source.reaction_queue, null),
   };
 }
 
@@ -1009,9 +1339,26 @@ function getActiveTable() {
 
 function canManageTable(table = getActiveTable()) {
   if (!table) return isGmRole();
+  if (table.sharedCombatId) return Boolean(table.sharedCanManage);
   const user = getCurrentUser();
-  const userId = String(user?.id || user?.email || "");
-  return isGmRole() || String(table.owner_user_id || "") === userId;
+  const userId = String(user?.id || user?.email || user?.nickname || "");
+  const ownerId = String(table.owner_user_id || table.owner_id || table.created_by || "");
+  const member = getCurrentMember(table);
+  const memberRole = String(member?.role || "").trim().toLowerCase();
+
+  if (isGmRole() || (userId && ownerId && ownerId === userId)) return true;
+
+  // Пока Master Room работает local-first, старые столы могли сохраниться с
+  // техническим owner_user_id="owner" или без владельца. Такой стол живёт только
+  // в localStorage текущего браузера, поэтому лидер/создатель должен иметь право
+  // удалить его и не зависеть от устаревшего поля роли приложения.
+  if (!MASTER_ROOM_API_SYNC_ENABLED) {
+    if (!ownerId || ["owner", "gm", "local", "legacy"].includes(ownerId.toLowerCase())) return true;
+    if (["gm", "master", "leader", "owner", "admin"].includes(memberRole)) return true;
+    if (member && safeArray(table.members).length === 1) return true;
+  }
+
+  return false;
 }
 
 
@@ -1113,6 +1460,202 @@ function cloneCombatProfileValue(value, fallback = {}) {
   }
 }
 
+
+function stableMasterProfileValue(value) {
+  if (Array.isArray(value)) return value.map(stableMasterProfileValue);
+  if (!value || typeof value !== "object") return value;
+  return Object.keys(value).sort().reduce((acc, key) => {
+    if (["generated_at", "resolved_at", "updated_at", "profile_updated_at", "__lssRoot"].includes(key)) return acc;
+    acc[key] = stableMasterProfileValue(value[key]);
+    return acc;
+  }, {});
+}
+
+function hashMasterProfileValue(value) {
+  const raw = JSON.stringify(stableMasterProfileValue(value));
+  let hash = 2166136261;
+  for (let index = 0; index < raw.length; index += 1) {
+    hash ^= raw.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function getMasterProfileIdentity(snapshot = {}) {
+  const compiled = snapshot?.lss_compiled && typeof snapshot.lss_compiled === "object" ? snapshot.lss_compiled : {};
+  const identity = compiled.identity && typeof compiled.identity === "object" ? compiled.identity : {};
+  const progression = safeArray(snapshot.class_progression || compiled.progression?.classes).map((row) => ({
+    class_id: displayText(row?.class_id || row?.id, ""),
+    class_name: displayText(row?.class_name || row?.name, ""),
+    level: Math.max(0, safeNumber(row?.level, 0)),
+    subclass_id: displayText(row?.subclass_id, ""),
+    subclass_name: displayText(row?.subclass_name || row?.subclass, ""),
+    is_starting_class: Boolean(row?.is_starting_class || row?.starting_class),
+  }));
+  return {
+    character_id: displayText(identity.character_id || identity.id || snapshot.profile_character_id, ""),
+    name: displayText(snapshot.name || identity.name, ""),
+    level: Math.max(1, safeNumber(snapshot.level ?? identity.level ?? compiled.progression?.total_level, 1)),
+    race: displayText(snapshot.race || identity.race, ""),
+    subrace: displayText(snapshot.subrace || identity.subrace, ""),
+    class_name: displayText(snapshot.class_name || identity.class_name, ""),
+    subclass: displayText(snapshot.subclass || identity.subclass, ""),
+    class_progression: progression,
+    abilities: cloneCombatProfileValue(snapshot.abilities || compiled.derived?.abilities, {}),
+    hp_max: Math.max(1, safeNumber(snapshot.hp_max ?? compiled.derived?.hp_max, 1)),
+    ac: Math.max(0, safeNumber(snapshot.ac ?? compiled.derived?.ac, 10)),
+  };
+}
+
+function buildMasterProfileFingerprint(snapshot = {}) {
+  return `lss-${hashMasterProfileValue(getMasterProfileIdentity(snapshot))}`;
+}
+
+function canAutoSyncMasterLssMember(member = {}, snapshot = {}) {
+  if (!member || !snapshot) return false;
+  const nextFingerprint = buildMasterProfileFingerprint(snapshot);
+  const nextIdentity = getMasterProfileIdentity(snapshot);
+  const currentUser = getCurrentUser?.() || {};
+  const currentOwner = displayText(member.profile_owner_user_id, "");
+  const userId = displayText(currentUser.id || currentUser.email, "");
+  if (!member.profile_binding_id || !member.profile_fingerprint) return true;
+  if (String(member.profile_fingerprint) === String(nextFingerprint)) return true;
+  if (member.profile_character_id && nextIdentity.character_id && String(member.profile_character_id) === String(nextIdentity.character_id)) return true;
+  const sameOwner = Boolean(userId && currentOwner && userId === currentOwner);
+  const currentName = displayText(member.selected_character_name, "").trim().toLowerCase();
+  const nextName = displayText(nextIdentity.name, "").trim().toLowerCase();
+  return Boolean(sameOwner && currentName && nextName && currentName === nextName);
+}
+
+function stripMasterRuntimeScope(value = "") {
+  return String(value || "").replace(/^member:[^:]+:(?:slot|resource):/, "");
+}
+
+function scopeMasterRuntimeId(memberId, kind, value, fallback = "runtime") {
+  const safeMember = String(memberId || "unbound");
+  const base = stripMasterRuntimeScope(displayText(value, fallback)) || fallback;
+  return `member:${safeMember}:${kind}:${base}`;
+}
+
+function isolateMasterLssSnapshotForMember(snapshot = {}, memberId = "") {
+  const isolated = cloneCombatProfileValue(snapshot, {});
+  const safeMemberId = String(memberId || "unbound");
+  const slotPoolMap = new Map();
+  const resourcePoolMap = new Map();
+
+  const scopeSlotPool = (value, fallback = "standard-spell-slots") => {
+    const raw = stripMasterRuntimeScope(displayText(value, fallback)) || fallback;
+    if (!slotPoolMap.has(raw)) slotPoolMap.set(raw, scopeMasterRuntimeId(safeMemberId, "slot", raw, fallback));
+    return slotPoolMap.get(raw);
+  };
+  const scopeResourcePool = (value, fallback = "resource") => {
+    const raw = stripMasterRuntimeScope(displayText(value, fallback)) || fallback;
+    if (!resourcePoolMap.has(raw)) resourcePoolMap.set(raw, scopeMasterRuntimeId(safeMemberId, "resource", raw, fallback));
+    return resourcePoolMap.get(raw);
+  };
+
+  const scopePools = (pools = []) => safeArray(pools).map((raw, index) => {
+    const pool = cloneCombatProfileValue(raw, {});
+    const oldId = displayText(pool.pool_id || pool.id, index ? `pool-${index + 1}` : "standard-spell-slots");
+    const poolId = scopeSlotPool(oldId, oldId);
+    pool.pool_id = poolId;
+    pool.id = poolId;
+    pool.owner_member_id = safeMemberId;
+    pool.slots = normalizeMasterRuntimeSpellSlots(pool.slots).map((slot) => ({
+      ...cloneCombatProfileValue(slot, {}),
+      pool_id: poolId,
+      owner_member_id: safeMemberId,
+    }));
+    return pool;
+  });
+
+  isolated.spell_slot_pools = scopePools(isolated.spell_slot_pools || isolated.spellcasting?.pools);
+  if (!isolated.spellcasting || typeof isolated.spellcasting !== "object") isolated.spellcasting = {};
+  isolated.spellcasting.pools = cloneCombatProfileValue(isolated.spell_slot_pools, []);
+
+  if (isolated.pact_magic && typeof isolated.pact_magic === "object") {
+    const pact = cloneCombatProfileValue(isolated.pact_magic, {});
+    pact.pool_id = scopeSlotPool(pact.pool_id || "pact-magic", "pact-magic");
+    pact.owner_member_id = safeMemberId;
+    isolated.pact_magic = pact;
+    isolated.spellcasting.pact_magic = cloneCombatProfileValue(pact, {});
+  }
+
+  const resources = safeArray(isolated.class_resources || isolated.combat_profile?.resources).map((raw, index) => {
+    const resource = cloneCombatProfileValue(raw, {});
+    const rawId = displayText(resource.id, `${resource.source_class_id || "shared"}:${resource.key || index + 1}`);
+    const rawPool = displayText(resource.pool_id || resource.shared_pool || rawId, rawId);
+    resource.id = scopeMasterRuntimeId(safeMemberId, "resource", rawId, `resource-${index + 1}`);
+    resource.pool_id = scopeResourcePool(rawPool, rawPool);
+    resource.owner_member_id = safeMemberId;
+    return resource;
+  });
+  isolated.class_resources = resources;
+  isolated.class_resources_by_class = groupMasterClassResources(resources);
+
+  if (!isolated.combat_profile || typeof isolated.combat_profile !== "object") isolated.combat_profile = {};
+  isolated.combat_profile.spell_slot_pools = cloneCombatProfileValue(isolated.spell_slot_pools, []);
+  isolated.combat_profile.pact_magic = cloneCombatProfileValue(isolated.pact_magic, null);
+  isolated.combat_profile.resources = cloneCombatProfileValue(resources, []);
+  isolated.combat_profile.resources_by_class = cloneCombatProfileValue(isolated.class_resources_by_class, {});
+  isolated.combat_profile.owner_member_id = safeMemberId;
+
+  const fingerprint = buildMasterProfileFingerprint(isolated);
+  const identity = getMasterProfileIdentity(isolated);
+  const user = getCurrentUser?.() || {};
+  isolated.profile_fingerprint = fingerprint;
+  isolated.profile_character_id = identity.character_id || fingerprint;
+  isolated.profile_binding_id = `member:${safeMemberId}:profile:${isolated.profile_character_id}`;
+  isolated.profile_revision = displayText(isolated.lss_compiled?.generated_at || isolated.combat_profile?.resolved_at, fingerprint);
+  isolated.profile_updated_at = new Date().toISOString();
+  isolated.profile_owner_user_id = displayText(user?.id || user?.email, "");
+  return isolated;
+}
+
+function getMasterPartyProfileDiagnostics(table = {}) {
+  const members = safeArray(table?.members);
+  const fingerprints = new Map();
+  members.forEach((member) => {
+    const fingerprint = displayText(member?.profile_fingerprint, "");
+    if (!fingerprint) return;
+    if (!fingerprints.has(fingerprint)) fingerprints.set(fingerprint, []);
+    fingerprints.get(fingerprint).push(member);
+  });
+  const duplicateGroups = Array.from(fingerprints.entries())
+    .filter(([, group]) => group.length > 1)
+    .map(([fingerprint, group]) => ({
+      fingerprint,
+      member_ids: group.map((member) => String(member.id || "")),
+      names: group.map((member) => displayText(member.selected_character_name || member.nickname, "Персонаж")),
+    }));
+  const unbound = members.filter((member) => !member?.profile_binding_id || !member?.profile_fingerprint);
+  const blocked = members.filter((member) => member?.lss_readiness?.status === "blocked");
+  return {
+    member_count: members.length,
+    isolated_count: members.length - unbound.length,
+    unbound,
+    blocked,
+    duplicate_groups: duplicateGroups,
+    ok: members.length > 0 && !unbound.length && !duplicateGroups.length,
+  };
+}
+
+function renderMasterPartyProfileAudit(table = {}) {
+  const audit = getMasterPartyProfileDiagnostics(table);
+  const duplicateText = audit.duplicate_groups.map((group) => group.names.join(" = ")).join(" • ");
+  return `
+    <details class="master-runtime-drawer" ${audit.duplicate_groups.length || audit.blocked.length ? "open" : ""}>
+      <summary>Изоляция профилей • ${escapeHtml(String(audit.isolated_count))}/${escapeHtml(String(audit.member_count))}</summary>
+      <div class="master-runtime-selected-combat-breakdown">
+        <p><span>${audit.ok ? "✓" : "!"} Независимые снимки LSS</span><strong>${audit.ok ? "готово" : "нужна проверка"}</strong></p>
+        ${audit.unbound.length ? `<small>Без закреплённого снимка: ${escapeHtml(audit.unbound.map((member) => displayText(member.selected_character_name || member.nickname, "Персонаж")).join(", "))}</small>` : `<small>У каждого участника собственный profile_binding_id и namespace ресурсов.</small>`}
+        ${audit.duplicate_groups.length ? `<small>Одинаковый профиль привязан нескольким участникам: ${escapeHtml(duplicateText)}.</small>` : ""}
+        ${audit.blocked.length ? `<small>Заблокированные конструктором профили: ${escapeHtml(audit.blocked.map((member) => displayText(member.selected_character_name || member.nickname, "Персонаж")).join(", "))}.</small>` : ""}
+      </div>
+    </details>
+  `;
+}
+
 function getLssAbilityMap(profile = {}) {
   const stats = profile.stats || profile.abilities || {};
   const aliases = {
@@ -1209,20 +1752,385 @@ function syncMasterSpellSlotsIntoSheet(entry = {}) {
   });
 }
 
-function spendMasterCombatSpellSlot(entry = {}, levelValue = 0, amountValue = 1) {
+function normalizeMasterRuntimeSpellSlotPools(entry = {}) {
+  const explicitPools = safeArray(entry.spell_slot_pools || entry.spellcasting?.pools);
+  const pools = explicitPools.map((raw, index) => {
+    const source = raw && typeof raw === "object" ? raw : {};
+    const poolType = displayText(source.pool_type || source.type, index === 0 ? "standard" : "pact").toLowerCase();
+    const poolId = displayText(source.pool_id || source.id, poolType === "pact" ? "pact-magic" : "standard-spell-slots");
+    return {
+      ...cloneCombatProfileValue(source, {}),
+      pool_id: poolId,
+      pool_type: poolType,
+      label: displayText(source.label || source.name, poolType === "pact" ? "Магия договора" : "Ячейки заклинаний"),
+      class_id: displayText(source.class_id || source.source_class_id, ""),
+      restore: displayText(source.restore, poolType === "pact" ? "short_rest" : "long_rest"),
+      slots: normalizeMasterRuntimeSpellSlots(source.slots).map((slot) => ({
+        ...slot,
+        pool_id: poolId,
+        pool_type: poolType,
+      })),
+    };
+  }).filter((pool) => pool.slots.length);
+
+  if (pools.length) return pools;
+
+  const legacy = normalizeMasterRuntimeSpellSlots(entry.spell_slots);
+  const pact = entry.pact_magic && typeof entry.pact_magic === "object" ? entry.pact_magic : null;
+  const fallback = [];
+  const standard = legacy.filter((slot) => slot.pool_type !== "pact" && !slot.pact);
+  if (standard.length) {
+    fallback.push({
+      pool_id: "standard-spell-slots",
+      pool_type: "standard",
+      label: "Ячейки заклинаний",
+      restore: "long_rest",
+      slots: standard.map((slot) => ({ ...slot, pool_id: "standard-spell-slots", pool_type: "standard" })),
+    });
+  }
+  if (pact && safeNumber(pact.total, 0) > 0) {
+    const level = Math.max(1, safeNumber(pact.slot_level ?? pact.level, 1));
+    const total = Math.max(0, safeNumber(pact.total, 0));
+    const used = Math.max(0, Math.min(total, safeNumber(pact.used, total - safeNumber(pact.remaining, total))));
+    fallback.push({
+      pool_id: displayText(pact.pool_id, "pact-magic"),
+      pool_type: "pact",
+      label: "Магия договора",
+      class_id: displayText(pact.class_id, "warlock"),
+      restore: "short_rest",
+      slots: [{
+        level,
+        total,
+        used,
+        remaining: Math.max(0, total - used),
+        pool_id: displayText(pact.pool_id, "pact-magic"),
+        pool_type: "pact",
+      }],
+    });
+  }
+  if (!fallback.length && legacy.length) {
+    const poolType = legacy.every((slot) => slot.pool_type === "pact" || slot.pact) ? "pact" : "standard";
+    const poolId = poolType === "pact" ? "pact-magic" : "standard-spell-slots";
+    fallback.push({
+      pool_id: poolId,
+      pool_type: poolType,
+      label: poolType === "pact" ? "Магия договора" : "Ячейки заклинаний",
+      restore: poolType === "pact" ? "short_rest" : "long_rest",
+      slots: legacy.map((slot) => ({ ...slot, pool_id: poolId, pool_type: poolType })),
+    });
+  }
+  return fallback;
+}
+
+function inspectMasterCombatSpellSlot(entry = {}, levelValue = 0, amountValue = 1, payload = {}) {
   const level = Math.max(0, safeNumber(levelValue, 0));
   const amount = Math.max(1, safeNumber(amountValue, 1));
-  if (level <= 0) return { ok: true, level: 0, total: 0, used: 0, remaining: Infinity, cantrip: true };
-  const slots = normalizeMasterRuntimeSpellSlots(entry.spell_slots);
-  const slot = slots.find((item) => item.level === level);
-  if (!slot || slot.remaining < amount) {
-    return { ok: false, level, total: slot?.total || 0, used: slot?.used || 0, remaining: slot?.remaining || 0 };
+  if (level <= 0) {
+    return { ok: true, tracked: true, level: 0, total: 0, used: 0, remaining: null, cantrip: true, amount };
   }
-  slot.used = Math.min(slot.total, slot.used + amount);
-  slot.remaining = Math.max(0, slot.total - slot.used);
-  entry.spell_slots = slots;
-  syncMasterSpellSlotsIntoSheet(entry);
-  return { ok: true, ...slot };
+
+  const pools = normalizeMasterRuntimeSpellSlotPools(entry);
+  if (!pools.length) {
+    return {
+      ok: true,
+      tracked: false,
+      untracked: true,
+      level,
+      amount,
+      total: null,
+      used: null,
+      remaining: null,
+      pool_id: displayText(payload.spell_slot_pool_id, ""),
+      pool_type: displayText(payload.spell_slot_pool_type, ""),
+      pool_label: displayText(payload.spell_slot_pool_label, "Ячейки не отслеживаются"),
+    };
+  }
+
+  const requestedId = displayText(payload.spell_slot_pool_id, "").trim().toLowerCase();
+  const requestedType = displayText(payload.spell_slot_pool_type, "").trim().toLowerCase();
+  let candidatePools = pools;
+  if (requestedId) candidatePools = pools.filter((pool) => String(pool.pool_id || "").toLowerCase() === requestedId);
+  if (!candidatePools.length && requestedType) candidatePools = pools.filter((pool) => String(pool.pool_type || "").toLowerCase() === requestedType);
+  if (!candidatePools.length && requestedId) {
+    return {
+      ok: false,
+      tracked: true,
+      reason: "spell_slot_pool_not_found",
+      level,
+      amount,
+      pool_id: requestedId,
+      pool_type: requestedType,
+      pool_label: displayText(payload.spell_slot_pool_label, requestedId),
+      total: 0,
+      used: 0,
+      remaining: 0,
+    };
+  }
+
+  if (!requestedId && !requestedType) {
+    candidatePools = [...candidatePools].sort((a, b) => {
+      const aStandard = a.pool_type === "standard" ? 0 : 1;
+      const bStandard = b.pool_type === "standard" ? 0 : 1;
+      return aStandard - bStandard;
+    });
+  }
+
+  for (const pool of candidatePools) {
+    const slot = safeArray(pool.slots).find((item) => safeNumber(item.level, 0) === level);
+    if (!slot) continue;
+    return {
+      ok: safeNumber(slot.remaining, 0) >= amount,
+      tracked: true,
+      reason: safeNumber(slot.remaining, 0) >= amount ? "" : "spell_slot_unavailable",
+      level,
+      amount,
+      total: safeNumber(slot.total, 0),
+      used: safeNumber(slot.used, 0),
+      remaining: safeNumber(slot.remaining, 0),
+      pool_id: pool.pool_id,
+      pool_type: pool.pool_type,
+      pool_label: pool.label,
+      restore: pool.restore,
+      class_id: pool.class_id || "",
+    };
+  }
+
+  const selected = candidatePools[0] || pools[0];
+  return {
+    ok: false,
+    tracked: true,
+    reason: "spell_slot_level_missing",
+    level,
+    amount,
+    total: 0,
+    used: 0,
+    remaining: 0,
+    pool_id: selected?.pool_id || requestedId,
+    pool_type: selected?.pool_type || requestedType,
+    pool_label: selected?.label || displayText(payload.spell_slot_pool_label, "Ячейки заклинаний"),
+  };
+}
+
+function syncMasterSpellSlotPoolMirrors(entry = {}, pools = []) {
+  const normalizedPools = safeArray(pools).map((pool) => ({
+    ...cloneCombatProfileValue(pool, {}),
+    slots: normalizeMasterRuntimeSpellSlots(pool?.slots).map((slot) => ({
+      ...slot,
+      pool_id: displayText(pool?.pool_id, slot.pool_id || ""),
+      pool_type: displayText(pool?.pool_type, slot.pool_type || ""),
+    })),
+  }));
+  entry.spell_slot_pools = normalizedPools;
+
+  const standardPool = normalizedPools.find((pool) => pool.pool_type === "standard");
+  const pactPool = normalizedPools.find((pool) => pool.pool_type === "pact");
+  if (standardPool) {
+    entry.spell_slots = normalizeMasterRuntimeSpellSlots(standardPool.slots);
+    syncMasterSpellSlotsIntoSheet(entry);
+  } else if (normalizedPools.length === 1 && pactPool) {
+    // Для чистого колдуна сохраняем legacy-зеркало, но источником истины остаётся pool.
+    entry.spell_slots = normalizeMasterRuntimeSpellSlots(pactPool.slots.map((slot) => ({ ...slot, pact: true })));
+  }
+
+  if (pactPool) {
+    const slot = safeArray(pactPool.slots)[0] || {};
+    entry.pact_magic = {
+      ...(entry.pact_magic && typeof entry.pact_magic === "object" ? entry.pact_magic : {}),
+      pool_id: pactPool.pool_id,
+      pool_type: "pact",
+      class_id: pactPool.class_id || entry.pact_magic?.class_id || "warlock",
+      slot_level: safeNumber(slot.level, 1),
+      level: safeNumber(slot.level, 1),
+      total: safeNumber(slot.total, 0),
+      used: safeNumber(slot.used, 0),
+      remaining: safeNumber(slot.remaining, 0),
+      restore: displayText(pactPool.restore, "short_rest"),
+    };
+  }
+
+  if (!entry.spellcasting || typeof entry.spellcasting !== "object") entry.spellcasting = {};
+  entry.spellcasting.pools = cloneCombatProfileValue(normalizedPools, []);
+  entry.spellcasting.standard_slots = standardPool ? cloneCombatProfileValue(standardPool.slots, []) : [];
+  entry.spellcasting.pact_magic = pactPool ? cloneCombatProfileValue(entry.pact_magic, null) : null;
+
+  if (entry.combat_profile && typeof entry.combat_profile === "object") {
+    entry.combat_profile.spell_slot_pools = cloneCombatProfileValue(normalizedPools, []);
+    entry.combat_profile.spell_slots = cloneCombatProfileValue(entry.spell_slots, []);
+    entry.combat_profile.pact_magic = cloneCombatProfileValue(entry.pact_magic, null);
+  }
+}
+
+function spendMasterCombatSpellSlot(entry = {}, levelValue = 0, amountValue = 1, payload = {}) {
+  const quote = inspectMasterCombatSpellSlot(entry, levelValue, amountValue, payload);
+  if (!quote.ok || quote.cantrip || quote.untracked) return quote;
+
+  const pools = normalizeMasterRuntimeSpellSlotPools(entry);
+  const pool = pools.find((item) => String(item.pool_id || "") === String(quote.pool_id || ""));
+  const slot = safeArray(pool?.slots).find((item) => safeNumber(item.level, 0) === safeNumber(quote.level, 0));
+  if (!pool || !slot || safeNumber(slot.remaining, 0) < safeNumber(quote.amount, 1)) {
+    return { ...quote, ok: false, reason: "spell_slot_changed_before_commit" };
+  }
+
+  slot.used = Math.min(safeNumber(slot.total, 0), safeNumber(slot.used, 0) + safeNumber(quote.amount, 1));
+  slot.remaining = Math.max(0, safeNumber(slot.total, 0) - slot.used);
+  syncMasterSpellSlotPoolMirrors(entry, pools);
+  return {
+    ...quote,
+    ok: true,
+    total: slot.total,
+    used: slot.used,
+    remaining: slot.remaining,
+  };
+}
+
+function normalizeMasterRuntimeClassResources(entry = {}) {
+  return safeArray(entry.class_resources || entry.combat_profile?.resources).map((raw, index) => {
+    const source = raw && typeof raw === "object" ? raw : {};
+    const totalNumber = Number(source.total);
+    const total = Number.isFinite(totalNumber) ? Math.max(0, totalNumber) : null;
+    const currentNumber = Number(source.current);
+    const current = total === null ? null : Math.max(0, Math.min(total, Number.isFinite(currentNumber) ? currentNumber : total));
+    return {
+      ...cloneCombatProfileValue(source, {}),
+      id: displayText(source.id || source.pool_id, `class-resource-${index + 1}`),
+      key: displayText(source.key, `resource-${index + 1}`),
+      label: displayText(source.label || source.name, `Ресурс ${index + 1}`),
+      pool_id: displayText(source.pool_id || source.shared_pool || source.id, `class-resource-${index + 1}`),
+      source_class_id: displayText(source.source_class_id || source.class_id, ""),
+      source_class_name: displayText(source.source_class_name || source.class_name, ""),
+      total,
+      current,
+      used: total === null ? null : Math.max(0, total - current),
+      formula: displayText(source.formula, ""),
+      restore: displayText(source.restore, "long_rest"),
+    };
+  });
+}
+
+function inspectMasterClassResourceCost(entry = {}, payload = {}) {
+  const resourceId = displayText(payload.class_resource_id, "").trim();
+  const resourceKey = displayText(payload.class_resource_key, "").trim();
+  const cost = Math.max(0, safeNumber(payload.class_resource_cost, 0));
+  if (!resourceId && !resourceKey && cost <= 0) return { ok: true, tracked: false, cost: 0 };
+  if (cost <= 0) return { ok: true, tracked: false, cost: 0, resource_id: resourceId, resource_key: resourceKey };
+
+  const resources = normalizeMasterRuntimeClassResources(entry);
+  const loweredId = resourceId.toLowerCase();
+  const loweredKey = resourceKey.toLowerCase();
+  const resource = resources.find((item) => {
+    const ids = [item.id, item.pool_id].map((value) => String(value || "").toLowerCase());
+    return (loweredId && ids.includes(loweredId)) || (loweredKey && String(item.key || "").toLowerCase() === loweredKey);
+  });
+  if (!resource) {
+    return {
+      ok: false,
+      tracked: true,
+      reason: "class_resource_not_found",
+      resource_id: resourceId,
+      resource_key: resourceKey,
+      label: displayText(payload.class_resource_label, resourceId || resourceKey || "Классовый ресурс"),
+      cost,
+      total: 0,
+      current: 0,
+      remaining: 0,
+    };
+  }
+  if (resource.total === null || resource.current === null) {
+    return {
+      ok: true,
+      tracked: false,
+      untracked: true,
+      reason: "class_resource_untracked",
+      resource_id: resource.id,
+      resource_key: resource.key,
+      pool_id: resource.pool_id,
+      label: resource.label,
+      cost,
+      total: null,
+      current: null,
+      remaining: null,
+      source_class_id: resource.source_class_id,
+    };
+  }
+  return {
+    ok: resource.current >= cost,
+    tracked: true,
+    reason: resource.current >= cost ? "" : "class_resource_unavailable",
+    resource_id: resource.id,
+    resource_key: resource.key,
+    pool_id: resource.pool_id,
+    label: resource.label,
+    cost,
+    total: resource.total,
+    current: resource.current,
+    remaining: resource.current,
+    source_class_id: resource.source_class_id,
+  };
+}
+
+function syncMasterClassResourceMirrors(entry = {}, resources = []) {
+  const normalized = normalizeMasterRuntimeClassResources({ class_resources: resources });
+  entry.class_resources = normalized;
+  entry.class_resources_by_class = groupMasterClassResources(normalized);
+  if (!entry.combat_profile || typeof entry.combat_profile !== "object") entry.combat_profile = {};
+  entry.combat_profile.resources = cloneCombatProfileValue(normalized, []);
+  entry.combat_profile.resources_by_class = cloneCombatProfileValue(entry.class_resources_by_class, {});
+}
+
+function spendMasterClassResourceCost(entry = {}, payload = {}) {
+  const quote = inspectMasterClassResourceCost(entry, payload);
+  if (!quote.ok || !quote.tracked || quote.cost <= 0) return quote;
+
+  const resources = normalizeMasterRuntimeClassResources(entry);
+  const selected = resources.find((item) => String(item.id || "") === String(quote.resource_id || "") || String(item.pool_id || "") === String(quote.pool_id || ""));
+  if (!selected || selected.current === null || selected.current < quote.cost) {
+    return { ...quote, ok: false, reason: "class_resource_changed_before_commit" };
+  }
+
+  const nextCurrent = Math.max(0, selected.current - quote.cost);
+  resources.forEach((resource) => {
+    const samePool = quote.pool_id && String(resource.pool_id || "") === String(quote.pool_id);
+    const sameId = String(resource.id || "") === String(quote.resource_id || "");
+    if (!samePool && !sameId) return;
+    if (resource.total === null) return;
+    resource.current = Math.max(0, Math.min(resource.total, nextCurrent));
+    resource.used = Math.max(0, resource.total - resource.current);
+  });
+  syncMasterClassResourceMirrors(entry, resources);
+  return {
+    ...quote,
+    ok: true,
+    current_before: quote.current,
+    current: nextCurrent,
+    remaining: nextCurrent,
+    used: quote.cost,
+  };
+}
+
+function createMasterCombatCostSnapshot(entry = {}) {
+  return {
+    turn_resources: cloneCombatProfileValue(entry.turn_resources, {}),
+    spell_slots: cloneCombatProfileValue(entry.spell_slots, []),
+    spell_slot_pools: cloneCombatProfileValue(entry.spell_slot_pools, []),
+    pact_magic: cloneCombatProfileValue(entry.pact_magic, null),
+    spellcasting: cloneCombatProfileValue(entry.spellcasting, {}),
+    class_resources: cloneCombatProfileValue(entry.class_resources, []),
+    class_resources_by_class: cloneCombatProfileValue(entry.class_resources_by_class, {}),
+    combat_profile: cloneCombatProfileValue(entry.combat_profile, {}),
+    sheet: cloneCombatProfileValue(entry.sheet, {}),
+  };
+}
+
+function restoreMasterCombatCostSnapshot(entry = {}, snapshot = {}) {
+  entry.turn_resources = cloneCombatProfileValue(snapshot.turn_resources, {});
+  entry.spell_slots = cloneCombatProfileValue(snapshot.spell_slots, []);
+  entry.spell_slot_pools = cloneCombatProfileValue(snapshot.spell_slot_pools, []);
+  entry.pact_magic = cloneCombatProfileValue(snapshot.pact_magic, null);
+  entry.spellcasting = cloneCombatProfileValue(snapshot.spellcasting, {});
+  entry.class_resources = cloneCombatProfileValue(snapshot.class_resources, []);
+  entry.class_resources_by_class = cloneCombatProfileValue(snapshot.class_resources_by_class, {});
+  entry.combat_profile = cloneCombatProfileValue(snapshot.combat_profile, {});
+  entry.sheet = cloneCombatProfileValue(snapshot.sheet, {});
 }
 
 function findMasterCombatSpellDefinition(entry = {}, payload = {}) {
@@ -1245,17 +2153,46 @@ function findMasterCombatSpellDefinition(entry = {}, payload = {}) {
 
 function parseMasterEffectDurationRounds(value, fallback = 1) {
   const text = displayText(value, "").toLowerCase();
-  const numeric = text.match(/(\\d+)\\s*(?:раунд|round)/i);
+  const numeric = text.match(/(\d+)\s*(?:раунд(?:а|ов)?|rounds?)/i);
   if (numeric) return Math.max(1, safeNumber(numeric[1], fallback));
   if (/мину|minute/.test(text)) return 10;
   if (/час|hour/.test(text)) return 600;
-  if (/до конца следующего хода|until the end of.*next turn/.test(text)) return 1;
+  if (/до (?:начала|конца) следующего хода|until the (?:start|end) of.*next turn/.test(text)) return 1;
   if (/до конца хода|until the end of.*turn/.test(text)) return 1;
   return Math.max(1, safeNumber(fallback, 1));
 }
 
 function isMasterHarmfulEffectText(value) {
   return /(ослеп|оглуш|парализ|скован|замед|испуган|очарован|отрав|горен|кровотеч|прокля|помех|debuff|stun|blind|paraly|restrain|slow|fright|charm|poison|burn|curse)/i.test(displayText(value, ""));
+}
+
+function getMasterConcentrationEffectIds(concentration = null) {
+  const ids = [
+    ...safeArray(concentration?.effect_ids),
+    concentration?.effect_id,
+  ].map((value) => String(value || "").trim()).filter(Boolean);
+  return Array.from(new Set(ids));
+}
+
+function appendMasterConcentrationEffect(source = {}, effect = {}, castId = "") {
+  if (!source?.entry_id || !effect?.id) return;
+  const current = source.concentration && typeof source.concentration === "object" ? source.concentration : {};
+  const effectIds = Array.from(new Set([...getMasterConcentrationEffectIds(current), String(effect.id)]));
+  const targetIds = Array.from(new Set([
+    ...safeArray(current.target_entry_ids).map((value) => String(value || "")).filter(Boolean),
+    String(effect.target_entry_id || ""),
+  ].filter(Boolean)));
+  source.concentration = {
+    ...current,
+    effect_id: effectIds[0] || effect.id,
+    effect_ids: effectIds,
+    spell_id: effect.spell_id || current.spell_id || "",
+    spell_name: effect.name || current.spell_name || "Заклинание",
+    target_entry_id: targetIds[0] || effect.target_entry_id || null,
+    target_entry_ids: targetIds,
+    cast_id: castId || current.cast_id || effect.cast_id || "",
+    started_round: effect.created_round || current.started_round || 1,
+  };
 }
 
 function removeMasterConcentration(table, sourceEntryId, reason = "") {
@@ -1292,38 +2229,36 @@ function applyMasterCombatEffect(table, source = {}, target = {}, payload = {}, 
   const description = displayText(payload.spell_effect || spell?.effect || spell?.description || payload.description, "");
   const durationText = displayText(payload.spell_duration || spell?.duration || payload.duration, "1 раунд");
   const concentration = Boolean(payload.spell_concentration ?? spell?.concentration);
+  const castLevel = Math.max(0, safeNumber(payload.spell_cast_level ?? payload.spell_level ?? spell?.level, 0));
+  const castId = displayText(payload.action_id || payload.cast_id || payload.concentration_cast_id, "");
   const effect = {
     id: makeId("effect"),
+    cast_id: castId,
     name,
     description,
     source_entry_id: source.entry_id || null,
     source_name: source.name || "",
     target_entry_id: target.entry_id,
     spell_id: displayText(payload.spell_id || spell?.id || spell?.spell_id, ""),
-    spell_level: Math.max(0, safeNumber(payload.spell_level ?? spell?.level, 0)),
+    spell_level: castLevel,
     concentration,
     duration: durationText,
+    duration_type: "rounds",
+    duration_value: parseMasterEffectDurationRounds(durationText, 1),
     remaining_rounds: parseMasterEffectDurationRounds(durationText, 1),
-    tick_on: "end_turn",
+    tick_on: "target_turn_end",
     created_round: Math.max(1, safeNumber(table?.combat?.round, 1)),
     visibility: payload.scope || "public",
   };
   const harmful = isMasterHarmfulEffectText(`${name} ${description}`) || (source.entity_kind !== target.entity_kind && payload.spell_mode === "save");
   const field = harmful ? "debuffs" : "buffs";
-  target[field] = [effect, ...safeArray(target[field]).filter((item) => String(item?.id || "") !== effect.id)].slice(0, 40);
-  if (concentration && source?.entry_id) {
+
+  if (concentration && source?.entry_id && !payload.skip_concentration_reset) {
     removeMasterConcentration(table, source.entry_id, "Новое концентрационное заклинание заменило предыдущее.");
-    // removeMasterConcentration also clears the just-created effect only if it was already attached;
-    // attach it again after clearing previous concentration effects.
-    target[field] = [effect, ...safeArray(target[field]).filter((item) => String(item?.id || "") !== effect.id)].slice(0, 40);
-    source.concentration = {
-      effect_id: effect.id,
-      spell_id: effect.spell_id,
-      spell_name: name,
-      target_entry_id: target.entry_id,
-      started_round: effect.created_round,
-    };
   }
+
+  target[field] = [effect, ...safeArray(target[field]).filter((item) => String(item?.id || "") !== effect.id)].slice(0, 40);
+  if (concentration && source?.entry_id) appendMasterConcentrationEffect(source, effect, castId);
   return effect;
 }
 
@@ -1333,7 +2268,8 @@ function tickMasterCombatEffectsForEntry(table, entry = null) {
   ["buffs", "debuffs"].forEach((field) => {
     entry[field] = safeArray(entry[field]).filter((effect) => {
       if (!effect || typeof effect !== "object") return true;
-      if (effect.tick_on && effect.tick_on !== "end_turn") return true;
+      const tickOn = displayText(effect.tick_on, "target_turn_end");
+      if (!["end_turn", "target_turn_end"].includes(tickOn)) return true;
       const remaining = safeNumber(effect.remaining_rounds, 0);
       if (remaining <= 0) return true;
       effect.remaining_rounds = remaining - 1;
@@ -1342,12 +2278,24 @@ function tickMasterCombatEffectsForEntry(table, entry = null) {
       return false;
     });
   });
+
   expired.forEach((effect) => {
-    if (effect?.concentration && effect?.source_entry_id) {
-      const source = safeArray(table?.combat?.entries).find((item) => String(item.entry_id || "") === String(effect.source_entry_id || ""));
-      if (source && String(source.concentration?.effect_id || "") === String(effect.id || "")) source.concentration = null;
+    if (!effect?.concentration || !effect?.source_entry_id) return;
+    const source = safeArray(table?.combat?.entries).find((item) => String(item.entry_id || "") === String(effect.source_entry_id || ""));
+    if (!source) return;
+    const remainingIds = getMasterConcentrationEffectIds(source.concentration).filter((id) => id !== String(effect.id || ""));
+    if (!remainingIds.length) {
+      source.concentration = null;
+      return;
     }
+    source.concentration = {
+      ...source.concentration,
+      effect_id: remainingIds[0],
+      effect_ids: remainingIds,
+      target_entry_ids: safeArray(source.concentration?.target_entry_ids).filter((id) => String(id || "") !== String(effect.target_entry_id || "")),
+    };
   });
+
   if (expired.length) {
     emitMasterEvent({
       type: "effect",
@@ -1361,24 +2309,113 @@ function tickMasterCombatEffectsForEntry(table, entry = null) {
   return expired;
 }
 
-function applyMasterSpellRuntimeState(table, payload = {}, current = {}, target = {}) {
+function shouldApplyMasterSpellEffectToResult(result = {}, payload = {}) {
+  if (result.affected === false) return false;
+  const mode = displayText(payload.spell_mode, "effect").toLowerCase();
+  if (mode === "attack" && result.hit === false) return false;
+  // Для заклинаний со спасброском состояние по умолчанию накладывается только
+  // при провале. Урон «половина при успехе» остаётся уроном, но не дебаффом.
+  if (mode === "save" && result.save_success === true) return false;
+  return true;
+}
+
+function collectMasterSpellEffectTargets(table, payload = {}, fallbackTarget = {}) {
+  const entries = safeArray(table?.combat?.entries);
+  const resultTargets = safeArray(payload.target_results).length
+    ? safeArray(payload.target_results)
+    : safeArray(payload.multi_targets);
+  const collected = [];
+
+  resultTargets.forEach((result) => {
+    if (!shouldApplyMasterSpellEffectToResult(result, payload)) return;
+    const id = result?.target_entry_id || result?.entry_id;
+    const entry = entries.find((item) => String(item.entry_id || "") === String(id || ""));
+    if (entry) collected.push(entry);
+  });
+
+  if (!resultTargets.length && fallbackTarget?.entry_id && shouldApplyMasterSpellEffectToResult(payload, payload)) collected.push(fallbackTarget);
+  const seen = new Set();
+  return collected.filter((entry) => {
+    const id = String(entry.entry_id || "");
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+function prepareMasterSpellRuntimeState(table, payload = {}, current = {}, target = {}) {
   const isSpell = displayText(payload.action_type || payload.event_type, "").toLowerCase() === "spell" || Boolean(payload.spell_name || payload.spell_id);
-  if (!isSpell || !current?.entry_id) return { is_spell: false };
+  if (!isSpell || !current?.entry_id) return { is_spell: false, ok: true };
+
   const spell = findMasterCombatSpellDefinition(current, payload);
-  const level = Math.max(0, safeNumber(payload.spell_level ?? spell?.level, 0));
-  const slot = spendMasterCombatSpellSlot(current, level, 1);
+  const baseLevel = Math.max(0, safeNumber(payload.spell_level ?? spell?.level, 0));
+  const castLevel = Math.max(baseLevel, safeNumber(payload.spell_cast_level ?? baseLevel, baseLevel));
+  const slot = inspectMasterCombatSpellSlot(current, castLevel, 1, payload);
   const concentration = Boolean(payload.spell_concentration ?? spell?.concentration);
   const mode = displayText(payload.spell_mode || spell?.mode, "effect").toLowerCase();
   const effectText = displayText(payload.spell_effect || spell?.effect || spell?.description, "");
-  const shouldAttachEffect = Boolean(target?.entry_id) && (concentration || mode === "effect" || Boolean(effectText && !payload.damage_dice));
-  const effect = shouldAttachEffect ? applyMasterCombatEffect(table, current, target, { ...payload, spell_concentration: concentration }, spell) : null;
+
+  if (!slot.ok) {
+    return {
+      is_spell: true,
+      ok: false,
+      reason: slot.reason || "spell_slot_unavailable",
+      spell,
+      slot,
+      effects: [],
+      effect: null,
+      concentration,
+      mode,
+      base_level: baseLevel,
+      cast_level: castLevel,
+    };
+  }
+
+  const targets = collectMasterSpellEffectTargets(table, payload, target);
+  const shouldAttachEffect = targets.length > 0 && (concentration || mode === "effect" || Boolean(effectText && !payload.damage_dice));
   return {
     is_spell: true,
+    ok: true,
     spell,
     slot,
-    effect,
+    targets,
+    should_attach_effect: shouldAttachEffect,
+    effect_text: effectText,
     concentration,
     mode,
+    base_level: baseLevel,
+    cast_level: castLevel,
+    cast_id: displayText(payload.action_id || payload.cast_id, makeId("cast")),
+  };
+}
+
+function commitMasterSpellRuntimeState(table, payload = {}, current = {}, plan = {}) {
+  if (!plan?.is_spell) return { is_spell: false, ok: true };
+  const slot = spendMasterCombatSpellSlot(current, plan.cast_level, 1, payload);
+  if (!slot.ok) return { ...plan, ok: false, reason: slot.reason || "spell_slot_unavailable", slot, effects: [], effect: null };
+
+  const effects = [];
+  if (plan.should_attach_effect && plan.concentration) {
+    removeMasterConcentration(table, current.entry_id, "Новое концентрационное заклинание заменило предыдущее.");
+  }
+  if (plan.should_attach_effect) {
+    safeArray(plan.targets).forEach((effectTarget) => {
+      const effect = applyMasterCombatEffect(table, current, effectTarget, {
+        ...payload,
+        action_id: plan.cast_id,
+        spell_cast_level: plan.cast_level,
+        spell_concentration: plan.concentration,
+        skip_concentration_reset: true,
+      }, plan.spell);
+      if (effect) effects.push(effect);
+    });
+  }
+  return {
+    ...plan,
+    ok: true,
+    slot,
+    effect: effects[0] || null,
+    effects,
   };
 }
 
@@ -2021,9 +3058,506 @@ function resolveMasterLssCombatProfile(base = {}, profile = {}, raw = {}) {
   };
 }
 
+function normalizeMasterCompiledAbilities(compiledAbilities = {}, fallback = {}) {
+  const out = cloneCombatProfileValue(fallback, {});
+  ["str", "dex", "con", "int", "wis", "cha"].forEach((key) => {
+    const source = compiledAbilities?.[key] || {};
+    const fallbackSource = fallback?.[key] || {};
+    const score = Math.max(1, safeNumber(source.score ?? fallbackSource.score ?? fallbackSource.value ?? fallbackSource, 10));
+    const modifier = safeNumber(source.modifier, Math.floor((score - 10) / 2));
+    out[key] = { score, modifier };
+  });
+  return out;
+}
+
+function normalizeMasterCompiledSaves(compiledAbilities = {}, fallback = {}) {
+  const out = cloneCombatProfileValue(fallback, {});
+  ["str", "dex", "con", "int", "wis", "cha"].forEach((key) => {
+    const source = compiledAbilities?.[key] || {};
+    const fallbackSource = fallback?.[key] || {};
+    const modifier = safeNumber(source.save, safeNumber(fallbackSource.modifier ?? fallbackSource.value ?? fallbackSource.check, safeNumber(source.modifier, 0)));
+    const proficient = Boolean(source.save_proficient ?? fallbackSource.isProf ?? fallbackSource.proficient);
+    out[key] = {
+      ...cloneCombatProfileValue(fallbackSource, {}),
+      modifier,
+      total: modifier,
+      value: modifier,
+      isProf: proficient,
+      proficient,
+      source: "lss_compiled",
+    };
+  });
+  return out;
+}
+
+function normalizeMasterCompiledWeapon(raw = {}, index = 0) {
+  const formula = displayText(raw.formula || raw.damage_dice || raw.damage || raw.damage_raw, "").replace(/(\d)\s*[кК]\s*(\d)/g, "$1d$2").replace(/\s+/g, "");
+  return {
+    id: displayText(raw.id || raw.item_instance_id || raw.catalog_id, `compiled-attack-${index + 1}`),
+    name: displayText(raw.name || raw.source_name, `Атака ${index + 1}`),
+    attack_bonus: safeNumber(raw.attack_bonus ?? raw.to_hit ?? raw.bonus, 0),
+    damage_dice: formula,
+    damage: formula,
+    damage_type: displayText(raw.damage_type, ""),
+    range: displayText(raw.range, raw.attack_type === "ranged" ? "" : "5 ft"),
+    reach_ft: Math.max(0, safeNumber(raw.reach_ft, raw.attack_type === "melee" ? 5 : 0)),
+    attack_type: displayText(raw.attack_type, "melee"),
+    ability: displayText(raw.ability, ""),
+    proficient: Boolean(raw.proficient),
+    source_kind: displayText(raw.source_type, "lss_compiled"),
+    source_id: displayText(raw.source_id || raw.catalog_id, ""),
+    source_text: displayText(raw.notes || raw.damage_raw || raw.source_text, ""),
+    formula_valid: raw.formula_valid !== false && Boolean(formula),
+  };
+}
+
+function normalizeMasterCompiledClassProgression(compiled = {}) {
+  const progressionRows = safeArray(compiled?.progression?.class_levels);
+  const identityRows = safeArray(compiled?.identity?.classes);
+  const sourceRows = progressionRows.length ? progressionRows : identityRows;
+  const seen = new Set();
+  return sourceRows.map((raw, index) => {
+    const classId = displayText(raw?.class_id || raw?.id, `class-${index + 1}`);
+    const level = Math.max(1, safeNumber(raw?.level || raw?.class_level, 1));
+    const key = classId.toLowerCase();
+    if (seen.has(key)) return null;
+    seen.add(key);
+    return {
+      class_id: classId,
+      class_name: displayText(raw?.class_name || raw?.label || raw?.name, classId),
+      level,
+      subclass_id: displayText(raw?.subclass_id, ""),
+      subclass_name: displayText(raw?.subclass_name || raw?.subclass, ""),
+      is_starting_class: Boolean(raw?.is_starting_class ?? index === 0),
+      requirement: cloneCombatProfileValue(raw?.requirement, null),
+      subclass_unlock_level: Math.max(1, safeNumber(raw?.subclass_unlock_level, 1)),
+    };
+  }).filter(Boolean);
+}
+
+function normalizeMasterCompiledPactMagic(compiled = {}, legacyPact = null) {
+  const expected = compiled?.spellcasting?.expected_slots?.pact;
+  const actual = compiled?.spellcasting?.actual_pact;
+  if (!expected && !actual && !legacyPact) return null;
+  const total = Math.max(0, safeNumber(expected?.slots ?? actual?.total ?? legacyPact?.total, 0));
+  const level = Math.max(1, safeNumber(expected?.level ?? actual?.level ?? legacyPact?.level, 1));
+  const used = Math.max(0, Math.min(total || Number.MAX_SAFE_INTEGER, safeNumber(actual?.filled ?? actual?.used ?? legacyPact?.used, 0)));
+  return {
+    pool_id: "pact-magic",
+    pool_type: "pact",
+    class_id: displayText(expected?.class_id || compiled?.spellcasting?.classes?.find?.((row) => row?.caster_kind === "pact")?.class_id, "warlock"),
+    class_level: Math.max(1, safeNumber(expected?.class_level || compiled?.spellcasting?.classes?.find?.((row) => row?.caster_kind === "pact")?.class_level, 1)),
+    slot_level: level,
+    level,
+    total,
+    used,
+    remaining: Math.max(0, total - used),
+    restore: "short_rest",
+    source: "lss_compiled_pact",
+  };
+}
+
+function normalizeMasterCompiledSpellSlots(compiled = {}, legacySlots = []) {
+  const spellcasting = compiled?.spellcasting || {};
+  const actualMap = spellcasting.actual_slots && typeof spellcasting.actual_slots === "object" ? spellcasting.actual_slots : {};
+  const expected = safeArray(spellcasting.expected_slots?.slots);
+  const legacy = normalizeMasterRuntimeSpellSlots(legacySlots).filter((slot) => !slot.pact && slot.pool_type !== "pact");
+  const usedByLevel = new Map(legacy.map((slot) => [slot.level, slot.used]));
+
+  const rows = expected.length
+    ? expected.map((slot) => {
+      const level = Math.max(1, safeNumber(slot.level, 1));
+      const actual = actualMap[String(level)] || {};
+      return {
+        level,
+        total: Math.max(0, safeNumber(slot.total, safeNumber(actual.total, 0))),
+        used: Math.max(0, safeNumber(actual.filled ?? actual.used, usedByLevel.get(level) || 0)),
+        pool_id: "standard-spell-slots",
+        pool_type: "standard",
+        source: "lss_compiled_expected",
+      };
+    })
+    : Object.entries(actualMap).map(([key, value]) => ({
+      level: Math.max(1, safeNumber(key, safeNumber(value?.level, 1))),
+      total: Math.max(0, safeNumber(value?.total, 0)),
+      used: Math.max(0, safeNumber(value?.filled ?? value?.used, 0)),
+      pool_id: "standard-spell-slots",
+      pool_type: "standard",
+      source: "lss_compiled_actual",
+    }));
+
+  if (rows.length) return normalizeMasterRuntimeSpellSlots(rows);
+
+  // Для чистого колдуна legacy-поле spell_slots всё ещё получает его pact-пул,
+  // чтобы текущий Combat Runtime мог тратить ячейки до отдельного UI выбора пула.
+  const pact = normalizeMasterCompiledPactMagic(compiled);
+  if (pact?.total) {
+    return normalizeMasterRuntimeSpellSlots([{
+      level: pact.slot_level,
+      total: pact.total,
+      used: pact.used,
+      pact: true,
+      pool_id: pact.pool_id,
+      pool_type: pact.pool_type,
+      source: pact.source,
+    }]);
+  }
+  return legacy;
+}
+
+function normalizeMasterCompiledSpellcastingProfiles(compiled = {}, legacySpellcasting = {}) {
+  const spellcasting = compiled?.spellcasting || {};
+  const proficiencyBonus = Math.max(0, safeNumber(compiled?.progression?.proficiency_bonus, 2));
+  const classProgression = normalizeMasterCompiledClassProgression(compiled);
+  const classById = new Map(classProgression.map((row) => [String(row.class_id).toLowerCase(), row]));
+  const rows = safeArray(spellcasting.classes).map((raw, index) => {
+    const classId = displayText(raw?.class_id, `spell-class-${index + 1}`);
+    const classRow = classById.get(classId.toLowerCase()) || {};
+    const modifier = safeNumber(raw?.modifier, 0);
+    const attackBonus = raw?.attack_bonus === null || raw?.attack_bonus === undefined
+      ? modifier + proficiencyBonus
+      : safeNumber(raw.attack_bonus, modifier + proficiencyBonus);
+    const saveDc = raw?.save_dc === null || raw?.save_dc === undefined
+      ? 8 + modifier + proficiencyBonus
+      : safeNumber(raw.save_dc, 8 + modifier + proficiencyBonus);
+    return {
+      class_id: classId,
+      class_name: displayText(raw?.class_name, classRow.class_name || classId),
+      class_level: Math.max(1, safeNumber(raw?.class_level, classRow.level || 1)),
+      subclass_id: displayText(raw?.subclass_id, classRow.subclass_id || ""),
+      subclass_name: displayText(raw?.subclass_name, classRow.subclass_name || ""),
+      caster_kind: displayText(raw?.caster_kind, raw?.type || "none"),
+      type: displayText(raw?.type, raw?.caster_kind || "none"),
+      ability: displayText(raw?.ability, ""),
+      modifier,
+      attack_bonus: attackBonus,
+      save_dc: saveDc,
+      max_spell_level: Math.max(0, safeNumber(raw?.max_spell_level, 0)),
+      spell_list_id: displayText(raw?.spell_list_id, ""),
+      is_starting_class: Boolean(classRow.is_starting_class),
+    };
+  });
+
+  const primaryClassId = displayText(compiled?.identity?.class_id || classProgression.find((row) => row.is_starting_class)?.class_id, "");
+  const primary = rows.find((row) => row.class_id === primaryClassId) || rows[0] || null;
+  const pactMagic = normalizeMasterCompiledPactMagic(compiled, legacySpellcasting?.pact_magic);
+  const standardSlots = normalizeMasterCompiledSpellSlots(compiled, legacySpellcasting?.spell_slots || []);
+  const pools = [];
+  if (standardSlots.length && !(standardSlots.length === 1 && standardSlots[0].pool_type === "pact")) {
+    pools.push({
+      pool_id: "standard-spell-slots",
+      pool_type: "standard",
+      label: rows.length > 1 ? "Общие ячейки мультикласса" : "Ячейки заклинаний",
+      caster_level: spellcasting?.expected_slots?.caster_level ?? null,
+      contributors: safeArray(spellcasting?.expected_slots?.contributors).map((row) => cloneCombatProfileValue(row, {})),
+      slots: standardSlots.map((slot) => cloneCombatProfileValue(slot, {})),
+      restore: "long_rest",
+    });
+  }
+  if (pactMagic?.total) {
+    pools.push({
+      pool_id: pactMagic.pool_id,
+      pool_type: "pact",
+      label: "Магия договора",
+      class_id: pactMagic.class_id,
+      class_level: pactMagic.class_level,
+      slots: [{
+        level: pactMagic.slot_level,
+        total: pactMagic.total,
+        used: pactMagic.used,
+        remaining: pactMagic.remaining,
+        pool_id: pactMagic.pool_id,
+        pool_type: "pact",
+      }],
+      restore: "short_rest",
+    });
+  }
+  return {
+    enabled: Boolean(rows.length),
+    type: displayText(spellcasting.type, rows.length > 1 ? "multiclass" : (primary?.type || "none")),
+    primary_class_id: primary?.class_id || primaryClassId,
+    primary,
+    classes: rows,
+    standard_slots: standardSlots,
+    pact_magic: pactMagic,
+    pools,
+  };
+}
+
+function normalizeMasterCompiledClassResources(compiled = {}, classProgression = []) {
+  const classById = new Map(safeArray(classProgression).map((row) => [String(row.class_id).toLowerCase(), row]));
+  return safeArray(compiled?.combat?.resources).map((raw, index) => {
+    const classId = displayText(raw?.source_class_id || raw?.class_id, "");
+    const classRow = classById.get(classId.toLowerCase()) || {};
+    const numericTotal = Number(raw?.total);
+    const hasNumericTotal = Number.isFinite(numericTotal);
+    const total = hasNumericTotal ? Math.max(0, numericTotal) : null;
+    const numericCurrent = Number(raw?.current);
+    const current = hasNumericTotal
+      ? Math.max(0, Math.min(total, Number.isFinite(numericCurrent) ? numericCurrent : total))
+      : null;
+    return {
+      id: displayText(raw?.id, `${classId || "resource"}:${raw?.key || index + 1}`),
+      key: displayText(raw?.key, `resource-${index + 1}`),
+      label: displayText(raw?.label || raw?.name, `Ресурс ${index + 1}`),
+      source_class_id: classId,
+      source_class_name: displayText(raw?.source_class_name, classRow.class_name || classId),
+      source_class_level: Math.max(0, safeNumber(raw?.source_class_level, classRow.level || 0)),
+      total,
+      current,
+      used: hasNumericTotal ? Math.max(0, total - current) : null,
+      formula: displayText(raw?.formula, ""),
+      restore: displayText(raw?.restore, "long_rest"),
+      activation: displayText(raw?.activation, ""),
+      once_per: displayText(raw?.once_per, ""),
+      shared_pool: displayText(raw?.shared_pool, ""),
+      pool_id: displayText(raw?.shared_pool || raw?.id, `${classId || "resource"}:${raw?.key || index + 1}`),
+      source: "lss_compiled",
+    };
+  });
+}
+
+function groupMasterClassResources(resources = []) {
+  return safeArray(resources).reduce((acc, resource) => {
+    const key = displayText(resource?.source_class_id, "shared") || "shared";
+    (acc[key] ||= []).push(cloneCombatProfileValue(resource, {}));
+    return acc;
+  }, {});
+}
+
+function getMasterClassResourceDisplay(resource = {}) {
+  const total = Number(resource?.total);
+  const current = Number(resource?.current);
+  if (Number.isFinite(total) && total > 0) {
+    const safeCurrent = Number.isFinite(current) ? Math.max(0, Math.min(total, current)) : total;
+    return `${safeCurrent}/${total}`;
+  }
+  if (resource?.formula) return displayText(resource.formula, "—");
+  if (resource?.once_per) return `1/${displayText(resource.once_per, "период")}`;
+  if (Number.isFinite(total)) return String(total);
+  return "—";
+}
+
+function normalizeMasterCompiledFeature(raw = {}, index = 0) {
+  const feature = raw && typeof raw === "object" ? raw : { name: raw };
+  return {
+    id: displayText(feature.id, `compiled-feature-${index + 1}`),
+    name: displayText(feature.name || feature.title || feature.label, `Особенность ${index + 1}`),
+    description: displayText(feature.raw || feature.description || feature.text || feature.effect, ""),
+    activation: displayText(feature.activation || feature.action_type || feature.resource, ""),
+    source_type: displayText(feature.source_type, "lss_compiled"),
+    source_id: displayText(feature.source_id, ""),
+    source_name: displayText(feature.source_name, ""),
+    level: feature.level ?? null,
+    automation: displayText(feature.automation, "card"),
+    review_flags: safeArray(feature.review_flags),
+  };
+}
+
+function getMasterLssReadiness(compiled = {}, auditOverride = null) {
+  const audit = auditOverride && typeof auditOverride === "object"
+    ? auditOverride
+    : (compiled?.audit && typeof compiled.audit === "object" ? compiled.audit : {});
+  const blockingKeys = safeArray(audit.blocking_keys).map(String);
+  const errorCount = Math.max(0, safeNumber(audit.counts?.error, 0));
+  const warningCount = Math.max(0, safeNumber(audit.counts?.warning, 0));
+  const ready = Boolean(audit.ready_for_combat) && !blockingKeys.length && errorCount === 0;
+  const status = ready ? (warningCount ? "review" : "ready") : "blocked";
+  return {
+    status,
+    ready_for_combat: ready,
+    has_warnings: warningCount > 0 || Boolean(audit.has_warnings),
+    warning_count: warningCount,
+    error_count: errorCount,
+    blocking_keys: blockingKeys,
+    repairable_keys: safeArray(audit.repairable_keys).map(String),
+    rows: safeArray(audit.rows).map((row) => cloneCombatProfileValue(row, {})),
+    source_version: displayText(compiled?.version, ""),
+    generated_at: compiled?.generated_at || audit.generated_at || "",
+  };
+}
+
+function getMasterLssReadinessLabel(readiness = {}) {
+  if (readiness.status === "ready") return "Готов к бою";
+  if (readiness.status === "review") return "Готов • есть замечания";
+  if (readiness.status === "blocked") return `Профиль заблокирован${readiness.blocking_keys?.length ? ` • ${readiness.blocking_keys.length}` : ""}`;
+  return "Старый профиль LSS";
+}
+
+function mergeMasterCompiledLssSnapshot(legacy = {}, compiled = null, auditOverride = null) {
+  if (!compiled || typeof compiled !== "object" || !compiled.identity) {
+    return {
+      ...legacy,
+      lss_bridge_mode: "legacy",
+      lss_readiness: {
+        status: "legacy",
+        ready_for_combat: false,
+        has_warnings: true,
+        warning_count: 1,
+        error_count: 0,
+        blocking_keys: [],
+        repairable_keys: [],
+        rows: [],
+        source_version: "",
+        generated_at: "",
+      },
+    };
+  }
+
+  const identity = compiled.identity || {};
+  const progression = compiled.progression || {};
+  const derived = compiled.derived || {};
+  const combat = compiled.combat || {};
+  const items = compiled.items || {};
+  const spellcasting = compiled.spellcasting || {};
+  const classProgression = normalizeMasterCompiledClassProgression(compiled);
+  const spellcastingContract = normalizeMasterCompiledSpellcastingProfiles(compiled, legacy.spellcasting || {});
+  const readiness = getMasterLssReadiness(compiled, auditOverride);
+  const abilities = normalizeMasterCompiledAbilities(derived.abilities, legacy.abilities);
+  const saves = normalizeMasterCompiledSaves(derived.abilities, legacy.saves);
+  const compiledAttacks = safeArray(combat.weapons)
+    .map(normalizeMasterCompiledWeapon)
+    .filter((attack) => attack.formula_valid || attack.attack_bonus || attack.name);
+  const attacks = compiledAttacks.length ? compiledAttacks : safeArray(legacy.attacks);
+  const sourceEffects = combat.source_effects || {};
+  const compiledFeatures = safeArray(sourceEffects.all).map(normalizeMasterCompiledFeature);
+  const itemActions = safeArray(combat.item_actions).map(normalizeMasterCompiledFeature);
+  const itemPassives = safeArray(combat.item_passives).map(normalizeMasterCompiledFeature);
+  const features = [...compiledFeatures, ...itemActions, ...itemPassives];
+  const spellSlots = spellcastingContract.standard_slots;
+  const spellSlotPools = spellcastingContract.pools;
+  const pactMagic = spellcastingContract.pact_magic;
+  const classResources = normalizeMasterCompiledClassResources(compiled, classProgression);
+  const classResourcesByClass = groupMasterClassResources(classResources);
+  const hitDice = safeArray(progression.hit_dice).map((row) => cloneCombatProfileValue(row, {}));
+  const spellCards = sanitizeMasterCombatSpellCollection(spellcasting.cards);
+  const spells = spellCards.length ? spellCards : sanitizeMasterCombatSpellCollection(legacy.spells);
+  const inventory = safeArray(items.inventory).map((item) => cloneCombatProfileValue(item, item));
+  const equippedItems = inventory.filter((item) => item?.equipped);
+  const proficiencyBonus = Math.max(0, safeNumber(progression.proficiency_bonus, legacy.proficiency_bonus || 2));
+  const attacksPerAction = Math.max(1, safeNumber(combat.extra_attack_count, 1));
+  const armorSources = safeArray(items.ac?.sources).map((source) => ({
+    label: displayText(source.source_name || source.label || source.type, "Источник КД"),
+    value: safeNumber(source.value, 0),
+    additive: source.type !== "armor_base",
+    source_type: displayText(source.source_type, "item"),
+    source_id: displayText(source.source_id, ""),
+  }));
+  const auditWarnings = readiness.rows
+    .filter((row) => row.status === "warning" || row.status === "error")
+    .map((row) => `${displayText(row.title, row.key)}: ${displayText(row.detail, "")}`.replace(/:\s*$/, ""));
+  const warnings = Array.from(new Set([
+    ...safeArray(items.warnings).map(String),
+    ...auditWarnings,
+  ].filter(Boolean)));
+
+  const combatProfile = {
+    version: "master-room-v24-four-profile-party-isolation",
+    source_version: displayText(compiled.version, ""),
+    resolved_at: new Date().toISOString(),
+    level: Math.max(1, safeNumber(identity.level ?? progression.total_level, legacy.level || 1)),
+    class_name: displayText(identity.class_name, legacy.class_name),
+    subclass: displayText(identity.subclass, legacy.subclass),
+    race: displayText(identity.race, legacy.race),
+    subrace: displayText(identity.subrace, legacy.subrace),
+    attacks_per_action: attacksPerAction,
+    final: {
+      ac: Math.max(0, safeNumber(derived.ac, legacy.ac || 10)),
+      speed: Math.max(0, safeNumber(derived.speed, legacy.speed || 30)),
+      initiative: safeNumber(derived.initiative, legacy.initiative || 0),
+      proficiency_bonus: proficiencyBonus,
+      spell_attack: derived.spell_attack === null || derived.spell_attack === undefined ? legacy.spellcasting?.attack_bonus ?? null : safeNumber(derived.spell_attack, 0),
+      spell_save_dc: derived.spell_save_dc === null || derived.spell_save_dc === undefined ? legacy.spellcasting?.save_dc ?? null : safeNumber(derived.spell_save_dc, 0),
+    },
+    saves,
+    armor: {
+      explicit_ac: safeNumber(derived.ac_sheet, legacy.ac || 10),
+      calculated_ac: derived.ac_equipment_calculated ?? null,
+      authoritative: Boolean(derived.ac_source_authoritative),
+      sources: armorSources,
+    },
+    attacks: attacks.map((attack) => ({
+      id: attack.id,
+      name: attack.name,
+      attack_bonus: attack.attack_bonus,
+      damage_dice: attack.damage_dice,
+      damage_type: attack.damage_type,
+      range: attack.range,
+      attack_type: attack.attack_type,
+      source_kind: attack.source_kind,
+    })),
+    class_progression: classProgression,
+    hit_dice: hitDice,
+    spellcasting_profiles: spellcastingContract.classes,
+    spell_slot_pools: spellSlotPools,
+    pact_magic: pactMagic,
+    resources: classResources,
+    resources_by_class: classResourcesByClass,
+    source_effects: cloneCombatProfileValue(sourceEffects, {}),
+    item_actions: itemActions,
+    item_passives: itemPassives,
+    readiness,
+    warnings,
+  };
+
+  return {
+    ...legacy,
+    name: displayText(identity.name, legacy.name),
+    class_name: displayText(identity.class_name, legacy.class_name),
+    subclass: displayText(identity.subclass, legacy.subclass),
+    race: displayText(identity.race, legacy.race),
+    subrace: displayText(identity.subrace, legacy.subrace),
+    background: displayText(identity.background, legacy.background),
+    level: Math.max(1, safeNumber(identity.level ?? progression.total_level, legacy.level || 1)),
+    portrait_url: displayText(identity.portrait, legacy.portrait_url),
+    hp_current: Math.max(0, safeNumber(derived.hp_current, legacy.hp_current || 0)),
+    hp_max: Math.max(1, safeNumber(derived.hp_max, legacy.hp_max || 1)),
+    ac: Math.max(0, safeNumber(derived.ac, legacy.ac || 10)),
+    speed: Math.max(0, safeNumber(derived.speed, legacy.speed || 30)),
+    initiative: safeNumber(derived.initiative, legacy.initiative || 0),
+    proficiency_bonus: proficiencyBonus,
+    abilities,
+    saves,
+    attacks,
+    attacks_per_action: attacksPerAction,
+    spells,
+    spell_slots: spellSlots,
+    spell_slot_pools: spellSlotPools,
+    pact_magic: pactMagic,
+    spellcasting_profiles: spellcastingContract.classes,
+    class_progression: classProgression,
+    hit_dice: hitDice,
+    spellcasting: {
+      ...cloneCombatProfileValue(legacy.spellcasting, {}),
+      ability: displayText(spellcastingContract.primary?.ability || spellcasting.ability, legacy.spellcasting?.ability || "int"),
+      type: displayText(spellcastingContract.type, "none"),
+      attack_bonus: spellcastingContract.primary?.attack_bonus ?? combatProfile.final.spell_attack,
+      save_dc: spellcastingContract.primary?.save_dc ?? combatProfile.final.spell_save_dc,
+      primary_class_id: spellcastingContract.primary_class_id,
+      classes: spellcastingContract.classes,
+      pact_magic: pactMagic,
+    },
+    features: features.length ? features : safeArray(legacy.features),
+    inventory: inventory.length ? inventory : safeArray(legacy.inventory),
+    equipped_items: equippedItems.length ? equippedItems : safeArray(legacy.equipped_items),
+    conditions: safeArray(compiled.conditions).length ? safeArray(compiled.conditions) : safeArray(legacy.conditions),
+    class_resources: classResources,
+    class_resources_by_class: classResourcesByClass,
+    source_effects: cloneCombatProfileValue(sourceEffects, {}),
+    item_actions: itemActions,
+    item_passives: itemPassives,
+    combat_profile: combatProfile,
+    lss_compiled: cloneCombatProfileValue(compiled, {}),
+    lss_readiness: readiness,
+    lss_bridge_mode: "compiled",
+  };
+}
+
 function getLssSnapshot() {
   const profile = getLssProfile?.() || {};
   const raw = getLssRaw?.() || {};
+  const compiled = getLssCompiledProfile?.() || profile?.__lssCompiled || null;
+  const audit = getLssImportAudit?.() || compiled?.audit || profile?.__lssImportAudit || null;
   const info = profile.info || raw.info || {};
   const vitality = profile.vitality || raw.vitality || {};
   const hp = profile.hp || raw.hp || {};
@@ -2048,8 +3582,9 @@ function getLssSnapshot() {
     subclass: displayText(profile.subclass || raw.subclass || unwrapCombatProfileValue(info.subclass || info.charSubclass, ""), ""),
     race: displayText(profile.race || raw.race || unwrapCombatProfileValue(info.race, ""), ""),
     subrace: displayText(profile.subrace || raw.subrace || unwrapCombatProfileValue(info.subrace, ""), ""),
+    background: displayText(profile.background || raw.background || unwrapCombatProfileValue(info.background, ""), ""),
     level: Math.max(1, safeNumber(unwrapCombatProfileValue(profile.level || raw.level || info.level, 1), 1)),
-    portrait_url: displayText(profile.portrait_url || raw.portrait_url || profile.avatar_url || raw.avatar_url || profile.portrait, ""),
+    portrait_url: displayText(profile.portrait_url || raw.portrait_url || profile.avatar_url || raw.avatar_url || profile.portrait || profile.avatar?.webp || profile.avatar?.jpeg || raw.avatar?.webp || raw.avatar?.jpeg, ""),
     hp_current: Math.max(0, Math.min(hpCurrent, hpMax)),
     hp_max: hpMax,
     temp_hp: Math.max(0, safeNumber(unwrapCombatProfileValue(profile.temp_hp ?? vitality["hp-temp"], 0), 0)),
@@ -2080,7 +3615,8 @@ function getLssSnapshot() {
     immunities: safeArray(profile.immunities || raw.immunities),
     sheet,
   };
-  return resolveMasterLssCombatProfile(base, profile, raw);
+  const legacyResolved = resolveMasterLssCombatProfile(base, profile, raw);
+  return mergeMasterCompiledLssSnapshot(legacyResolved, compiled, audit);
 }
 
 function getKnownTraders() {
@@ -2340,9 +3876,9 @@ function readNumberLike(value, fallback = 0) {
   if (value === null || value === undefined || value === "") return fallback;
   if (typeof value === "number") return Number.isFinite(value) ? value : fallback;
   if (typeof value === "object") {
-    const direct = value.value ?? value.current ?? value.max ?? value.total ?? value.amount ?? value.number ?? value.base;
+    const direct = value.value ?? value.current ?? value.max ?? value.total ?? value.amount ?? value.number ?? value.base ?? value.score ?? value.modifier;
     if (direct !== undefined && direct !== value) return readNumberLike(direct, fallback);
-    const nested = value.hp ?? value.ac ?? value.speed ?? value.initiative;
+    const nested = value.hp ?? value.hit_points ?? value.ac ?? value.armor_class ?? value.speed ?? value.initiative;
     if (nested !== undefined && nested !== value) return readNumberLike(nested, fallback);
   }
   const text = displayText(value, "");
@@ -2367,68 +3903,909 @@ function pickBestiaryValue(entry = {}, paths = [], fallback = "") {
   return fallback;
 }
 
-function extractBestiaryList(entry = {}, paths = [], limit = 8) {
+function normalizeBestiaryDice(value = "") {
+  return displayText(value, "")
+    .replace(/[кКkK](?=\s*\d)/g, "d")
+    .replace(/\s+/g, "")
+    .replace(/−/g, "-");
+}
+
+function normalizeBestiaryDamageType(value = "") {
+  const raw = displayText(value, "").toLowerCase();
+  const dictionary = [
+    ["slashing", ["slashing", "рубящ"]],
+    ["piercing", ["piercing", "колющ"]],
+    ["bludgeoning", ["bludgeoning", "дробящ"]],
+    ["fire", ["fire", "огнен", "огонь"]],
+    ["cold", ["cold", "холод"]],
+    ["acid", ["acid", "кислот"]],
+    ["poison", ["poison", "ядов", "яд"]],
+    ["lightning", ["lightning", "электр", "молни"]],
+    ["thunder", ["thunder", "звуков", "гром"]],
+    ["force", ["force", "силов"]],
+    ["necrotic", ["necrotic", "некрот"]],
+    ["radiant", ["radiant", "излучен"]],
+    ["psychic", ["psychic", "психич"]],
+  ];
+  return dictionary.find(([, words]) => words.some((word) => raw.includes(word)))?.[0] || displayText(value, "");
+}
+
+function extractBestiaryItems(value, limit = 12) {
   const out = [];
-  const push = (value) => {
-    if (out.length >= limit) return;
-    if (value === null || value === undefined || value === "") return;
-    if (Array.isArray(value)) {
-      value.forEach(push);
+  const push = (item) => {
+    if (out.length >= limit || item === null || item === undefined || item === "") return;
+    if (Array.isArray(item)) {
+      item.forEach(push);
       return;
     }
-    if (typeof value === "object") {
-      const title = value.name || value.title || value.label || value.action || value.attack || value.trait || value.feature;
-      const note = value.summary || value.description || value.text || value.value || value.damage || value.effect;
+    if (typeof item === "object") {
+      if (Array.isArray(item.items)) {
+        item.items.forEach(push);
+        if (!item.items.length && item.raw) push(item.raw);
+        return;
+      }
+      const title = item.name || item.title || item.label;
+      const note = item.summary || item.description || item.text || item.value || item.raw;
       const text = [displayText(title, ""), displayText(note, "")].filter(Boolean).join(" — ");
       if (text) push(text);
       return;
     }
-    const text = clampText(value, 90);
-    if (text && !out.some((item) => item.toLowerCase() === text.toLowerCase())) out.push(text);
+    const text = clampText(item, 160);
+    if (text && !out.some((known) => known.toLowerCase() === text.toLowerCase())) out.push(text);
   };
-  paths.forEach((path) => push(pickBestiaryValue(entry, [path], "")));
+  push(value);
   return out.slice(0, limit);
 }
 
-function buildBestiaryCombatSummary(entry = {}) {
-  const stats = entry?.stats || entry?.statblock || entry?.monster_data || entry?.creature_data || entry?.mechanics || {};
-  const hpRaw = pickBestiaryValue(entry, ["hp", "hit_points", "hp_max", "stats.hp", "statblock.hp", "monster_data.hp", "mechanics.hp"], stats.hp || "");
-  const hp = Math.max(1, readNumberLike(hpRaw, 10));
-  const ac = Math.max(0, readNumberLike(pickBestiaryValue(entry, ["ac", "armor_class", "stats.ac", "stats.armor_class", "statblock.ac", "monster_data.ac", "mechanics.ac"], stats.ac ?? stats.armor_class), 10));
-  const speed = Math.max(0, readNumberLike(pickBestiaryValue(entry, ["speed", "movement", "stats.speed", "statblock.speed", "monster_data.speed", "mechanics.speed"], stats.speed), 30));
-  const initiative = readNumberLike(pickBestiaryValue(entry, ["initiative", "stats.initiative", "statblock.initiative", "dex_mod", "stats.dex_mod"], stats.initiative), 0);
-  const challenge = displayText(pickBestiaryValue(entry, ["challenge", "cr", "challenge_rating", "stats.challenge", "statblock.cr", "monster_data.cr"], ""), "");
-  const type = displayText(pickBestiaryValue(entry, ["creature_type", "type", "category", "stats.type", "statblock.type", "monster_data.type"], ""), "");
-  const size = displayText(pickBestiaryValue(entry, ["size", "stats.size", "statblock.size", "monster_data.size"], ""), "");
-  const alignment = displayText(pickBestiaryValue(entry, ["alignment", "stats.alignment", "statblock.alignment"], ""), "");
-  const senses = extractBestiaryList(entry, ["senses", "stats.senses", "statblock.senses", "monster_data.senses", "mechanics.senses"], 4);
-  const attacks = extractBestiaryList(entry, ["attacks", "actions", "stats.actions", "statblock.actions", "monster_data.actions", "mechanics.actions"], 6);
-  const traits = extractBestiaryList(entry, ["traits", "features", "special_traits", "stats.traits", "statblock.traits", "monster_data.traits", "mechanics.traits", "mechanics.features"], 6);
-  const saves = extractBestiaryList(entry, ["saves", "saving_throws", "stats.saves", "statblock.saves", "mechanics.saves"], 4);
-  const skills = extractBestiaryList(entry, ["skills", "stats.skills", "statblock.skills", "mechanics.skills"], 5);
+function extractBestiaryList(entry = {}, paths = [], limit = 8) {
+  const out = [];
+  paths.forEach((path) => {
+    extractBestiaryItems(pickBestiaryValue(entry, [path], ""), limit).forEach((item) => {
+      if (out.length < limit && !out.some((known) => known.toLowerCase() === item.toLowerCase())) out.push(item);
+    });
+  });
+  return out.slice(0, limit);
+}
+
+function isBestiarySiteNoise(item = {}) {
+  const name = displayText(item?.name || item?.title || item?.label, "").toLowerCase();
+  const text = displayText(item?.text || item?.description || item?.summary, "").toLowerCase();
+  const mechanical = Boolean(
+    item?.attack && Object.keys(item.attack).length
+    || safeArray(item?.damage).length
+    || item?.save_dc && Object.keys(item.save_dc).length
+    || safeArray(item?.conditions_detected).length
+  );
+  const haystack = `${name} ${text}`;
+  const blocked = [
+    "комментар", "авторизуйтесь", "галере", "изображени", "год назад", "месяц назад", "дня назад",
+    "боевой потенциал", "встроен в вселенную", "сюжетно", "пользователь", "рейтинг",
+  ];
+  // Заголовки комментариев/галереи отбрасываем раньше механической эвристики:
+  // комментарий может случайно содержать куб или число урона и выглядеть как action.
+  if (blocked.some((word) => haystack.includes(word))) return true;
+  if (/^\d+\s+(?:час(?:а|ов)?|дн(?:я|ей)?|год|года|лет|месяц|месяца|месяцев)\s+назад$/i.test(name)) return true;
+  if (mechanical) return false;
+  // В распарсенных actions встречаются имена комментаторов без текста.
+  // Для боевого bridge такие строки не являются действиями.
+  if (!text && !mechanical) return true;
+  return !text && !name;
+}
+
+function parseBestiaryAttackBonus(value = "") {
+  const text = displayText(value, "").replace(/−/g, "-");
+  const match = text.match(/([+-]\s*\d+)\s*(?:к\s*попаданию|to\s*hit|hit)/i) || text.match(/([+-]\s*\d+)/);
+  return match ? safeNumber(String(match[1]).replace(/\s+/g, ""), 0) : 0;
+}
+
+function parseBestiaryAttackRange(textValue = "") {
+  const text = displayText(textValue, "");
+  const range = text.match(/(?:дистанци[яи]|range)\s*[:—-]?\s*(\d+)(?:\s*(?:фт\.?|фут(?:ов|а)?|feet|ft))?\s*[/\\]\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?|feet|ft)/i)
+    || text.match(/(?:дистанци[яи]|range)\s*[:—-]?\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?|feet|ft)/i);
+  const reach = text.match(/(?:досягаемость|reach)\s*[:—-]?\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?|feet|ft)/i);
   return {
-    id: getBestiaryEntryId(entry),
-    name: getBestiaryEntryName(entry),
-    type,
-    size,
-    alignment,
-    hp,
-    hp_raw: displayText(hpRaw, ""),
-    ac,
-    speed,
-    initiative,
-    challenge,
-    senses,
-    attacks,
-    traits,
-    saves,
-    skills,
-    source: displayText(entry.source || entry.source_name || entry.source_title || entry.book || entry.category, "Бестиарий"),
+    range: range ? `${range[1]}${range[2] ? `/${range[2]}` : ""} ft` : "",
+    reach_ft: reach ? safeNumber(reach[1], 5) : 0,
   };
 }
 
+function normalizeBestiaryLookupText(value = "") {
+  return displayText(value, "")
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/[«»"'`]/g, "")
+    .replace(/[^a-zа-я0-9]+/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const BESTIARY_NUMBER_WORDS = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  один: 1,
+  одна: 1,
+  одно: 1,
+  одну: 1,
+  два: 2,
+  две: 2,
+  три: 3,
+  четыре: 4,
+  пять: 5,
+  шесть: 6,
+};
+
+function parseBestiaryCountWord(value = "", fallback = 0) {
+  const text = normalizeBestiaryLookupText(value);
+  const digit = text.match(/\b([1-9])\b/);
+  if (digit) return safeNumber(digit[1], fallback);
+  for (const [word, count] of Object.entries(BESTIARY_NUMBER_WORDS)) {
+    if (new RegExp(`\\b${word}\\b`, "i").test(text)) return count;
+  }
+  return fallback;
+}
+
+function getBestiaryActionActivation(section = "action") {
+  const key = displayText(section, "action").toLowerCase();
+  if (key === "bonus_action") return "bonus_action";
+  if (key === "reaction") return "reaction";
+  if (key === "legendary_action") return "legendary_action";
+  if (key === "mythic_action") return "mythic_action";
+  if (key === "lair_action") return "lair_action";
+  if (key === "trait") return "passive";
+  return "action";
+}
+
+function shouldMergeBestiarySectionFragment(current = {}, next = {}, section = "action") {
+  const currentName = displayText(current?.name || current?.title || current?.label, "");
+  const currentText = displayText(current?.text || current?.description || current?.summary, "");
+  const nextName = displayText(next?.name || next?.title || next?.label, "");
+  const nextText = displayText(next?.text || next?.description || next?.summary, "");
+  const currentMechanical = Boolean(
+    current?.attack && Object.keys(current.attack).length
+    || safeArray(current?.damage).length
+    || current?.save_dc && Object.keys(current.save_dc).length
+  );
+  if (!currentName || currentText || currentMechanical || !nextName) return false;
+  if (/мультиатак|multiattack/i.test(currentName)) return false;
+  const sectionAllowsStitch = ["legendary_action", "mythic_action", "lair_action", "reaction", "bonus_action"].includes(section);
+  const nextLooksLikeSentence = nextName.length >= 28
+    || /^(?:одно|одна|один|цель|существо|каждое|все|монстр|дракон|аболет|аликсиан|бакунава)\b/i.test(nextName)
+    || /\b(?:совершает|летит|плывет|плывёт|получает|должно|может|становится|телепортируется)\b/i.test(nextName);
+  const currentCarriesUsage = /(?:стоит\s*\d+\s*действ|перезаряд|\d+\s*\/\s*(?:день|day)|costs?\s*\d+)/i.test(currentName);
+  return Boolean((sectionAllowsStitch && nextLooksLikeSentence) || currentCarriesUsage || (nextText && nextName.length <= 12));
+}
+
+function stitchBestiarySectionItems(items = [], section = "action") {
+  const source = safeArray(items);
+  const out = [];
+  for (let index = 0; index < source.length; index += 1) {
+    const current = source[index];
+    const next = source[index + 1];
+    if (next && shouldMergeBestiarySectionFragment(current, next, section)) {
+      const nextName = displayText(next?.name || next?.title || next?.label, "");
+      const nextText = displayText(next?.text || next?.description || next?.summary, "");
+      out.push({
+        ...cloneCombatProfileValue(current, {}),
+        text: [nextName, nextText].filter(Boolean).join(nextName && nextText ? ". " : ""),
+        description: [nextName, nextText].filter(Boolean).join(nextName && nextText ? ". " : ""),
+        raw_lines: [
+          ...safeArray(current?.raw_lines),
+          ...safeArray(next?.raw_lines),
+        ],
+        attack: Object.keys(current?.attack || {}).length ? current.attack : next.attack,
+        damage: safeArray(current?.damage).length ? current.damage : next.damage,
+        save_dc: Object.keys(current?.save_dc || {}).length ? current.save_dc : next.save_dc,
+        damage_types_detected: [
+          ...safeArray(current?.damage_types_detected),
+          ...safeArray(next?.damage_types_detected),
+        ],
+        conditions_detected: [
+          ...safeArray(current?.conditions_detected),
+          ...safeArray(next?.conditions_detected),
+        ],
+        __stitched_from_parser_fragments: true,
+      });
+      index += 1;
+      continue;
+    }
+    out.push(current);
+  }
+  return out;
+}
+
+function findBestiaryDamageTypeNear(text = "", index = 0, detected = [], detectedIndex = 0, usedTypes = []) {
+  const after = text.slice(Math.max(0, index), Math.min(text.length, index + 140));
+  const before = text.slice(Math.max(0, index - 55), Math.max(0, index));
+  const dictionary = [
+    ["slashing", /рубящ|slashing/i],
+    ["piercing", /колющ|piercing/i],
+    ["bludgeoning", /дробящ|bludgeoning/i],
+    ["fire", /огнен|огонь|fire/i],
+    ["cold", /холод|cold/i],
+    ["acid", /кислот|acid/i],
+    ["poison", /ядов|ядом|poison/i],
+    ["lightning", /электр|молни|lightning/i],
+    ["thunder", /звуков|гром|thunder/i],
+    ["force", /силов|force/i],
+    ["necrotic", /некрот|necrotic/i],
+    ["radiant", /излуч|radiant/i],
+    ["psychic", /психич|psychic/i],
+  ];
+  const findNearest = (fragment) => dictionary
+    .map(([type, pattern]) => ({ type, index: fragment.search(pattern) }))
+    .filter((item) => item.index >= 0)
+    .sort((a, b) => a.index - b.index)[0]?.type || "";
+  const nearby = findNearest(after) || findNearest(before);
+  if (nearby) return nearby;
+  const normalizedDetected = safeArray(detected).map((value) => normalizeBestiaryDamageType(value)).filter(Boolean);
+  return normalizedDetected.find((type) => !safeArray(usedTypes).includes(type))
+    || normalizedDetected[detectedIndex]
+    || normalizedDetected[0]
+    || "";
+}
+
+function parseBestiaryDamageParts(item = {}, textValue = "") {
+  const text = displayText(textValue, "");
+  const detected = safeArray(item?.damage_types_detected);
+  const parts = safeArray(item?.damage).map((part, index) => ({
+    average: readNumberLike(part?.avg ?? part?.average, 0),
+    dice: normalizeBestiaryDice(part?.dice || part?.roll || ""),
+    type: normalizeBestiaryDamageType(part?.type || part?.type_raw || detected[index] || detected[0] || ""),
+    source: "parser",
+  })).filter((part) => part.dice || part.average || part.type);
+
+  const seen = new Set(parts.map((part) => `${part.average}|${part.dice}|${part.type}`));
+  const patterns = [
+    /(\d+)\s*\(\s*(\d+\s*[кКdD]\s*\d+(?:\s*[+−-]\s*\d+)?)\s*\)/g,
+    /(?:урон\w*\s+)?(\d+)\s*\(\s*(\d+\s*[кКdD]\s*\d+(?:\s*[+−-]\s*\d+)?)\s*\)/gi,
+  ];
+  patterns.forEach((pattern) => {
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      const average = safeNumber(match[1], 0);
+      const dice = normalizeBestiaryDice(match[2]);
+      const type = findBestiaryDamageTypeNear(
+        text,
+        match.index + match[0].length,
+        detected,
+        parts.length,
+        parts.map((part) => part.type),
+      );
+      const key = `${average}|${dice}|${type}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        parts.push({ average, dice, type, source: "text" });
+      }
+    }
+  });
+  return parts.slice(0, 8);
+}
+
+function parseBestiarySaveContract(item = {}, textValue = "") {
+  const text = displayText(textValue, "");
+  const direct = item?.save_dc && typeof item.save_dc === "object" ? item.save_dc : {};
+  const abilityMap = {
+    сил: "str", strength: "str",
+    лов: "dex", dexterity: "dex",
+    тел: "con", constitution: "con",
+    инт: "int", intelligence: "int",
+    муд: "wis", wisdom: "wis",
+    хар: "cha", charisma: "cha",
+  };
+  const saveMatch = text.match(/спасбросок\s+([А-Яа-яA-Za-z]+)(?:\s+со?)?\s*Сл\s*(\d+)/i)
+    || text.match(/(?:saving throw|save)\s*\(?([A-Za-z]+)?\)?\s*(?:DC)?\s*(\d+)/i)
+    || text.match(/Сл\s*(\d+)/i);
+  const directDc = readNumberLike(direct.dc ?? direct.value, 0);
+  const matchedDc = saveMatch ? safeNumber(saveMatch[2] || saveMatch[1], 0) : 0;
+  const abilityRaw = displayText(direct.ability || direct.ability_ru || (saveMatch && saveMatch.length > 2 ? saveMatch[1] : ""), "").toLowerCase();
+  const ability = displayText(direct.ability, "") || Object.entries(abilityMap).find(([prefix]) => abilityRaw.startsWith(prefix))?.[1] || "";
+  const dc = directDc || matchedDc;
+  if (!dc) return null;
+  return {
+    dc,
+    ability,
+    ability_label: displayText(direct.ability_ru, abilityRaw),
+    half_on_success: /(?:половин|вдвое меньше|half as much)/i.test(text),
+    negates_on_success: /(?:при успехе[^.!?]{0,90}(?:не |ничего|избегает)|on a success[^.!?]{0,90}(?:no |isn.t))/i.test(text),
+    repeat: /(?:повторять спасбросок|repeat the saving throw)/i.test(text),
+  };
+}
+
+function parseBestiaryUsageContract(nameValue = "", textValue = "", section = "action", actionId = "") {
+  const combined = `${displayText(nameValue, "")} ${displayText(textValue, "")}`.replace(/−/g, "-");
+  const recharge = combined.match(/(?:перезарядка|recharge)\s*([1-6])(?:\s*[–—-]\s*([1-6]))?/i);
+  const perDay = combined.match(/(\d+)\s*\/\s*(?:день|day)/i)
+    || combined.match(/(\d+)\s+раз(?:а)?\s+в\s+день/i);
+  const legendaryCost = combined.match(/стоит\s*(\d+)\s*действ/i)
+    || combined.match(/costs?\s*(\d+)\s*actions?/i);
+  const activation = getBestiaryActionActivation(section);
+  if (recharge) {
+    const min = safeNumber(recharge[1], 6);
+    const max = safeNumber(recharge[2] || recharge[1], min);
+    return {
+      kind: "recharge",
+      resource_id: `${actionId || "monster-action"}:recharge`,
+      current: 1,
+      max: 1,
+      ready: true,
+      recharge_min: Math.min(min, max),
+      recharge_max: Math.max(min, max),
+      recharge_roll: "1d6",
+      reset: "turn_start_roll",
+      legendary_cost: activation === "legendary_action" ? Math.max(1, safeNumber(legendaryCost?.[1], 1)) : 0,
+    };
+  }
+  if (perDay) {
+    const max = Math.max(1, safeNumber(perDay[1], 1));
+    return {
+      kind: "charges",
+      resource_id: `${actionId || "monster-action"}:charges`,
+      current: max,
+      max,
+      ready: true,
+      reset: "long_rest",
+      legendary_cost: activation === "legendary_action" ? Math.max(1, safeNumber(legendaryCost?.[1], 1)) : 0,
+    };
+  }
+  if (activation === "legendary_action") {
+    return {
+      kind: "legendary_points",
+      resource_id: "legendary-action-points",
+      current: null,
+      max: null,
+      ready: true,
+      reset: "turn_start",
+      legendary_cost: Math.max(1, safeNumber(legendaryCost?.[1], 1)),
+    };
+  }
+  return {
+    kind: "unlimited",
+    resource_id: "",
+    current: null,
+    max: null,
+    ready: true,
+    reset: "none",
+    legendary_cost: 0,
+  };
+}
+
+function parseBestiaryDuration(textValue = "") {
+  const text = displayText(textValue, "");
+  const minute = text.match(/(?:на|в течение)\s*(\d+)\s*минут/i);
+  const round = text.match(/(?:на|в течение)\s*(\d+)\s*раунд/i);
+  if (minute) return { kind: "minutes", value: safeNumber(minute[1], 1), raw: minute[0] };
+  if (round) return { kind: "rounds", value: safeNumber(round[1], 1), raw: round[0] };
+  if (/до конца (?:своего |следующего )?хода/i.test(text)) return { kind: "until_turn_end", value: 1, raw: "до конца хода" };
+  if (/до начала (?:своего |следующего )?хода/i.test(text)) return { kind: "until_turn_start", value: 1, raw: "до начала хода" };
+  if (/пока[^.!?]{0,80}|until/i.test(text)) return { kind: "conditional", value: null, raw: "условная длительность" };
+  return null;
+}
+
+function parseBestiaryTargetingContract(textValue = "", parsedRange = {}) {
+  const text = displayText(textValue, "");
+  const normalized = text.toLowerCase().replace(/ё/g, "е");
+  const within = normalized.match(/в пределах\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?)/i);
+  const targetCountMatch = normalized.match(/\b(одно|одна|один|одну|два|две|три|четыре|пять|шесть|\d+)\s+(?:существ|цели|цель|гуманоид)/i);
+  const sphere = normalized.match(/сфер\w*\s+радиусом\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?)/i)
+    || normalized.match(/радиусом\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?)/i);
+  const cone = normalized.match(/(\d+)[-\s]*(?:футов|футовый|фт\.?)\s+конус/i);
+  const line = normalized.match(/лини\w*\s+длиной\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?)(?:\s+и\s+шириной\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?))?/i);
+  const cube = normalized.match(/куб\w*\s+(?:с длиной ребра\s*)?(\d+)\s*(?:фт\.?|фут(?:ов|а)?)/i);
+  const isEveryCreature = /(?:каждое|все)\s+существ/i.test(normalized);
+  const targetCount = targetCountMatch ? parseBestiaryCountWord(targetCountMatch[1], 1) : isEveryCreature ? 0 : /одна цель|one target/i.test(normalized) ? 1 : 0;
+  let area = null;
+  if (cone) area = { shape: "cone", length_ft: safeNumber(cone[1], 0) };
+  else if (line) area = { shape: "line", length_ft: safeNumber(line[1], 0), width_ft: safeNumber(line[2], 5) };
+  else if (cube) area = { shape: "cube", size_ft: safeNumber(cube[1], 0) };
+  else if (sphere) area = { shape: "sphere", radius_ft: safeNumber(sphere[1], 0) };
+  else if (isEveryCreature && within) area = { shape: "self_radius", radius_ft: safeNumber(within[1], 0) };
+  const rangeText = displayText(parsedRange?.range, "");
+  const rangeFt = safeNumber(rangeText.match(/\d+/)?.[0] || within?.[1], 0);
+  return {
+    target_count: targetCount,
+    target_kind: /предмет|object/i.test(normalized) ? "object" : /точк|point/i.test(normalized) ? "point" : "creature",
+    range_ft: rangeFt,
+    range_long_ft: safeNumber(rangeText.match(/\/(\d+)/)?.[1], 0),
+    reach_ft: safeNumber(parsedRange?.reach_ft, 0),
+    requires_sight: /(?:которое|которую|которых)\s+[^.!?]{0,60}видит|can see/i.test(normalized),
+    requires_hearing: /может услышать|can hear/i.test(normalized),
+    area,
+  };
+}
+
+function classifyBestiaryActionContract({ name = "", text = "", hasAttack = false, save = null, damageParts = [], section = "action", targeting = null, usage = null } = {}) {
+  const combined = `${name} ${text}`.toLowerCase().replace(/ё/g, "е");
+  const isMultiattack = /мультиатак|multiattack/i.test(combined);
+  const activation = getBestiaryActionActivation(section);
+  const isSpellcasting = /использование заклинаний|spellcasting/i.test(combined);
+  const actionKind = isMultiattack
+    ? "multiattack"
+    : hasAttack
+      ? "attack"
+      : save
+        ? "save"
+        : isSpellcasting
+          ? "spellcasting"
+          : activation === "passive"
+            ? "passive"
+            : "utility";
+  const complex = Boolean(
+    isMultiattack
+    || save
+    || safeArray(damageParts).length > 1
+    || targeting?.area
+    || safeArray(targeting?.conditions).length
+    || usage?.kind === "recharge"
+    || usage?.kind === "charges"
+    || activation === "legendary_action"
+    || activation === "lair_action"
+    || activation === "mythic_action"
+    || /(?:схвачен|опутан|очарован|ошелом|парализ|телепорт|призывает|восстанавливает хиты|поглощает|заменить)/i.test(combined)
+  );
+  const automation = actionKind === "passive" || actionKind === "spellcasting"
+    ? "card"
+    : complex
+      ? "gm_confirm"
+      : hasAttack && safeArray(damageParts).length
+        ? "auto"
+        : "gm_confirm";
+  return { action_kind: actionKind, activation, automation };
+}
+
+function normalizeBestiaryAction(item = {}, index = 0, section = "action") {
+  if (!item || typeof item !== "object" || isBestiarySiteNoise(item)) return null;
+  const name = displayName(item.name || item.title || item.label, `${section} ${index + 1}`);
+  const text = displayText(item.text || item.description || item.summary || safeArray(item.raw_lines).join(" "), "");
+  const attackRaw = displayText(item.attack?.raw || item.attack?.text || item.attack, "");
+  const combined = `${attackRaw} ${text}`.trim();
+  const id = displayText(item.id || item.slug, `${section}-${index}`);
+  const damageParts = parseBestiaryDamageParts(item, combined);
+  const parsedRange = parseBestiaryAttackRange(combined);
+  const attackBonus = parseBestiaryAttackBonus(combined);
+  const attackKind = displayText(item.attack?.kind || item.attack_type, "");
+  const hasMelee = /рукопаш|melee/i.test(`${attackKind} ${combined}`);
+  const hasRanged = /дальн|ranged/i.test(`${attackKind} ${combined}`);
+  const attackType = hasMelee && hasRanged ? "melee_or_ranged" : hasRanged ? "ranged" : "melee";
+  const primaryDamage = damageParts[0] || {};
+  const hasAttack = Boolean(attackRaw || attackBonus || /(?:рукопашная|дальнобойная|melee|ranged)\s+атака|weapon attack/i.test(combined));
+  const save = parseBestiarySaveContract(item, combined);
+  const usage = parseBestiaryUsageContract(name, text, section, id);
+  const targeting = parseBestiaryTargetingContract(combined, parsedRange);
+  const duration = parseBestiaryDuration(combined);
+  const conditions = [...new Set(safeArray(item.conditions_detected).map((value) => displayText(value, "")).filter(Boolean))];
+  const classification = classifyBestiaryActionContract({
+    name,
+    text,
+    hasAttack,
+    save,
+    damageParts,
+    section,
+    targeting: { ...targeting, conditions },
+    usage,
+  });
+  return {
+    id,
+    name,
+    text,
+    description: text,
+    source_text: text,
+    section,
+    activation: classification.activation,
+    action_kind: classification.action_kind,
+    automation: classification.automation,
+    attack_bonus: attackBonus,
+    damage_dice: primaryDamage.dice || "",
+    damage_type: primaryDamage.type || "",
+    damage: damageParts,
+    damage_parts: damageParts,
+    range: parsedRange.range,
+    reach_ft: parsedRange.reach_ft || (attackType !== "ranged" && hasAttack ? 5 : 0),
+    attack_type: attackType,
+    save_dc: save ? { dc: save.dc, ability: save.ability, ability_ru: save.ability_label } : {},
+    save,
+    targeting,
+    duration,
+    usage,
+    resource_id: usage.resource_id,
+    legendary_cost: usage.legendary_cost || 0,
+    conditions,
+    has_attack: hasAttack,
+    parser_stitched: Boolean(item.__stitched_from_parser_fragments),
+    raw: item,
+  };
+}
+
+function normalizeBestiaryActionSection(entry = {}, key = "actions", section = "action", limit = 20) {
+  return stitchBestiarySectionItems(entry?.[key], section)
+    .map((item, index) => normalizeBestiaryAction(item, index, section))
+    .filter(Boolean)
+    .slice(0, limit);
+}
+
+function normalizeBestiaryAbilities(statblock = {}) {
+  const source = statblock?.abilities && typeof statblock.abilities === "object" ? statblock.abilities : {};
+  const scores = {};
+  const modifiers = {};
+  ["str", "dex", "con", "int", "wis", "cha"].forEach((key) => {
+    const value = source[key];
+    scores[key] = readNumberLike(value?.score ?? value, 10);
+    modifiers[key] = readNumberLike(value?.modifier, Math.floor((scores[key] - 10) / 2));
+  });
+  return { scores, modifiers, raw: cloneCombatProfileValue(source, {}) };
+}
+
+function parseBestiaryMovementModes(value = "") {
+  const raw = displayText(value, "");
+  const out = { raw, walk: 0, fly: 0, swim: 0, climb: 0, burrow: 0, hover: /парит|hover/i.test(raw) };
+  const patterns = [
+    ["fly", /(?:летая|пол[её]т|fly)\s*(\d+)/i],
+    ["swim", /(?:плавая|плавание|swim)\s*(\d+)/i],
+    ["climb", /(?:лазая|карабкаясь|climb)\s*(\d+)/i],
+    ["burrow", /(?:копая|рыть[её]|burrow)\s*(\d+)/i],
+  ];
+  patterns.forEach(([key, pattern]) => {
+    const match = raw.match(pattern);
+    if (match) out[key] = safeNumber(match[1], 0);
+  });
+  const first = raw.match(/(^|,|;)\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?|feet|ft)/i);
+  out.walk = first ? safeNumber(first[2], 0) : readNumberLike(raw, 0);
+  return out;
+}
+
+function parseBestiarySenseContract(value = "") {
+  const raw = extractBestiaryItems(value, 12).join(", ") || displayText(value, "");
+  // В двуязычных выражениях число может оказаться не в первой группе.
+  const read = (pattern) => {
+    const match = raw.match(pattern);
+    if (!match) return 0;
+    const captured = match.slice(1).find((item) => item !== undefined && item !== "");
+    return safeNumber(captured, 0);
+  };
+  return {
+    raw,
+    darkvision_ft: read(/т[её]мное зрение\s*(\d+)|darkvision\s*(\d+)/i) || read(/darkvision[^\d]*(\d+)/i),
+    blindsight_ft: read(/слепое зрение\s*(\d+)|blindsight\s*(\d+)/i) || read(/blindsight[^\d]*(\d+)/i),
+    truesight_ft: read(/истинное зрение\s*(\d+)|truesight\s*(\d+)/i) || read(/truesight[^\d]*(\d+)/i),
+    tremorsense_ft: read(/чувство вибрации\s*(\d+)|tremorsense\s*(\d+)/i) || read(/tremorsense[^\d]*(\d+)/i),
+    passive_perception: read(/пассивн\w*\s+восприят\w*\s*(\d+)|passive perception\s*(\d+)/i) || read(/passive perception[^\d]*(\d+)/i),
+  };
+}
+
+function compileBestiaryDefenseEntries(value, limit = 16) {
+  const dictionaryCandidates = [
+    ["slashing", /рубящ|slashing/i], ["piercing", /колющ|piercing/i], ["bludgeoning", /дробящ|bludgeoning/i],
+    ["fire", /огн|огонь|fire/i], ["cold", /холод|cold/i], ["acid", /кислот|acid/i], ["poison", /яд|poison/i],
+    ["lightning", /молни|электр|lightning/i], ["thunder", /гром|звуков|thunder/i], ["force", /силов|force/i],
+    ["necrotic", /некрот|necrotic/i], ["radiant", /излуч|radiant/i], ["psychic", /психич|psychic/i],
+  ];
+  return extractBestiaryItems(value, limit).map((raw) => {
+    const text = displayText(raw, "");
+    // Одна строка часто содержит сразу «дробящий, колющий и рубящий» — собираем все типы, а не первый найденный.
+    const types = dictionaryCandidates
+      .filter(([, pattern]) => pattern.test(text))
+      .map(([type]) => type);
+    return {
+      raw: text,
+      damage_types: [...new Set(types)],
+      nonmagical_only: /немагическ|nonmagical/i.test(text),
+      magical_only: /магическ|magical/i.test(text) && !/немагическ|nonmagical/i.test(text),
+      silvered_exception: /серебр|silvered/i.test(text),
+      adamantine_exception: /адамант|adamantine/i.test(text),
+    };
+  });
+}
+
+function makeBestiaryNameStem(value = "") {
+  return normalizeBestiaryLookupText(value)
+    .split(" ")
+    .filter((part) => part.length >= 3 && !["атака", "удар", "оружием", "action"].includes(part))
+    .map((part) => part.slice(0, Math.min(5, part.length)))
+    .join(" ");
+}
+
+function bestiaryTextMentionsAction(textValue = "", action = {}) {
+  const text = normalizeBestiaryLookupText(textValue);
+  const stems = makeBestiaryNameStem(action?.name).split(" ").filter(Boolean);
+  return Boolean(stems.length && stems.every((stem) => text.includes(stem)));
+}
+
+function compileBestiaryMultiattackProfiles(actions = []) {
+  const source = safeArray(actions);
+  const attackOptions = source.filter((action) => action && action.action_kind !== "multiattack" && action.has_attack);
+  return source.filter((action) => action?.action_kind === "multiattack").map((action) => {
+    const text = `${action.name} ${action.text}`;
+    const countMatch = normalizeBestiaryLookupText(text).match(/(?:совершает|делает|makes?)\s+([^\s,.!?:;]+)\s+(?:атак|attacks?)/i)
+      || normalizeBestiaryLookupText(text).match(/\b([^\s,.!?:;]+)\s+(?:атаки|атак|attacks?)\b/i);
+    const count = Math.max(2, parseBestiaryCountWord(countMatch?.[1] || "", 2));
+    const mentioned = attackOptions.filter((candidate) => bestiaryTextMentionsAction(text, candidate));
+    const hasChoice = /\bили\b|\bor\b/i.test(text);
+    let mode = "manual";
+    let sequence = [];
+    let options = [];
+    if (mentioned.length === 1) {
+      mode = "fixed";
+      sequence = [{ action_id: mentioned[0].id, action_name: mentioned[0].name, count }];
+    } else if (mentioned.length > 1 && hasChoice) {
+      mode = "choice";
+      options = mentioned.map((candidate) => ({ action_id: candidate.id, action_name: candidate.name, count }));
+    } else if (mentioned.length > 1 && mentioned.length === count) {
+      mode = "fixed";
+      sequence = mentioned.map((candidate) => ({ action_id: candidate.id, action_name: candidate.name, count: 1 }));
+    } else if (mentioned.length > 1) {
+      mode = "mixed";
+      options = mentioned.map((candidate) => ({ action_id: candidate.id, action_name: candidate.name, count: 1 }));
+    }
+    const replacementText = text.match(/заменить\s+одну[^.!?]{0,160}/i)?.[0] || "";
+    const replacements = replacementText
+      ? source.filter((candidate) => candidate.id !== action.id && bestiaryTextMentionsAction(replacementText, candidate))
+        .map((candidate) => ({ action_id: candidate.id, action_name: candidate.name, replaces: 1 }))
+      : [];
+    return {
+      id: `${action.id}:profile`,
+      action_id: action.id,
+      name: action.name,
+      count,
+      mode,
+      sequence,
+      options,
+      replacements,
+      source_text: action.text,
+      automation: mode === "fixed" && !replacements.length ? "auto" : "gm_confirm",
+    };
+  });
+}
+
+function compileBestiaryMonsterResources(allSections = {}, multiattacks = []) {
+  const resources = [];
+  const seen = new Set();
+  const push = (resource) => {
+    if (!resource?.id || seen.has(resource.id)) return;
+    seen.add(resource.id);
+    resources.push(resource);
+  };
+  const sections = Object.values(allSections).flatMap((items) => safeArray(items));
+  sections.forEach((action) => {
+    const usage = action?.usage || {};
+    if (usage.kind === "recharge") {
+      push({
+        id: usage.resource_id,
+        name: action.name,
+        kind: "recharge",
+        current: usage.current,
+        max: usage.max,
+        ready: usage.ready,
+        recharge_min: usage.recharge_min,
+        recharge_max: usage.recharge_max,
+        recharge_roll: usage.recharge_roll,
+        reset: usage.reset,
+        action_id: action.id,
+      });
+    } else if (usage.kind === "charges") {
+      push({
+        id: usage.resource_id,
+        name: action.name,
+        kind: "charges",
+        current: usage.current,
+        max: usage.max,
+        ready: usage.ready,
+        reset: usage.reset,
+        action_id: action.id,
+      });
+    }
+  });
+  const legendaryActions = safeArray(allSections.legendary_actions);
+  if (legendaryActions.length) {
+    push({
+      id: "legendary-action-points",
+      name: "Легендарные действия",
+      kind: "legendary_points",
+      current: 3,
+      max: 3,
+      reset: "turn_start",
+      inferred: true,
+      source: "5e-default",
+      costs: Object.fromEntries(legendaryActions.map((action) => [action.id, Math.max(1, safeNumber(action.legendary_cost, 1))])),
+    });
+  }
+  if (safeArray(allSections.lair_actions).length) {
+    push({
+      id: "lair-action-turn",
+      name: "Действие логова",
+      kind: "lair_action",
+      current: 1,
+      max: 1,
+      reset: "round",
+      initiative: 20,
+    });
+  }
+  if (safeArray(multiattacks).length) {
+    push({
+      id: "multiattack-profile",
+      name: "Мультиатака",
+      kind: "sequence",
+      current: 1,
+      max: 1,
+      reset: "turn_start",
+    });
+  }
+  return resources;
+}
+
+function buildBestiaryCombatReadiness(entry = {}, core = {}, sections = {}, multiattacks = [], resources = []) {
+  const blockers = [];
+  const warnings = [];
+  if (!core.hp || core.hp <= 0) blockers.push("Не удалось прочитать максимальные хиты");
+  if (!core.ac || core.ac <= 0) blockers.push("Не удалось прочитать КД");
+  if (!safeArray(sections.actions).length && !safeArray(sections.traits).length) warnings.push("Нет распознанных действий или особенностей");
+  safeArray(multiattacks).forEach((profile) => {
+    if (profile.mode === "manual") warnings.push(`Мультиатака «${profile.name}» не связана с конкретными атаками`);
+    else if (profile.automation !== "auto") warnings.push(`Мультиатака «${profile.name}» требует выбора GM`);
+  });
+  Object.values(sections).flatMap((items) => safeArray(items)).forEach((action) => {
+    if (action.parser_stitched) warnings.push(`Склеен фрагмент парсера: ${action.name}`);
+    if (action.automation === "card" && action.activation !== "passive") warnings.push(`Карточка без автоматизации: ${action.name}`);
+    if (action.has_attack && !action.damage_dice && !safeArray(action.damage_parts).length) warnings.push(`У атаки «${action.name}» не распознан урон`);
+  });
+  const review = entry?.review && typeof entry.review === "object" ? entry.review : {};
+  safeArray(review.flags).forEach((flag) => warnings.push(`Parser review: ${flag}`));
+  const uniqueWarnings = [...new Set(warnings)].slice(0, 30);
+  return {
+    status: blockers.length ? "blocked" : uniqueWarnings.length ? "gm_confirm" : "ready",
+    ready_for_combat: !blockers.length,
+    blockers,
+    warnings: uniqueWarnings,
+    parser_needs_review: Boolean(review.needs_review),
+    parser_priority: displayText(review.priority, ""),
+    resource_count: safeArray(resources).length,
+  };
+}
+
+function buildBestiaryCombatSummary(entry = {}) {
+  const statblock = entry?.statblock || entry?.stats || entry?.monster_data || entry?.creature_data || entry?.mechanics || {};
+  const sizeMeta = statblock?.size_type_alignment || {};
+  const hpRaw = pickBestiaryValue(entry, ["statblock.hit_points", "hit_points", "hp", "hp_max", "stats.hit_points", "stats.hp", "monster_data.hit_points", "monster_data.hp"], statblock.hit_points || statblock.hp || "");
+  const acRaw = pickBestiaryValue(entry, ["statblock.armor_class", "armor_class", "ac", "stats.armor_class", "stats.ac", "monster_data.armor_class", "monster_data.ac"], statblock.armor_class || statblock.ac || "");
+  const speedRaw = pickBestiaryValue(entry, ["statblock.speed", "speed", "movement", "stats.speed", "monster_data.speed"], statblock.speed || "");
+  const abilities = normalizeBestiaryAbilities(statblock);
+  const explicitInitiative = pickBestiaryValue(entry, ["initiative", "stats.initiative", "statblock.initiative"], "");
+  const challengeRaw = pickBestiaryValue(entry, ["statblock.challenge.value", "statblock.challenge.raw", "challenge.value", "challenge.raw", "challenge", "cr", "challenge_rating"], "");
+
+  const sections = {
+    actions: normalizeBestiaryActionSection(entry, "actions", "action", 32),
+    bonus_actions: normalizeBestiaryActionSection(entry, "bonus_actions", "bonus_action", 20),
+    reactions: normalizeBestiaryActionSection(entry, "reactions", "reaction", 20),
+    legendary_actions: normalizeBestiaryActionSection(entry, "legendary_actions", "legendary_action", 20),
+    mythic_actions: normalizeBestiaryActionSection(entry, "mythic_actions", "mythic_action", 20),
+    lair_actions: normalizeBestiaryActionSection(entry, "lair_actions", "lair_action", 24),
+    traits: stitchBestiarySectionItems(entry?.traits, "trait")
+      .map((item, index) => normalizeBestiaryAction(item, index, "trait"))
+      .filter(Boolean)
+      .slice(0, 40),
+  };
+  const multiattacks = compileBestiaryMultiattackProfiles(sections.actions);
+  const multiByActionId = new Map(multiattacks.map((profile) => [profile.action_id, profile]));
+  sections.actions = sections.actions.map((action) => multiByActionId.has(action.id)
+    ? { ...action, multiattack_profile: multiByActionId.get(action.id), automation: multiByActionId.get(action.id).automation }
+    : action);
+  const attacks = sections.actions.filter((item) => item.has_attack && item.action_kind !== "multiattack" && (item.damage_dice || item.attack_bonus || item.save));
+  const movement = parseBestiaryMovementModes(speedRaw);
+  const senseContract = parseBestiarySenseContract(statblock?.senses || entry?.senses);
+  const rawSenses = extractBestiaryItems(statblock?.senses || entry?.senses, 8);
+  const saves = extractBestiaryItems(statblock?.saving_throws || entry?.saving_throws || entry?.saves, 12);
+  const skills = extractBestiaryItems(statblock?.skills || entry?.skills, 16);
+  const vulnerabilities = extractBestiaryItems(statblock?.damage_vulnerabilities, 20);
+  const resistances = extractBestiaryItems(statblock?.damage_resistances, 20);
+  const immunities = extractBestiaryItems(statblock?.damage_immunities, 20);
+  const conditionImmunities = extractBestiaryItems(statblock?.condition_immunities, 20);
+  const defenseContract = {
+    vulnerabilities: compileBestiaryDefenseEntries(statblock?.damage_vulnerabilities, 20),
+    resistances: compileBestiaryDefenseEntries(statblock?.damage_resistances, 20),
+    immunities: compileBestiaryDefenseEntries(statblock?.damage_immunities, 20),
+    condition_immunities: conditionImmunities,
+  };
+  const resources = compileBestiaryMonsterResources(sections, multiattacks);
+  const hpFormulaMatch = displayText(hpRaw, "").match(/\(([^)]+[кКdD]\d+[^)]*)\)/);
+  const core = {
+    hp: Math.max(1, readNumberLike(hpRaw, 10)),
+    hp_formula: hpFormulaMatch ? normalizeBestiaryDice(hpFormulaMatch[1]) : "",
+    ac: Math.max(0, readNumberLike(acRaw, 10)),
+    ac_raw: displayText(acRaw, ""),
+    movement,
+    initiative: explicitInitiative !== "" ? readNumberLike(explicitInitiative, 0) : safeNumber(abilities.modifiers.dex, 0),
+    proficiency_bonus: readNumberLike(statblock?.proficiency_bonus, 0),
+  };
+  const readiness = buildBestiaryCombatReadiness(entry, core, sections, multiattacks, resources);
+  const maxMultiattack = Math.max(1, ...multiattacks.map((profile) => safeNumber(profile.count, 1)));
+  const source = displayText(entry.source || entry.source_name || entry.source_title || entry.book || entry.category, "Бестиарий");
+  const sourceUrl = displayText(entry.source_url || entry.url, "");
+  const compiled = {
+    schema: "dnd-trader.bestiary-combat-contract",
+    version: 1,
+    identity: {
+      id: getBestiaryEntryId(entry),
+      name: getBestiaryEntryName(entry),
+      type: displayText(sizeMeta.type || entry.creature_type || entry.category || statblock.type, ""),
+      size: displayText(sizeMeta.size || entry.size || statblock.size, ""),
+      alignment: displayText(sizeMeta.alignment || entry.alignment || statblock.alignment, ""),
+      challenge_rating: displayText(challengeRaw, "").match(/^\s*([^\s(]+)/)?.[1] || displayText(challengeRaw, ""),
+      source,
+      source_url: sourceUrl,
+    },
+    core,
+    abilities: abilities.scores,
+    ability_modifiers: abilities.modifiers,
+    saves,
+    skills,
+    senses: senseContract,
+    defenses: defenseContract,
+    sections,
+    attacks,
+    multiattacks,
+    resources,
+    readiness,
+    parser_review: cloneCombatProfileValue(entry?.review, {}),
+  };
+  return {
+    id: compiled.identity.id,
+    name: compiled.identity.name,
+    type: compiled.identity.type,
+    size: compiled.identity.size,
+    alignment: compiled.identity.alignment,
+    hp: core.hp,
+    hp_raw: displayText(hpRaw, ""),
+    hp_formula: core.hp_formula,
+    ac: core.ac,
+    ac_raw: core.ac_raw,
+    speed: movement.walk,
+    speed_raw: displayText(speedRaw, ""),
+    movement,
+    initiative: core.initiative,
+    challenge: compiled.identity.challenge_rating,
+    proficiency_bonus: core.proficiency_bonus,
+    abilities: abilities.scores,
+    ability_modifiers: abilities.modifiers,
+    senses: rawSenses,
+    senses_contract: senseContract,
+    attacks,
+    actions: sections.actions,
+    bonus_actions: sections.bonus_actions,
+    reactions: sections.reactions,
+    legendary_actions: sections.legendary_actions,
+    mythic_actions: sections.mythic_actions,
+    lair_actions: sections.lair_actions,
+    traits: sections.traits,
+    features: sections.traits,
+    saves,
+    skills,
+    resistances,
+    vulnerabilities,
+    immunities,
+    condition_immunities: conditionImmunities,
+    defenses_contract: defenseContract,
+    multiattacks,
+    multiattack_count: maxMultiattack,
+    attacks_per_action: maxMultiattack,
+    resources,
+    source,
+    source_url: sourceUrl,
+    needs_review: readiness.status !== "ready",
+    review_flags: readiness.warnings,
+    readiness,
+    compiled,
+    bestiary_contract_version: 1,
+  };
+}
+
+
 function renderBestiaryChip(label, value = "") {
-  const text = value ? `${label}: ${value}` : label;
+  const renderedValue = value && typeof value === "object"
+    ? displayText(value.name || value.title || value.label || value.raw || value.text, "")
+    : displayText(value, "");
+  const text = renderedValue ? `${label}: ${renderedValue}` : label;
   return `<span class="master-runtime-bestiary-chip">${escapeHtml(text)}</span>`;
 }
 
@@ -2448,12 +4825,18 @@ function renderBestiaryMonsterSummary(entry) {
   const summary = buildBestiaryCombatSummary(entry);
   const meta = [summary.size, summary.type, summary.alignment, summary.challenge ? `CR ${summary.challenge}` : ""].filter(Boolean).join(" • ");
   const chips = [
+    ...summary.multiattacks.slice(0, 2).map((item) => renderBestiaryChip("Мультиатака", `${item.count} • ${item.mode}`)),
     ...summary.attacks.slice(0, 4).map((item) => renderBestiaryChip("Атака", item)),
-    ...summary.traits.slice(0, 4).map((item) => renderBestiaryChip("Особенность", item)),
+    ...summary.reactions.slice(0, 2).map((item) => renderBestiaryChip("Реакция", item)),
+    ...summary.legendary_actions.slice(0, 2).map((item) => renderBestiaryChip(`Легендарное ${item.legendary_cost || 1}`, item)),
+    ...summary.traits.slice(0, 3).map((item) => renderBestiaryChip("Особенность", item)),
     ...summary.senses.slice(0, 2).map((item) => renderBestiaryChip("Чувства", item)),
-    ...summary.saves.slice(0, 2).map((item) => renderBestiaryChip("Спас", item)),
-    ...summary.skills.slice(0, 2).map((item) => renderBestiaryChip("Навык", item)),
   ];
+  const readinessLabel = summary.readiness.status === "blocked"
+    ? `Блокировано: ${summary.readiness.blockers[0] || "неполный statblock"}`
+    : summary.readiness.status === "gm_confirm"
+      ? `GM-проверка: ${summary.readiness.warnings.length} замечаний`
+      : "Контракт готов";
   return `
     <section class="master-runtime-bestiary-summary" data-master-runtime-bestiary-summary="${escapeHtml(summary.id)}">
       <div class="master-runtime-bestiary-summary-head">
@@ -2461,7 +4844,7 @@ function renderBestiaryMonsterSummary(entry) {
           <h4>${escapeHtml(summary.name)}</h4>
           <small>${escapeHtml(meta || summary.source || "Бестиарий")}</small>
         </div>
-        <small>snapshot в бой</small>
+        <small>${escapeHtml(readinessLabel)}</small>
       </div>
       <div class="master-runtime-bestiary-stat-grid">
         <div class="master-runtime-bestiary-stat"><small>КД</small><strong>${escapeHtml(String(summary.ac || "—"))}</strong></div>
@@ -2472,7 +4855,7 @@ function renderBestiaryMonsterSummary(entry) {
       <div class="master-runtime-bestiary-chips">
         ${chips.length ? chips.join("") : renderBestiaryChip("Механика не распознана — смотри полную карточку")}
       </div>
-      <p class="master-runtime-bestiary-review-note">Краткая сводка не заменяет Бестиарий: в бой добавляется отдельный экземпляр, который можно усилить сценой, бафами, предметами или ручными правками.</p>
+      <p class="master-runtime-bestiary-review-note">Контракт: ${escapeHtml(String(summary.actions.length))} действий, ${escapeHtml(String(summary.reactions.length))} реакций, ${escapeHtml(String(summary.legendary_actions.length))} легендарных, ${escapeHtml(String(summary.resources.length))} ресурсов. Сложные эффекты помечены для подтверждения GM.</p>
       <div class="master-runtime-bestiary-summary-actions">
         <button class="btn btn-primary" type="button" data-master-runtime-action="add-selected-enemy">Добавить в бой</button>
         <button class="btn" type="button" data-master-runtime-action="open-bestiary">Открыть полную карточку</button>
@@ -2634,43 +5017,100 @@ function renderOptions(items, selectedId = "", placeholder = "Выбрать") {
 
 function bestiaryEntryToCombatEnemy(entry) {
   const summary = buildBestiaryCombatSummary(entry || {});
+  const importedFeatures = [
+    ...safeArray(summary.traits),
+    ...safeArray(summary.bonus_actions),
+    ...safeArray(summary.reactions),
+    ...safeArray(summary.legendary_actions),
+    ...safeArray(summary.mythic_actions),
+    ...safeArray(summary.lair_actions),
+  ];
+  const monsterResources = safeArray(cloneCombatProfileValue(summary.resources, []));
+  const monsterResourcesById = Object.fromEntries(monsterResources.map((resource) => [resource.id, resource]));
   return {
     entry_id: makeId("enemy"),
     type: "enemy",
     entity_kind: "enemy",
+    disposition: "hostile",
     name: summary.name || "Монстр",
     player_name: "Бестиарий",
     portrait_url: displayText(entry?.image || entry?.portrait_url || entry?.avatar_url, ""),
     initiative: rollDie(20) + safeNumber(summary.initiative, 0),
-    hp_current: summary.hp || 10,
-    hp_max: summary.hp || 10,
-    ac: summary.ac || 10,
-    speed: summary.speed || 30,
-    status: "ready",
+    initiative_modifier: safeNumber(summary.initiative, 0),
+    hp_current: summary.hp,
+    hp_max: summary.hp,
+    hp_formula: summary.hp_formula,
+    ac: summary.ac,
+    ac_raw: summary.ac_raw,
+    speed: summary.speed,
+    movement: cloneCombatProfileValue(summary.movement, {}),
+    status: summary.readiness.ready_for_combat ? "ready" : "review",
+    life_state: "conscious",
     conditions: [],
+    condition_immunities: safeArray(summary.condition_immunities),
     source: "bestiary",
     source_kind: "bestiary",
+    source_url: summary.source_url,
     bestiary_id: summary.id,
+    bestiary_adapter_version: 3,
+    bestiary_contract_version: summary.bestiary_contract_version,
+    bestiary_compiled: cloneCombatProfileValue(summary.compiled, {}),
+    bestiary_readiness: cloneCombatProfileValue(summary.readiness, {}),
     bestiary_summary: summary,
     snapshot: entry,
+    challenge_rating: summary.challenge,
+    proficiency_bonus: summary.proficiency_bonus,
     items: safeArray(entry?.items || entry?.equipment),
+    inventory: safeArray(entry?.items || entry?.equipment),
+    equipped_items: safeArray(entry?.equipment),
     buffs: safeArray(entry?.buffs || entry?.effects),
-    class_name: [summary.size, summary.type].filter(Boolean).join(" • "),
-    race: summary.type || displayText(entry?.creature_type || entry?.category, ""),
-    attacks: summary.attacks,
-    abilities: entry?.abilities || entry?.stats || entry?.statblock || {},
+    debuffs: safeArray(entry?.debuffs),
+    class_name: [summary.challenge ? `CR ${summary.challenge}` : "", summary.type].filter(Boolean).join(" • "),
+    race: [summary.size, summary.type].filter(Boolean).join(" • "),
+    attacks: safeArray(summary.attacks),
+    actions: safeArray(summary.actions),
+    bonus_actions: safeArray(summary.bonus_actions),
+    reactions: safeArray(summary.reactions),
+    legendary_actions: safeArray(summary.legendary_actions),
+    mythic_actions: safeArray(summary.mythic_actions),
+    lair_actions: safeArray(summary.lair_actions),
+    multiattacks: safeArray(summary.multiattacks),
+    multiattack_count: Math.max(1, safeNumber(summary.multiattack_count, 1)),
+    attacks_per_action: Math.max(1, safeNumber(summary.attacks_per_action, 1)),
+    features: importedFeatures,
+    traits: safeArray(summary.traits),
+    abilities: cloneCombatProfileValue(summary.abilities, {}),
+    ability_modifiers: cloneCombatProfileValue(summary.ability_modifiers, {}),
+    saves: safeArray(summary.saves),
+    skills: safeArray(summary.skills),
+    senses: cloneCombatProfileValue(summary.senses_contract, {}),
+    senses_raw: safeArray(summary.senses),
+    resistances: safeArray(summary.resistances),
+    vulnerabilities: safeArray(summary.vulnerabilities),
+    immunities: safeArray(summary.immunities),
+    defenses_contract: cloneCombatProfileValue(summary.defenses_contract, {}),
+    monster_resources: monsterResources,
+    monster_resources_by_id: monsterResourcesById,
+    legendary_action_points: cloneCombatProfileValue(monsterResourcesById["legendary-action-points"], null),
     turn_flags: {},
-    scene_state: normalizeCombatSceneToken(entry, 0, "enemy"),
-    turn_resources: makeDefaultTurnResources(summary.speed || 30),
+    scene_state: normalizeCombatSceneToken({ ...entry, size: summary.size }, 0, "enemy"),
+    turn_resources: makeDefaultTurnResources(summary.speed),
   };
 }
 
 function memberFromCurrentUser() {
   const user = getCurrentUser();
-  const lss = getLssSnapshot();
+  const memberId = makeId("member");
+  const lss = isolateMasterLssSnapshotForMember(getLssSnapshot(), memberId);
   return {
-    id: makeId("member"),
+    id: memberId,
     user_id: user?.id || user?.email || makeId("user"),
+    profile_binding_id: lss.profile_binding_id,
+    profile_character_id: lss.profile_character_id,
+    profile_fingerprint: lss.profile_fingerprint,
+    profile_revision: lss.profile_revision,
+    profile_updated_at: lss.profile_updated_at,
+    profile_owner_user_id: lss.profile_owner_user_id,
     nickname: displayText(user?.nickname || user?.display_name || user?.email, "Игрок"),
     email: safeText(user?.email, ""),
     role: "leader",
@@ -2679,7 +5119,10 @@ function memberFromCurrentUser() {
     portrait_url: lss.portrait_url || displayText(user?.avatar_url, ""),
     level: lss.level || 1,
     class_name: lss.class_name || "Персонаж",
+    subclass: lss.subclass || "",
     race: lss.race || "",
+    subrace: lss.subrace || "",
+    background: lss.background || "",
     hp_current: lss.hp_current,
     hp_max: lss.hp_max,
     temp_hp: lss.temp_hp,
@@ -2687,26 +5130,40 @@ function memberFromCurrentUser() {
     speed: lss.speed,
     initiative: lss.initiative,
     proficiency_bonus: lss.proficiency_bonus,
-    abilities: lss.abilities,
-    saves: lss.saves,
-    skills: lss.skills,
-    attacks: lss.attacks,
-    spells: lss.spells,
-    spell_slots: lss.spell_slots,
-    spells_meta: lss.spells_meta,
-    spellcasting: lss.spellcasting,
-    combat_profile: lss.combat_profile,
-    features: lss.features,
+    abilities: cloneCombatProfileValue(lss.abilities, {}),
+    saves: cloneCombatProfileValue(lss.saves, {}),
+    skills: cloneCombatProfileValue(lss.skills, {}),
+    attacks: safeArray(cloneCombatProfileValue(lss.attacks, [])),
+    spells: sanitizeMasterCombatSpellCollection(cloneCombatProfileValue(lss.spells, [])),
+    spell_slots: normalizeMasterRuntimeSpellSlots(cloneCombatProfileValue(lss.spell_slots, [])),
+    spell_slot_pools: safeArray(cloneCombatProfileValue(lss.spell_slot_pools, [])),
+    pact_magic: cloneCombatProfileValue(lss.pact_magic, null),
+    spellcasting_profiles: safeArray(cloneCombatProfileValue(lss.spellcasting_profiles, [])),
+    class_progression: safeArray(cloneCombatProfileValue(lss.class_progression, [])),
+    hit_dice: safeArray(cloneCombatProfileValue(lss.hit_dice, [])),
+    spells_meta: cloneCombatProfileValue(lss.spells_meta, {}),
+    spellcasting: cloneCombatProfileValue(lss.spellcasting, {}),
+    combat_profile: cloneCombatProfileValue(lss.combat_profile, {}),
+    attacks_per_action: Math.max(1, safeNumber(lss.attacks_per_action, 1)),
+    class_resources: safeArray(cloneCombatProfileValue(lss.class_resources, [])),
+    class_resources_by_class: cloneCombatProfileValue(lss.class_resources_by_class, {}),
+    source_effects: cloneCombatProfileValue(lss.source_effects, {}),
+    item_actions: safeArray(cloneCombatProfileValue(lss.item_actions, [])),
+    item_passives: safeArray(cloneCombatProfileValue(lss.item_passives, [])),
+    lss_compiled: cloneCombatProfileValue(lss.lss_compiled, {}),
+    lss_readiness: cloneCombatProfileValue(lss.lss_readiness, {}),
+    lss_bridge_mode: lss.lss_bridge_mode,
+    features: safeArray(cloneCombatProfileValue(lss.features, [])),
     visibility: { ...DEFAULT_VISIBILITY },
-    sheet: lss.sheet || {},
-    inventory: lss.inventory,
-    equipped_items: lss.equipped_items,
-    buffs: lss.buffs,
-    debuffs: lss.debuffs,
-    conditions: lss.conditions,
-    resistances: lss.resistances,
-    vulnerabilities: lss.vulnerabilities,
-    immunities: lss.immunities,
+    sheet: cloneCombatProfileValue(lss.sheet, {}),
+    inventory: safeArray(cloneCombatProfileValue(lss.inventory, [])),
+    equipped_items: safeArray(cloneCombatProfileValue(lss.equipped_items, [])),
+    buffs: safeArray(cloneCombatProfileValue(lss.buffs, [])),
+    debuffs: safeArray(cloneCombatProfileValue(lss.debuffs, [])),
+    conditions: safeArray(cloneCombatProfileValue(lss.conditions, [])),
+    resistances: safeArray(cloneCombatProfileValue(lss.resistances, [])),
+    vulnerabilities: safeArray(cloneCombatProfileValue(lss.vulnerabilities, [])),
+    immunities: safeArray(cloneCombatProfileValue(lss.immunities, [])),
     source_kind: "lss",
     notes: "",
   };
@@ -2716,37 +5173,61 @@ function applyLssSnapshotToMember(member, lss = getLssSnapshot()) {
   if (!member || !lss) return member;
   const hasProfile = Boolean(lss.name || (lss.sheet && Object.keys(lss.sheet).length));
   if (!hasProfile) return member;
-  member.selected_character_name = lss.name || member.selected_character_name;
-  member.portrait_url = lss.portrait_url || member.portrait_url;
-  member.level = lss.level || member.level;
-  member.class_name = lss.class_name || member.class_name;
-  member.race = lss.race || member.race;
-  member.hp_current = lss.hp_current;
-  member.hp_max = lss.hp_max;
-  member.temp_hp = lss.temp_hp;
-  member.ac = lss.ac;
-  member.speed = lss.speed;
-  member.initiative = lss.initiative;
-  member.proficiency_bonus = lss.proficiency_bonus;
-  member.abilities = lss.abilities;
-  member.saves = lss.saves;
-  member.skills = lss.skills;
-  member.attacks = lss.attacks;
-  member.spells = sanitizeMasterCombatSpellCollection(lss.spells);
-  member.spell_slots = normalizeMasterRuntimeSpellSlots(lss.spell_slots);
-  member.spells_meta = lss.spells_meta;
-  member.spellcasting = lss.spellcasting;
-  member.combat_profile = lss.combat_profile;
-  member.features = lss.features;
-  member.inventory = lss.inventory;
-  member.equipped_items = lss.equipped_items;
-  member.buffs = lss.buffs;
-  member.debuffs = lss.debuffs;
-  member.conditions = lss.conditions;
-  member.resistances = lss.resistances;
-  member.vulnerabilities = lss.vulnerabilities;
-  member.immunities = lss.immunities;
-  member.sheet = lss.sheet;
+  const isolated = isolateMasterLssSnapshotForMember(lss, member.id);
+  member.profile_binding_id = isolated.profile_binding_id;
+  member.profile_character_id = isolated.profile_character_id;
+  member.profile_fingerprint = isolated.profile_fingerprint;
+  member.profile_revision = isolated.profile_revision;
+  member.profile_updated_at = isolated.profile_updated_at;
+  member.profile_owner_user_id = isolated.profile_owner_user_id;
+  member.selected_character_name = isolated.name || member.selected_character_name;
+  member.portrait_url = isolated.portrait_url || member.portrait_url;
+  member.level = isolated.level || member.level;
+  member.class_name = isolated.class_name || member.class_name;
+  member.subclass = isolated.subclass || member.subclass;
+  member.race = isolated.race || member.race;
+  member.subrace = isolated.subrace || member.subrace;
+  member.background = isolated.background || member.background;
+  member.hp_current = isolated.hp_current;
+  member.hp_max = isolated.hp_max;
+  member.temp_hp = isolated.temp_hp;
+  member.ac = isolated.ac;
+  member.speed = isolated.speed;
+  member.initiative = isolated.initiative;
+  member.proficiency_bonus = isolated.proficiency_bonus;
+  member.abilities = cloneCombatProfileValue(isolated.abilities, {});
+  member.saves = cloneCombatProfileValue(isolated.saves, {});
+  member.skills = cloneCombatProfileValue(isolated.skills, {});
+  member.attacks = safeArray(cloneCombatProfileValue(isolated.attacks, []));
+  member.spells = sanitizeMasterCombatSpellCollection(cloneCombatProfileValue(isolated.spells, []));
+  member.spell_slots = normalizeMasterRuntimeSpellSlots(cloneCombatProfileValue(isolated.spell_slots, []));
+  member.spell_slot_pools = safeArray(cloneCombatProfileValue(isolated.spell_slot_pools, []));
+  member.pact_magic = cloneCombatProfileValue(isolated.pact_magic, null);
+  member.spellcasting_profiles = safeArray(cloneCombatProfileValue(isolated.spellcasting_profiles, []));
+  member.class_progression = safeArray(cloneCombatProfileValue(isolated.class_progression, []));
+  member.hit_dice = safeArray(cloneCombatProfileValue(isolated.hit_dice, []));
+  member.spells_meta = cloneCombatProfileValue(isolated.spells_meta, {});
+  member.spellcasting = cloneCombatProfileValue(isolated.spellcasting, {});
+  member.combat_profile = cloneCombatProfileValue(isolated.combat_profile, {});
+  member.attacks_per_action = Math.max(1, safeNumber(isolated.attacks_per_action, 1));
+  member.class_resources = safeArray(cloneCombatProfileValue(isolated.class_resources, []));
+  member.class_resources_by_class = cloneCombatProfileValue(isolated.class_resources_by_class, {});
+  member.source_effects = cloneCombatProfileValue(isolated.source_effects, {});
+  member.item_actions = safeArray(cloneCombatProfileValue(isolated.item_actions, []));
+  member.item_passives = safeArray(cloneCombatProfileValue(isolated.item_passives, []));
+  member.lss_compiled = cloneCombatProfileValue(isolated.lss_compiled, {});
+  member.lss_readiness = cloneCombatProfileValue(isolated.lss_readiness, {});
+  member.lss_bridge_mode = displayText(isolated.lss_bridge_mode, "legacy");
+  member.features = safeArray(cloneCombatProfileValue(isolated.features, []));
+  member.inventory = safeArray(cloneCombatProfileValue(isolated.inventory, []));
+  member.equipped_items = safeArray(cloneCombatProfileValue(isolated.equipped_items, []));
+  member.buffs = safeArray(cloneCombatProfileValue(isolated.buffs, []));
+  member.debuffs = safeArray(cloneCombatProfileValue(isolated.debuffs, []));
+  member.conditions = safeArray(cloneCombatProfileValue(isolated.conditions, []));
+  member.resistances = safeArray(cloneCombatProfileValue(isolated.resistances, []));
+  member.vulnerabilities = safeArray(cloneCombatProfileValue(isolated.vulnerabilities, []));
+  member.immunities = safeArray(cloneCombatProfileValue(isolated.immunities, []));
+  member.sheet = cloneCombatProfileValue(isolated.sheet, {});
   return member;
 }
 
@@ -4079,6 +6560,52 @@ function ensureMasterRoomRuntimeStylePatch() {
     #cabinet-masterroom .master-runtime-selected-combat-actions .btn:nth-child(3) {
       grid-column: 1 / -1;
     }
+
+    /* Принадлежность и состояние не смешиваем: hostile всегда красный,
+       фокус хода/цели рисуется отдельным внешним кольцом. */
+    #cabinet-masterroom .master-runtime-map-token.enemy,
+    #cabinet-masterroom .master-runtime-map-token.hostile {
+      border-color: rgba(255, 142, 126, .88);
+      background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, .22), rgba(139, 43, 38, .96));
+      color: #fff1e7;
+    }
+    #cabinet-masterroom .master-runtime-map-token.ally,
+    #cabinet-masterroom .master-runtime-map-token.friendly {
+      border-color: rgba(136, 226, 236, .78);
+      background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, .25), rgba(31, 104, 116, .94));
+      color: #eaffff;
+    }
+    #cabinet-masterroom .master-runtime-map-token.neutral {
+      border-color: rgba(239, 204, 126, .82);
+      background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, .2), rgba(116, 86, 42, .94));
+      color: #fff4d0;
+    }
+
+    #cabinet-masterroom .master-runtime-table-card-wrap {
+      position: relative;
+      min-width: 0;
+    }
+    #cabinet-masterroom .master-runtime-table-card-wrap .master-runtime-table-card {
+      width: 100%;
+      padding-right: 92px;
+    }
+    #cabinet-masterroom .master-runtime-table-delete {
+      position: absolute;
+      right: 9px;
+      top: 50%;
+      z-index: 3;
+      width: auto !important;
+      min-width: 0 !important;
+      min-height: 32px;
+      padding: 6px 9px;
+      transform: translateY(-50%);
+    }
+    #cabinet-masterroom .master-runtime-panel-head-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+    }
   `;
   document.head.appendChild(style);
 }
@@ -4175,6 +6702,240 @@ function ensureMasterRoomJournalStylePatch() {
   document.head.appendChild(style);
 }
 
+function ensureMasterRoomRecoveryStylePatch() {
+  if (typeof document === "undefined" || document.getElementById("master-room-recovery-pass-style")) return;
+  const style = document.createElement("style");
+  style.id = "master-room-recovery-pass-style";
+  style.textContent = String.raw`
+    #cabinet-masterroom .master-runtime-combat-recovery-toolbar {
+      grid-column: 1 / -1;
+      position: sticky;
+      top: 6px;
+      z-index: 45;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 14px;
+      border: 1px solid rgba(94, 222, 236, .24);
+      border-radius: 16px;
+      background: linear-gradient(120deg, rgba(10, 31, 36, .94), rgba(6, 18, 25, .94));
+    }
+    #cabinet-masterroom .master-runtime-combat-recovery-toolbar > div { min-width: 0; margin-right: auto; display: grid; gap: 2px; }
+    #cabinet-masterroom .master-runtime-combat-recovery-toolbar strong { color: #f1d79a; font-family: Georgia, serif; font-size: 20px; }
+    #cabinet-masterroom .master-runtime-combat-recovery-toolbar small { color: rgba(199, 215, 218, .7); }
+    #cabinet-masterroom .master-runtime-delete-table-visible {
+      border-color: rgba(255, 102, 92, .72) !important;
+      background: linear-gradient(180deg, rgba(157, 45, 42, .96), rgba(91, 20, 24, .98)) !important;
+      color: #fff3ee !important;
+      box-shadow: 0 0 0 1px rgba(255, 120, 108, .18) inset, 0 7px 20px rgba(95, 18, 23, .26);
+    }
+
+    /* Видимая сторона боя. Статус, текущий ход и выбранная цель не имеют права
+       перекрашивать врага в зелёный/бирюзовый: они добавляют только внешний фокус. */
+    #cabinet-masterroom .combat-ref-init-card.is-hostile,
+    #cabinet-masterroom .combat-ref-roster-card.is-hostile,
+    #cabinet-masterroom .combat-ref-target-card.is-hostile,
+    #cabinet-masterroom .combat-ref-turn-banner.is-hostile {
+      border-color: rgba(239, 73, 68, .78) !important;
+      background: linear-gradient(145deg, rgba(76, 18, 22, .94), rgba(13, 12, 18, .98)) !important;
+      box-shadow: inset 0 0 0 1px rgba(255, 122, 109, .12);
+    }
+    #cabinet-masterroom .combat-ref-init-card.is-hostile.is-active,
+    #cabinet-masterroom .combat-ref-turn-banner.is-hostile {
+      box-shadow: 0 0 0 2px rgba(239, 73, 68, .76), 0 0 28px rgba(239, 73, 68, .28) !important;
+    }
+    #cabinet-masterroom .combat-ref-init-card.is-hostile .combat-ref-init-portrait,
+    #cabinet-masterroom .combat-ref-roster-card.is-hostile .combat-ref-roster-portrait,
+    #cabinet-masterroom .combat-ref-target-card.is-hostile .combat-ref-target-portrait,
+    #cabinet-masterroom .combat-ref-turn-banner.is-hostile .combat-ref-turn-portrait {
+      border-color: rgba(255, 120, 106, .76) !important;
+      background: radial-gradient(circle at 30% 20%, rgba(255, 133, 111, .18), rgba(43, 9, 14, .94)) !important;
+    }
+    #cabinet-masterroom .is-hostile .combat-ref-hp-meter,
+    #cabinet-masterroom .combat-ref-hp-meter[data-hp-side="hostile"] {
+      border-color: rgba(255, 108, 96, .48) !important;
+      background: rgba(56, 10, 15, .82) !important;
+    }
+    #cabinet-masterroom .is-hostile .combat-ref-hp-meter__fill,
+    #cabinet-masterroom .combat-ref-hp-meter[data-hp-side="hostile"] .combat-ref-hp-meter__fill {
+      background: linear-gradient(90deg, #9f2529, #e64d43) !important;
+      box-shadow: 0 0 16px rgba(230, 77, 67, .4) !important;
+    }
+    #cabinet-masterroom .is-hostile .combat-ref-kicker,
+    #cabinet-masterroom .is-hostile .combat-ref-init-name,
+    #cabinet-masterroom .is-hostile .combat-ref-roster-top strong {
+      color: #ffaaa0 !important;
+    }
+    #cabinet-masterroom .master-runtime-stage-game-board { display: block !important; width: 100%; max-width: none; }
+    #cabinet-masterroom .master-runtime-shell.is-game-board .master-runtime-layout { grid-template-columns: minmax(0, 1fr) !important; }
+    #cabinet-masterroom .master-runtime-shell.is-game-board .master-runtime-main { width: 100%; max-width: none; }
+    #cabinet-masterroom .master-runtime-game-board { display: grid; gap: 12px; min-width: 0; }
+    #cabinet-masterroom .master-runtime-game-board-toolbar {
+      position: sticky; top: 6px; z-index: 45;
+      display: flex; align-items: center; gap: 14px; padding: 14px 16px;
+      border: 1px solid rgba(224, 184, 104, .22); border-radius: 16px;
+      background: linear-gradient(130deg, rgba(19, 33, 33, .98), rgba(5, 19, 27, .98));
+    }
+    #cabinet-masterroom .master-runtime-game-board-toolbar > div:first-child { margin-right: auto; min-width: 0; }
+    #cabinet-masterroom .master-runtime-game-board-toolbar small { color: #d8aa57; font-weight: 900; letter-spacing: .05em; }
+    #cabinet-masterroom .master-runtime-game-board-toolbar h3 { margin: 2px 0; color: #f4dfae; font: 700 28px/1.05 Georgia, serif; }
+    #cabinet-masterroom .master-runtime-game-board-toolbar p { margin: 0; color: rgba(210, 224, 226, .72); }
+    #cabinet-masterroom .master-runtime-game-board-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+    #cabinet-masterroom .master-runtime-game-board-initiative { display: flex; gap: 8px; overflow-x: auto; padding: 7px 2px 10px; }
+    #cabinet-masterroom .master-runtime-game-board-init-card {
+      flex: 0 0 154px; min-width: 0; display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 2px 8px;
+      align-items: center; text-align: left; padding: 8px 10px; border-radius: 13px;
+      border: 1px solid rgba(102, 218, 230, .18); background: rgba(5, 16, 22, .88); color: #e8e2cf;
+    }
+    #cabinet-masterroom .master-runtime-game-board-init-card > span { grid-row: 1 / 3; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; border: 1px solid currentColor; font: 700 18px Georgia, serif; }
+    #cabinet-masterroom .master-runtime-game-board-init-card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #cabinet-masterroom .master-runtime-game-board-init-card small { color: rgba(205, 216, 217, .65); font-size: 10px; }
+    #cabinet-masterroom .master-runtime-game-board-init-card.is-hostile { border-color: rgba(224, 71, 71, .55); color: #ff9b8f; background: linear-gradient(145deg, rgba(74, 15, 18, .88), rgba(22, 11, 16, .94)); }
+    #cabinet-masterroom .master-runtime-game-board-init-card.is-ally { color: #84e9ee; }
+    #cabinet-masterroom .master-runtime-game-board-init-card.is-active { box-shadow: 0 0 0 2px #f0c66c, 0 0 24px rgba(240, 198, 108, .24); }
+    #cabinet-masterroom .master-runtime-game-board-init-card.is-dead { filter: grayscale(1); opacity: .42; }
+    #cabinet-masterroom .master-runtime-game-board-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, 340px); gap: 12px; align-items: start; min-width: 0; }
+    #cabinet-masterroom .master-runtime-game-board-map-panel { min-width: 0; padding: 10px; border: 1px solid rgba(80, 194, 211, .18); border-radius: 18px; background: rgba(2, 10, 15, .8); }
+    #cabinet-masterroom .master-runtime-game-board-map-panel .master-runtime-scene-map.full { width: 100%; min-height: clamp(520px, 67vh, 860px); aspect-ratio: auto !important; }
+    #cabinet-masterroom .master-runtime-game-board-inspector { display: grid; gap: 12px; position: sticky; top: 8px; max-height: calc(100vh - 135px); overflow: auto; padding-right: 2px; }
+    #cabinet-masterroom .master-runtime-game-board-legend { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 9px 4px 0; color: rgba(205, 218, 220, .68); font-size: 12px; }
+    #cabinet-masterroom .master-runtime-game-board-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 50%; }
+    #cabinet-masterroom .master-runtime-game-board-legend i.ally { background: #59d9df; }
+    #cabinet-masterroom .master-runtime-game-board-legend i.hostile { background: #d94a4a; }
+    #cabinet-masterroom .master-runtime-game-board-legend i.turn { background: #e9c165; box-shadow: 0 0 0 2px rgba(233, 193, 101, .25); }
+    #cabinet-masterroom .master-runtime-game-board-legend small { margin-left: auto; }
+    #cabinet-masterroom .master-runtime-combat-setup-round32:not([open]) { padding: 0 !important; }
+    #cabinet-masterroom .master-runtime-combat-setup-round32:not([open]) > summary { margin: 0 !important; }
+    @media (max-width: 1100px) {
+      #cabinet-masterroom .master-runtime-game-board-layout { grid-template-columns: 1fr; }
+      #cabinet-masterroom .master-runtime-game-board-inspector { position: static; max-height: none; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 720px) {
+      #cabinet-masterroom .master-runtime-game-board-toolbar { align-items: flex-start; flex-direction: column; }
+      #cabinet-masterroom .master-runtime-game-board-actions { justify-content: flex-start; }
+      #cabinet-masterroom .master-runtime-game-board-inspector { grid-template-columns: 1fr; }
+      #cabinet-masterroom .master-runtime-game-board-map-panel .master-runtime-scene-map.full { min-height: 460px; }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+
+function ensureMasterRoomGameBoardEditorStylePatch() {
+  if (typeof document === "undefined" || document.getElementById("master-room-game-board-editor-v18-style")) return;
+  const style = document.createElement("style");
+  style.id = "master-room-game-board-editor-v18-style";
+  style.textContent = `
+    #cabinet-masterroom .master-runtime-board-editor-toolbar {
+      display:grid; grid-template-columns:minmax(0,1fr) minmax(260px,.65fr) auto; gap:10px; align-items:center;
+      padding:10px 12px; border:1px solid rgba(83,205,218,.22); border-radius:16px;
+      background:linear-gradient(135deg,rgba(7,25,31,.96),rgba(13,17,19,.95));
+    }
+    #cabinet-masterroom .master-runtime-board-editor-tools { display:flex; flex-wrap:wrap; gap:7px; }
+    #cabinet-masterroom .master-runtime-board-editor-tools .btn.is-active { box-shadow:0 0 0 2px rgba(92,224,235,.22),0 0 22px rgba(55,188,201,.2); }
+    #cabinet-masterroom .master-runtime-board-editor-status { display:grid; gap:2px; min-width:0; }
+    #cabinet-masterroom .master-runtime-board-editor-status strong { color:#f2d896; }
+    #cabinet-masterroom .master-runtime-board-editor-status span { color:rgba(222,232,232,.82); }
+    #cabinet-masterroom .master-runtime-board-editor-status small { color:rgba(174,198,201,.62); }
+    #cabinet-masterroom .master-runtime-board-editor-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:7px; }
+    #cabinet-masterroom .master-runtime-scene-map.is-board-editor { cursor:crosshair; user-select:none; touch-action:none; }
+    #cabinet-masterroom .master-runtime-scene-map.is-board-editor[data-board-tool="select"] { cursor:cell; }
+    #cabinet-masterroom .master-runtime-scene-map.is-board-editor[data-board-tool="erase"] { cursor:not-allowed; }
+    #cabinet-masterroom .master-runtime-scene-geometry-svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible; z-index:2; pointer-events:none; }
+    #cabinet-masterroom .master-runtime-scene-object { pointer-events:stroke; vector-effect:non-scaling-stroke; }
+    #cabinet-masterroom .master-runtime-wall-object { stroke:#eecc75; stroke-width:1.2; filter:drop-shadow(0 0 3px rgba(239,196,89,.65)); }
+    #cabinet-masterroom .master-runtime-obstacle-object { fill:rgba(214,147,69,.28); stroke:#d99a50; stroke-width:.55; pointer-events:all; }
+    #cabinet-masterroom .master-runtime-obstacle-object.cover-three_quarters { fill:rgba(209,104,55,.38); }
+    #cabinet-masterroom .master-runtime-darkness-object { fill:rgba(38,13,56,.72); stroke:#985fc0; stroke-width:.6; pointer-events:all; }
+    #cabinet-masterroom .master-runtime-light-object { pointer-events:all; }
+    #cabinet-masterroom .master-runtime-light-object .dim { fill:rgba(245,194,82,.09); stroke:rgba(245,194,82,.18); stroke-width:.35; }
+    #cabinet-masterroom .master-runtime-light-object .bright { fill:rgba(255,224,131,.16); stroke:rgba(255,224,131,.42); stroke-width:.45; }
+    #cabinet-masterroom .master-runtime-light-object .handle { fill:#ffe49a; stroke:#fff3c8; stroke-width:.4; }
+    #cabinet-masterroom .master-runtime-board-draft-line { stroke:#60e4ef; stroke-width:1.1; stroke-dasharray:2 1; vector-effect:non-scaling-stroke; }
+    #cabinet-masterroom .master-runtime-board-draft-rect { fill:rgba(80,215,225,.14); stroke:#60e4ef; stroke-width:.75; stroke-dasharray:2 1; vector-effect:non-scaling-stroke; }
+    #cabinet-masterroom .master-runtime-board-draft-rect.is-darkness { fill:rgba(112,54,151,.28); stroke:#c184e8; }
+    #cabinet-masterroom .master-runtime-scene-map .master-runtime-map-token { z-index:5; }
+    #cabinet-masterroom .master-runtime-scene-object-list { display:grid; gap:7px; }
+    #cabinet-masterroom .master-runtime-scene-object-row { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:8px; border:1px solid rgba(116,161,166,.16); border-radius:11px; background:rgba(3,13,18,.55); }
+    #cabinet-masterroom .master-runtime-scene-object-row > div { display:grid; gap:2px; min-width:0; }
+    #cabinet-masterroom .master-runtime-scene-object-row strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#e9d39a; }
+    #cabinet-masterroom .master-runtime-scene-object-row small { color:rgba(199,214,215,.62); }
+    @media (max-width:1150px){ #cabinet-masterroom .master-runtime-board-editor-toolbar{grid-template-columns:1fr;} #cabinet-masterroom .master-runtime-board-editor-actions{justify-content:flex-start;} }
+
+    /* v19: правый rail — компактные раскрывающиеся секции без второго журнала. */
+    #cabinet-masterroom .master-runtime-rail-combat { align-content:start; }
+    #cabinet-masterroom .master-runtime-rail-drawer {
+      overflow:hidden; border:1px solid rgba(91,190,203,.17); border-radius:16px;
+      background:linear-gradient(145deg,rgba(8,25,31,.92),rgba(4,14,19,.94));
+    }
+    #cabinet-masterroom .master-runtime-rail-drawer > summary {
+      display:grid; grid-template-columns:minmax(0,1fr) auto 18px; gap:7px; align-items:center;
+      min-height:50px; padding:10px 12px; cursor:pointer; list-style:none; user-select:none;
+    }
+    #cabinet-masterroom .master-runtime-rail-drawer > summary::-webkit-details-marker { display:none; }
+    #cabinet-masterroom .master-runtime-rail-drawer > summary span { color:#ecd08d; font-weight:900; }
+    #cabinet-masterroom .master-runtime-rail-drawer > summary small { color:rgba(186,207,209,.58); font-size:10px; text-align:right; }
+    #cabinet-masterroom .master-runtime-rail-drawer > summary b { color:#75dce5; transition:transform .18s ease; }
+    #cabinet-masterroom .master-runtime-rail-drawer[open] > summary b { transform:rotate(180deg); }
+    #cabinet-masterroom .master-runtime-rail-drawer[open] > summary { border-bottom:1px solid rgba(91,190,203,.12); }
+    #cabinet-masterroom .master-runtime-rail-drawer-body { padding:9px; }
+    #cabinet-masterroom .master-runtime-rail-drawer-body > .master-runtime-panel {
+      margin:0; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none;
+    }
+    #cabinet-masterroom .master-runtime-rail-drawer-body > .master-runtime-panel > .master-runtime-panel-head { display:none; }
+    #cabinet-masterroom .master-runtime-rail-drawer-selected { border-color:rgba(224,194,111,.25); }
+    #cabinet-masterroom .master-runtime-rail-drawer-selected[open] { box-shadow:0 0 0 1px rgba(224,194,111,.08); }
+    #cabinet-masterroom .master-runtime-rail-combat .master-runtime-compact-events { display:none!important; }
+  `;
+  document.head.appendChild(style);
+}
+
+
+function ensureMasterRoomVisionOverlayStylePatch() {
+  if (typeof document === "undefined" || document.getElementById("master-room-vision-overlay-v20-style")) return;
+  const style = document.createElement("style");
+  style.id = "master-room-vision-overlay-v20-style";
+  style.textContent = `
+    #cabinet-masterroom .master-runtime-board-vision-toolbar {
+      display:grid; grid-template-columns:auto minmax(230px,.7fr) minmax(220px,1fr); gap:10px; align-items:center;
+      padding:10px 12px; border:1px solid rgba(111,189,226,.24); border-radius:16px;
+      background:linear-gradient(135deg,rgba(7,18,31,.96),rgba(10,24,28,.94));
+    }
+    #cabinet-masterroom .master-runtime-board-vision-mode { display:flex; flex-wrap:wrap; gap:7px; }
+    #cabinet-masterroom .master-runtime-board-vision-observer { display:grid; grid-template-columns:auto minmax(150px,1fr); gap:8px; align-items:center; color:#e7cf8f; font-weight:900; }
+    #cabinet-masterroom .master-runtime-board-vision-observer select { min-width:0; }
+    #cabinet-masterroom .master-runtime-board-vision-summary { display:grid; gap:2px; min-width:0; }
+    #cabinet-masterroom .master-runtime-board-vision-summary strong { color:#9ce9ef; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    #cabinet-masterroom .master-runtime-board-vision-summary small { color:rgba(205,220,223,.67); }
+    #cabinet-masterroom .master-runtime-vision-overlay-svg { position:absolute; inset:0; width:100%; height:100%; z-index:4; pointer-events:none; overflow:hidden; }
+    #cabinet-masterroom .master-runtime-vision-fog { fill:#060b12; }
+    #cabinet-masterroom .master-runtime-vision-ambient { fill:#02070d; }
+    #cabinet-masterroom .master-runtime-vision-ambient.ambient-magical_darkness { fill:#12051d; }
+    #cabinet-masterroom .master-runtime-vision-edge { fill:none; stroke:rgba(108,222,231,.32); stroke-width:.18; vector-effect:non-scaling-stroke; }
+    /* Маршрут движения должен оставаться видимым поверх тумана войны. */
+    #cabinet-masterroom .master-runtime-scene-map.is-token-vision .master-runtime-route-preview-svg { z-index:6; }
+    #cabinet-masterroom .master-runtime-scene-map.is-token-vision .master-runtime-route-preview-card { z-index:8; }
+    #cabinet-masterroom .master-runtime-scene-map.is-token-vision .master-runtime-map-token.is-vision-hidden { display:none!important; }
+    #cabinet-masterroom .master-runtime-scene-map.is-token-vision .master-runtime-map-token.is-vision-detected {
+      opacity:.48; filter:grayscale(.8) contrast(.85); border-style:dashed!important; box-shadow:0 0 0 2px rgba(211,204,166,.18)!important;
+    }
+    #cabinet-masterroom .master-runtime-scene-map.is-token-vision .master-runtime-map-token.is-vision-observer {
+      z-index:7; box-shadow:0 0 0 3px rgba(242,204,104,.68),0 0 30px rgba(89,224,236,.42)!important;
+    }
+    #cabinet-masterroom .master-runtime-vision-inspector .master-runtime-vision-stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
+    #cabinet-masterroom .master-runtime-vision-inspector .master-runtime-vision-stats > div { display:grid; gap:2px; padding:8px; border:1px solid rgba(95,173,183,.16); border-radius:11px; background:rgba(2,12,18,.58); }
+    #cabinet-masterroom .master-runtime-vision-inspector .master-runtime-vision-stats small { color:rgba(190,208,210,.62); text-transform:uppercase; font-size:9px; }
+    #cabinet-masterroom .master-runtime-vision-inspector .master-runtime-vision-stats strong { color:#f0d490; font-size:20px; }
+    #cabinet-masterroom .master-runtime-vision-target-list { display:grid; gap:6px; margin-top:7px; }
+    #cabinet-masterroom .master-runtime-vision-target-list span { padding:7px 8px; border-radius:9px; background:rgba(5,17,23,.72); color:rgba(219,229,230,.76); font-size:12px; }
+    @media (max-width:1150px){
+      #cabinet-masterroom .master-runtime-board-vision-toolbar { grid-template-columns:1fr; }
+      #cabinet-masterroom .master-runtime-board-vision-observer { grid-template-columns:1fr; }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
 function switchToCabinetTab(tabName = "myaccount") {
   try {
     if (window.cabinetModule?.switchCabinetTab) {
@@ -4212,7 +6973,7 @@ function renderContextNavButtons(context = "table", canManage = false) {
     ["open-map", "🗺 Карта"],
   ];
   const byContext = {
-    combat: [["open-bestiary-pool", "🐲 Пул монстров"], ["toggle-dice-drawer", "🎲 Кубы"], ["open-journal", "☷ Журнал"], ...(canManage ? [["open-bestiary-pool", "＋ Монстр"], ["add-enemy", "＋ Вручную"], ["start-combat", "⚔ Инициатива"]] : [])],
+    combat: [["open-game-board", "▦ Игровое поле"], ["open-bestiary-pool", "🐲 Пул монстров"], ["toggle-dice-drawer", "🎲 Кубы"], ["open-journal", "☷ Журнал"], ...(canManage ? [["open-bestiary-pool", "＋ Монстр"], ["add-enemy", "＋ Вручную"], ["start-combat", "⚔ Инициатива"]] : [])],
     grants: [["open-inventory", "🎒 Инвентарь"], ...(canManage ? [["create-custom-grant-item", "＋ Custom"], ["grant-reward", "✦ Выдать"]] : [])],
     traders: [["open-inventory", "🎒 Каталог"], ["open-map", "🗺 Сцена"], ...(canManage ? [["add-trader", "＋ Торговец"]] : [])],
     table: [["open-map", "🗺 Карта"], ["open-inventory", "🎒 Предметы"], ["open-lss", "📖 LSS"]],
@@ -4241,19 +7002,268 @@ function renderActorModelHint(context = "combat") {
   return `<p class="master-runtime-muted master-runtime-bridge-note">${escapeHtml(copy)}</p>`;
 }
 
-function renderCombatSceneMap(combat = {}, { compact = false, canManage = false } = {}) {
+
+function sanitizeMasterSvgId(value = "vision") {
+  return displayText(value, "vision").replace(/[^a-zA-Z0-9_-]+/g, "_");
+}
+
+function getGameBoardVisionObserver(combat = {}, canManage = false) {
+  const entries = safeArray(combat.entries);
+  if (!entries.length) return null;
+  if (!canManage) {
+    const memberId = getCurrentMember(getActiveTable())?.id;
+    return memberId ? entries.find((entry) => String(entry.membership_id || "") === String(memberId)) || null : null;
+  }
+  const explicitId = displayText(MASTER_ROOM_STATE.ui.gameBoardVisionObserverId, "");
+  const selectedId = displayText(MASTER_ROOM_STATE.ui.selectedCombatEntryId, "");
+  const currentId = displayText(getCurrentCombatEntry(combat)?.entry_id, "");
+  const preferredIds = [explicitId, selectedId, currentId].filter(Boolean);
+  for (const id of preferredIds) {
+    const found = entries.find((entry) => String(entry.entry_id || entry.id || "") === String(id));
+    if (found) return found;
+  }
+  return entries.find((entry) => normalizeCombatDisposition(entry) !== "hostile") || entries[0] || null;
+}
+
+function getGameBoardVisionContext(combat = {}, canManage = false) {
+  const entries = safeArray(combat.entries);
+  const scene = normalizeCombatScene(combat.scene || {});
+  const requestedMode = MASTER_ROOM_STATE.ui.gameBoardVisionMode === "token" ? "token" : "gm";
+  // Игрок не получает режим всеведения: для него карта всегда строится от лица токена.
+  const mode = canManage ? requestedMode : "token";
+  const observer = getGameBoardVisionObserver(combat, canManage);
+  if (mode !== "token" || !observer) {
+    return {
+      mode,
+      observer,
+      snapshot: null,
+      polygon: null,
+      resultById: new Map(),
+      error: "",
+    };
+  }
+
+  try {
+    const polygon = buildCombatVisionPolygon(observer, scene, { entries, rayCount: 240, maxRangeFt: scene.vision_radius_ft });
+    const snapshot = buildCombatVisionSnapshot({ observer, entries, scene });
+    const targets = safeArray(snapshot.targets).map((result) => result.distanceFt <= polygon.maxRangeFt
+      ? result
+      : { ...result, visible: false, detected: false });
+    snapshot.targets = targets;
+    snapshot.visibleTargetIds = targets.filter((target) => target.visible).map((target) => target.targetId);
+    snapshot.hiddenTargetIds = targets.filter((target) => !target.detected).map((target) => target.targetId);
+    return {
+      mode: "token",
+      observer,
+      snapshot,
+      polygon,
+      resultById: new Map(safeArray(snapshot.targets).map((result) => [String(result.targetId || ""), result])),
+      error: "",
+    };
+  } catch (error) {
+    console.warn("Master Room: не удалось построить маску обзора", error);
+    return {
+      mode: "token",
+      observer,
+      snapshot: null,
+      polygon: null,
+      resultById: new Map(),
+      error: error?.message || "Ошибка расчёта видимости",
+    };
+  }
+}
+
+function renderGameBoardVisionOverlay(vision = null, sceneRaw = {}) {
+  if (vision?.mode !== "token") return "";
+  if (!vision.observer || !vision.polygon) {
+    return `<svg class="master-runtime-vision-overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <rect class="master-runtime-vision-fog" x="0" y="0" width="100" height="100"></rect>
+    </svg>`;
+  }
+  const scene = normalizeCombatScene(sceneRaw || {});
+  const rulesScene = normalizeSceneRulesScene(scene);
+  const width = Math.max(1, safeNumber(scene.width, 120));
+  const height = Math.max(1, safeNumber(scene.height, 80));
+  const pctX = (value) => clampSceneNumber(value, 0, width) / width * 100;
+  const pctY = (value) => clampSceneNumber(value, 0, height) / height * 100;
+  const points = safeArray(vision.polygon.points)
+    .map((point) => `${pctX(point.x).toFixed(3)},${pctY(point.y).toFixed(3)}`)
+    .join(" ");
+  if (!points) return "";
+
+  const idBase = sanitizeMasterSvgId(`${scene.id || "scene"}_${vision.observer.entry_id || vision.observer.id || "observer"}`);
+  const outsideMaskId = `masterVisionOutside_${idBase}`;
+  const ambientMaskId = `masterVisionAmbient_${idBase}`;
+  const ambient = rulesScene.ambientLight;
+  const ambientOpacity = ambient === "magical_darkness" ? 0.68 : ambient === "darkness" ? 0.52 : ambient === "dim" ? 0.20 : 0;
+
+  const lightCuts = safeArray(scene.light_sources).filter((item) => item.active !== false).map((item) => {
+    const brightX = Math.max(.1, safeNumber(item.bright_radius_ft, 20) / width * 100);
+    const brightY = Math.max(.1, safeNumber(item.bright_radius_ft, 20) / height * 100);
+    const dimX = Math.max(brightX, safeNumber(item.dim_radius_ft, 40) / width * 100);
+    const dimY = Math.max(brightY, safeNumber(item.dim_radius_ft, 40) / height * 100);
+    return `
+      <ellipse cx="${pctX(item.x).toFixed(3)}" cy="${pctY(item.y).toFixed(3)}" rx="${dimX.toFixed(3)}" ry="${dimY.toFixed(3)}" fill="rgba(0,0,0,.50)"></ellipse>
+      <ellipse cx="${pctX(item.x).toFixed(3)}" cy="${pctY(item.y).toFixed(3)}" rx="${brightX.toFixed(3)}" ry="${brightY.toFixed(3)}" fill="black"></ellipse>`;
+  }).join("");
+
+  return `
+    <svg class="master-runtime-vision-overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <mask id="${outsideMaskId}">
+          <rect x="0" y="0" width="100" height="100" fill="white"></rect>
+          <polygon points="${points}" fill="black"></polygon>
+        </mask>
+        <mask id="${ambientMaskId}">
+          <rect x="0" y="0" width="100" height="100" fill="black"></rect>
+          <polygon points="${points}" fill="white"></polygon>
+          ${lightCuts}
+        </mask>
+      </defs>
+      <rect class="master-runtime-vision-fog" x="0" y="0" width="100" height="100" mask="url(#${outsideMaskId})"></rect>
+      ${ambientOpacity > 0 ? `<rect class="master-runtime-vision-ambient ambient-${escapeHtml(ambient)}" x="0" y="0" width="100" height="100" opacity="${ambientOpacity}" mask="url(#${ambientMaskId})"></rect>` : ""}
+      <polygon class="master-runtime-vision-edge" points="${points}"></polygon>
+    </svg>`;
+}
+
+function renderGameBoardVisionControls(combat, canManage, vision) {
+  const entries = safeArray(combat.entries);
+  const observerId = displayText(vision.observer?.entry_id || vision.observer?.id, "");
+  const tokenMode = vision.mode === "token";
+  return `
+    <section class="master-runtime-board-vision-toolbar" data-master-runtime-vision-toolbar>
+      <div class="master-runtime-board-vision-mode" role="group" aria-label="Режим обзора карты">
+        ${canManage ? `<button class="btn ${tokenMode ? "" : "btn-primary is-active"}" type="button" data-master-runtime-action="set-game-board-vision-mode" data-vision-mode="gm">GM: вся сцена</button>` : ""}
+        <button class="btn ${tokenMode ? "btn-primary is-active" : ""}" type="button" data-master-runtime-action="set-game-board-vision-mode" data-vision-mode="token">Зрение токена</button>
+      </div>
+      <label class="master-runtime-board-vision-observer">
+        <span>Наблюдатель</span>
+        <select data-master-runtime-vision-observer ${tokenMode ? "" : "disabled"}>
+          ${entries.map((entry) => `<option value="${escapeHtml(entry.entry_id || entry.id || "")}" ${String(entry.entry_id || entry.id || "") === String(observerId) ? "selected" : ""}>${escapeHtml(entry.name || "Участник")} • ${escapeHtml(normalizeCombatDisposition(entry) === "hostile" ? "враг" : "союзник")}</option>`).join("")}
+        </select>
+      </label>
+      <label class="master-runtime-board-vision-observer">
+        <span>Радиус обзора, фт.</span>
+        <input type="number" min="1" step="1" value="${escapeHtml(String(combat.scene.vision_radius_ft))}" data-master-runtime-vision-radius>
+      </label>
+      <div class="master-runtime-board-vision-summary">
+        <strong>${tokenMode ? `Взгляд: ${escapeHtml(vision.observer?.name || "токен")}` : "Режим GM"}</strong>
+        <small>${tokenMode
+          ? `${safeArray(vision.snapshot?.visibleTargetIds).length} видно • ${safeArray(vision.snapshot?.targets).filter((target) => target.detected && !target.visible).length} обнаружено • ${safeArray(vision.snapshot?.hiddenTargetIds).length} скрыто`
+          : "Все токены и объекты сцены видимы без тумана войны."}</small>
+      </div>
+    </section>`;
+}
+
+function renderGameBoardVisionPanel(combat, canManage, vision) {
+  const scene = normalizeCombatScene(combat.scene || {});
+  if (vision.mode !== "token") {
+    return `
+      <section class="master-runtime-panel master-runtime-vision-inspector">
+        <div class="master-runtime-panel-head"><span>Видимость</span><small>GM</small></div>
+        <p class="master-runtime-muted">Сейчас показана вся сцена. Переключись на «Зрение токена», чтобы проверить стены, свет, тёмное зрение и скрытых существ.</p>
+      </section>`;
+  }
+  const targets = safeArray(vision.snapshot?.targets);
+  const visible = targets.filter((item) => item.visible);
+  const detected = targets.filter((item) => !item.visible && item.detected);
+  const hidden = targets.filter((item) => !item.detected);
+  const observerSenses = vision.observer?.senses || vision.observer?.combat_profile?.senses || vision.observer?.snapshot?.senses || "";
+  return `
+    <section class="master-runtime-panel master-runtime-vision-inspector">
+      <div class="master-runtime-panel-head"><span>Видимость</span><small>${escapeHtml(vision.observer?.name || "токен")}</small></div>
+      <div class="master-runtime-vision-stats">
+        <div><small>Видно</small><strong>${visible.length}</strong></div>
+        <div><small>Обнаружено</small><strong>${detected.length}</strong></div>
+        <div><small>Скрыто</small><strong>${hidden.length}</strong></div>
+      </div>
+      <p class="master-runtime-muted">Свет сцены: ${escapeHtml(scene.light || "обычный свет")}. Стены и непрозрачные препятствия обрезают маску обзора.</p>
+      ${observerSenses ? `<div class="master-runtime-chip-row"><span>${escapeHtml(clampText(observerSenses, 160))}</span></div>` : ""}
+      ${vision.error ? `<p class="master-runtime-inline-error">${escapeHtml(vision.error)}</p>` : ""}
+      ${detected.length ? `<details><summary>Обнаружены, но не видны (${detected.length})</summary><div class="master-runtime-vision-target-list">${detected.map((item) => `<span>${escapeHtml(safeArray(combat.entries).find((entry) => String(entry.entry_id || entry.id || "") === String(item.targetId || ""))?.name || "Цель")} • ${escapeHtml(item.reason || "позиция известна")}</span>`).join("")}</div></details>` : ""}
+      ${canManage && hidden.length ? `<details><summary>Скрыты от наблюдателя (${hidden.length})</summary><div class="master-runtime-vision-target-list">${hidden.map((item) => `<span>${escapeHtml(safeArray(combat.entries).find((entry) => String(entry.entry_id || entry.id || "") === String(item.targetId || ""))?.name || "Цель")}</span>`).join("")}</div></details>` : ""}
+    </section>`;
+}
+
+function renderSharedVisionMask(projection, width, height) {
+  const size = projection.sample_ft;
+  const cells = projection.cells.map(([x, y]) =>
+    `<rect x="${x / width * 100}" y="${y / height * 100}" width="${size / width * 100}" height="${size / height * 100}" fill="black"></rect>`
+  ).join("");
+  return `<svg class="master-runtime-vision-overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+    <defs><mask id="sharedCombatFog">
+      <rect x="0" y="0" width="100" height="100" fill="white"></rect>${cells}
+    </mask></defs>
+    <rect class="master-runtime-vision-fog" x="0" y="0" width="100" height="100" mask="url(#sharedCombatFog)"></rect>
+  </svg>${projection.markers.map(({ x, y }) => `
+    <span class="master-runtime-map-token is-vision-detected" style="left:${x / width * 100}%;top:${y / height * 100}%"
+          aria-label="Известная позиция невидимой цели" title="Позиция известна">?</span>`
+  ).join("")}`;
+}
+
+function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
+    vision = getGameBoardVisionContext(combat, canManage), sharedVision = null, sharedSteps = [] } = {}) {
   const scene = normalizeCombatScene(combat.scene || {});
   const entries = safeArray(combat.entries);
-  const current = getCurrentCombatEntry(combat);
+  const current = sharedVision ? combat.entries[combat.turn_index] : getCurrentCombatEntry(combat);
   const latestLog = safeArray(combat.log)[0] || {};
   const selectedEntryId = displayText(MASTER_ROOM_STATE.ui.selectedCombatEntryId, "");
   const latestTargetId = displayText(MASTER_ROOM_STATE.ui.selectedCombatTargetId || combat.target_entry_id || combat.last_roll?.target_entry_id || latestLog.target_entry_id, "");
+  const visionObserverId = displayText(vision?.observer?.entry_id || vision?.observer?.id, "");
   const width = Math.max(1, safeNumber(scene.width, 120));
   const height = Math.max(1, safeNumber(scene.height, 80));
+  const pctX = (value) => clampSceneNumber(value, 0, width) / width * 100;
+  const pctY = (value) => clampSceneNumber(value, 0, height) / height * 100;
+
+  const lightLayer = safeArray(scene.light_sources).filter((item) => item.active !== false).map((item) => {
+    const brightX = Math.max(.1, safeNumber(item.bright_radius_ft, 20) / width * 100);
+    const brightY = Math.max(.1, safeNumber(item.bright_radius_ft, 20) / height * 100);
+    const dimX = Math.max(brightX, safeNumber(item.dim_radius_ft, 40) / width * 100);
+    const dimY = Math.max(brightY, safeNumber(item.dim_radius_ft, 40) / height * 100);
+    return `
+      <g class="master-runtime-scene-object master-runtime-light-object" data-scene-object-type="light" data-scene-object-id="${escapeHtml(item.id)}">
+        <ellipse class="dim" cx="${pctX(item.x).toFixed(2)}" cy="${pctY(item.y).toFixed(2)}" rx="${dimX.toFixed(2)}" ry="${dimY.toFixed(2)}"></ellipse>
+        <ellipse class="bright" cx="${pctX(item.x).toFixed(2)}" cy="${pctY(item.y).toFixed(2)}" rx="${brightX.toFixed(2)}" ry="${brightY.toFixed(2)}"></ellipse>
+        <circle class="handle" cx="${pctX(item.x).toFixed(2)}" cy="${pctY(item.y).toFixed(2)}" r="1.15"></circle>
+      </g>`;
+  }).join("");
+
+  const darknessLayer = safeArray(scene.zones).filter((item) => /darkness|тьм/i.test(displayText(item.type, ""))).map((item) => `
+    <rect class="master-runtime-scene-object master-runtime-darkness-object" data-scene-object-type="zone" data-scene-object-id="${escapeHtml(item.id)}"
+      x="${pctX(item.x).toFixed(2)}" y="${pctY(item.y).toFixed(2)}"
+      width="${Math.max(.5, safeNumber(item.width, 5) / width * 100).toFixed(2)}"
+      height="${Math.max(.5, safeNumber(item.height, 5) / height * 100).toFixed(2)}" rx="1.5"></rect>`).join("");
+
+  const obstacleLayer = safeArray(scene.obstacles).map((item) => `
+    <rect class="master-runtime-scene-object master-runtime-obstacle-object cover-${escapeHtml(item.cover || "half")}" data-scene-object-type="obstacle" data-scene-object-id="${escapeHtml(item.id)}"
+      x="${pctX(item.x).toFixed(2)}" y="${pctY(item.y).toFixed(2)}"
+      width="${Math.max(.5, safeNumber(item.width, 5) / width * 100).toFixed(2)}"
+      height="${Math.max(.5, safeNumber(item.height, 5) / height * 100).toFixed(2)}" rx="1"></rect>`).join("");
+
+  const wallLayer = safeArray(scene.walls).map((item) => `
+    <line class="master-runtime-scene-object master-runtime-wall-object" data-scene-object-type="wall" data-scene-object-id="${escapeHtml(item.id)}"
+      x1="${pctX(item.x1).toFixed(2)}" y1="${pctY(item.y1).toFixed(2)}"
+      x2="${pctX(item.x2).toFixed(2)}" y2="${pctY(item.y2).toFixed(2)}"></line>`).join("");
+
+  const draft = MASTER_ROOM_STATE.ui.gameBoardDraft;
+  let draftLayer = "";
+  if (!compact && draft && draft.start) {
+    const endPoint = draft.current || draft.start;
+    if (draft.tool === "wall") {
+      draftLayer = `<line class="master-runtime-board-draft-line" x1="${pctX(draft.start.x).toFixed(2)}" y1="${pctY(draft.start.y).toFixed(2)}" x2="${pctX(endPoint.x).toFixed(2)}" y2="${pctY(endPoint.y).toFixed(2)}"></line>`;
+    } else {
+      const x = Math.min(draft.start.x, endPoint.x);
+      const y = Math.min(draft.start.y, endPoint.y);
+      const w = Math.max(getSceneGridSize(scene), Math.abs(endPoint.x - draft.start.x));
+      const h = Math.max(getSceneGridSize(scene), Math.abs(endPoint.y - draft.start.y));
+      draftLayer = `<rect class="master-runtime-board-draft-rect ${draft.tool === "darkness" ? "is-darkness" : ""}" x="${pctX(x).toFixed(2)}" y="${pctY(y).toFixed(2)}" width="${(w / width * 100).toFixed(2)}" height="${(h / height * 100).toFixed(2)}"></rect>`;
+    }
+  }
+
   const tokens = entries.map((entry, index) => {
     const token = snapScenePosition(normalizeCombatSceneToken(entry, index, entry.type), scene);
-    const xPct = clampSceneNumber(token.x, 0, width) / width * 100;
-    const yPct = clampSceneNumber(token.y, 0, height) / height * 100;
+    const xPct = pctX(token.x);
+    const yPct = pctY(token.y);
     const footprintCells = getCombatEntryFootprintCells(entry);
     const stateClass = isDeadEnemyCombatEntry(entry) ? "dead" : displayText(entry.status, "ready").toLowerCase();
     const isCurrent = String(entry.entry_id || "") === String(current?.entry_id || "");
@@ -4261,34 +7271,60 @@ function renderCombatSceneMap(combat = {}, { compact = false, canManage = false 
     const isSelected = selectedEntryId && String(entry.entry_id || "") === String(selectedEntryId);
     const focusClass = isCurrent ? "is-current-turn" : isTarget ? "is-current-target" : isSelected ? "is-selected-combatant" : "is-muted-turn";
     const hiddenClass = token.hidden || (!canManage && !token.visible_to_players) ? "is-hidden" : "";
+    const sideClass = getCombatSideClass(entry);
+    const entryId = String(entry.entry_id || entry.id || "");
+    const isVisionObserver = vision?.mode === "token" && entryId === String(visionObserverId || "");
+    const visionResult = vision?.mode === "token" && !isVisionObserver ? vision.resultById.get(entryId) : null;
+    if (!isVisionObserver && !canManage && (token.hidden || !token.visible_to_players)) return "";
+    if (!isVisionObserver && vision?.mode === "token" && !visionResult?.visible) {
+      const positionRevealed = token.revealed || token.known_position ||
+        token.detected_by.some((item) => String(item?.entry_id || item?.id || item) === visionObserverId);
+      if (!visionResult?.detected || !(positionRevealed || visionResult.senseUsed === "tremorsense")) return "";
+      return `<span class="master-runtime-map-token is-vision-detected"
+        style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%"
+        aria-label="Известная позиция невидимой цели" title="Позиция известна, цель не видна">?</span>`;
+    }
+    const visionClass = isVisionObserver ? "is-vision-observer" : vision?.mode === "token" ? "is-vision-visible" : "";
     return `
-      <button class="master-runtime-map-token ${escapeHtml(entry.type || "member")} ${escapeHtml(stateClass)} ${focusClass} ${hiddenClass}"
+      <button class="master-runtime-map-token ${escapeHtml(sideClass)} ${escapeHtml(stateClass)} ${focusClass} ${hiddenClass} ${visionClass}"
         type="button"
         style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;--master-token-size:${Math.min(74, 30 * footprintCells)}px"
         title="${escapeHtml(entry.name || "Участник")} • ${isCurrent ? "текущий ход • " : ""}${isTarget ? "цель • " : ""}клетка X${escapeHtml(String(Math.round(token.x)))} Y${escapeHtml(String(Math.round(token.y)))} • размер ${footprintCells}×${footprintCells} • высота ${escapeHtml(String(token.z || 0))}"
+        data-master-runtime-map-token-entry="${escapeHtml(entry.entry_id || "")}"
         data-master-runtime-focus-combatant="${escapeHtml(entry.entry_id || "")}">
         <span>${sceneTokenInitial(entry)}</span>
-      </button>
-    `;
+      </button>`;
   }).join("");
 
   const bg = scene.map_url
     ? `style="background-image: linear-gradient(rgba(3, 10, 14, .35), rgba(3, 10, 14, .68)), url('${escapeHtml(scene.map_url)}')"`
     : "";
+  const editorAttrs = !compact && canManage
+    ? `data-master-runtime-board-map="1" data-scene-width="${escapeHtml(String(width))}" data-scene-height="${escapeHtml(String(height))}" data-board-tool="${escapeHtml(MASTER_ROOM_STATE.ui.gameBoardTool || "select")}"`
+    : "";
   return `
-    <div class="master-runtime-scene-map ${compact ? "compact" : "full"} ${scene.grid_enabled ? "has-grid" : ""}" ${bg}>
+    <div class="master-runtime-scene-map ${compact ? "compact" : "full"} ${scene.grid_enabled ? "has-grid" : ""} ${!compact && canManage ? "is-board-editor" : ""} ${sharedVision || vision?.mode === "token" ? "is-token-vision" : "is-gm-vision"}" ${editorAttrs} ${bg}>
+      <svg class="master-runtime-scene-geometry-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        ${lightLayer}${darknessLayer}${obstacleLayer}${wallLayer}${draftLayer}
+      </svg>
+      ${sharedVision ? renderSharedVisionMask(sharedVision, width, height) : renderGameBoardVisionOverlay(vision, scene)}
+      ${sharedSteps.length ? `<div class="shared-map-steps" aria-label="Соседние клетки">
+        ${sharedSteps.map(({x,y,direction,label}) => `<button class="shared-map-step" type="button"
+          style="left:${pctX(x)}%;top:${pctY(y)}%;" data-shared-map-step data-shared-command="${direction}"
+          aria-label="Шаг: ${label}" title="Шаг: ${label}"><span aria-hidden="true"></span></button>`).join("")}
+      </div>` : ""}
       <svg class="master-runtime-route-preview-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
         <line data-master-runtime-route-line x1="0" y1="0" x2="0" y2="0"></line>
         <circle data-master-runtime-route-end cx="0" cy="0" r="1.6"></circle>
       </svg>
       <div class="master-runtime-route-preview-card" data-master-runtime-route-card hidden></div>
+      ${!compact ? `<div class="master-runtime-map-target-feedback" data-master-map-target-feedback role="status" hidden></div>` : ""}
       <div class="master-runtime-scene-map-meta">
         <strong>${escapeHtml(scene.map_name || "Карта сцены")}</strong>
-        <small>${escapeHtml(String(scene.grid_size_ft || 5))} фт. • ${escapeHtml(scene.light || "свет")}</small>
+        <small>${escapeHtml(String(scene.grid_size_ft || 5))} фт. • ${escapeHtml(scene.light || "свет")} • ${vision?.mode === "token" ? `взгляд: ${escapeHtml(vision.observer?.name || "токен")}` : sharedVision ? "обзор персонажа" : "вид GM"}</small>
       </div>
       ${tokens || `<div class="master-runtime-scene-map-empty">Участники появятся здесь после старта боя.</div>`}
-    </div>
-  `;
+    </div>`;
 }
 
 function renderCombatSceneMiniPanel(table, canManage = false) {
@@ -4347,9 +7383,16 @@ function renderCombatSelectedPanel(table, canManage = false) {
     entry.proficiency_bonus ? `Мастерство +${entry.proficiency_bonus}` : "",
     resolvedFinal.spell_attack ? `Спелл ${resolvedFinal.spell_attack > 0 ? "+" : ""}${resolvedFinal.spell_attack}` : "",
     resolvedFinal.spell_save_dc ? `Сл ${resolvedFinal.spell_save_dc}` : "",
+    entry.attacks_per_action > 1 ? `${entry.attacks_per_action} атаки/действие` : "",
   ].filter(Boolean);
+  const lssReadiness = entry?.lss_readiness && typeof entry.lss_readiness === "object"
+    ? entry.lss_readiness
+    : (resolvedProfile.readiness || null);
   const spellSlots = normalizeMasterRuntimeSpellSlots(entry.spell_slots);
   const spellSlotChips = spellSlots.map((slot) => `${slot.level} круг ${slot.remaining}/${slot.total}`);
+  const pactMagic = entry.pact_magic && typeof entry.pact_magic === "object" ? entry.pact_magic : null;
+  const spellcastingProfiles = safeArray(entry.spellcasting_profiles || entry.spellcasting?.classes);
+  const progressionChips = safeArray(entry.class_progression).map((row) => `${displayText(row.class_name, row.class_id)} ${Math.max(1, safeNumber(row.level, 1))}${row.subclass_name ? ` • ${row.subclass_name}` : ""}`);
   const runtimeEffects = [...safeArray(entry.buffs), ...safeArray(entry.debuffs)].filter((item) => item && typeof item === "object").slice(0, 8);
   const concentrationLabel = entry.concentration?.spell_name || entry.concentration?.name || "";
   return `
@@ -4375,7 +7418,12 @@ function renderCombatSelectedPanel(table, canManage = false) {
       ${conditions.length ? `<div class="master-runtime-selected-combat-chips muted">${conditions.map((item) => `<span>${escapeHtml(displayText(item?.name || item?.label || item, ""))}</span>`).join("")}</div>` : `<p class="master-runtime-muted small">Состояния/бафы не указаны.</p>`}
       ${runtimeEffects.length ? `<div class="master-runtime-selected-combat-chips muted">${runtimeEffects.map((item) => `<span>${escapeHtml(`${displayText(item.name, "Эффект")}${safeNumber(item.remaining_rounds, 0) > 0 ? ` • ${item.remaining_rounds} р.` : ""}`)}</span>`).join("")}</div>` : ""}
       ${profileChips.length ? `<div class="master-runtime-selected-combat-chips">${profileChips.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>` : ""}
+      ${lssReadiness ? `<div class="master-runtime-selected-combat-chips"><span>${escapeHtml(getMasterLssReadinessLabel(lssReadiness))}</span><span>${escapeHtml(entry.lss_bridge_mode === "compiled" ? "compiled LSS" : "legacy LSS")}</span></div>` : ""}
+      ${progressionChips.length > 1 ? `<div class="master-runtime-selected-combat-chips">${progressionChips.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>` : ""}
+      ${spellcastingProfiles.length ? `<div class="master-runtime-selected-combat-chips muted">${spellcastingProfiles.map((row) => `<span>${escapeHtml(`${displayText(row.class_name, row.class_id)} • ${String(row.ability || "—").toUpperCase()} • атака ${safeNumber(row.attack_bonus, 0) >= 0 ? "+" : ""}${safeNumber(row.attack_bonus, 0)} • Сл ${safeNumber(row.save_dc, 0)}`)}</span>`).join("")}</div>` : ""}
       ${spellSlotChips.length ? `<div class="master-runtime-selected-combat-chips">${spellSlotChips.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>` : ""}
+      ${pactMagic?.total ? `<div class="master-runtime-selected-combat-chips"><span>${escapeHtml(`Магия договора • ${pactMagic.remaining}/${pactMagic.total} яч. ${pactMagic.slot_level || pactMagic.level} круга • короткий отдых`)}</span></div>` : ""}
+      ${safeArray(entry.class_resources).length ? `<details class="master-runtime-selected-combat-breakdown"><summary>Ресурсы классов • ${escapeHtml(String(entry.class_resources.length))}</summary><div>${safeArray(entry.class_resources).map((resource) => `<p><span>${escapeHtml(`${displayText(resource.source_class_name, "Класс")} • ${displayText(resource.label || resource.key, "Ресурс")}`)}</span><strong>${escapeHtml(getMasterClassResourceDisplay(resource))}</strong></p>`).join("")}</div></details>` : ""}
       ${concentrationLabel ? `<p class="master-runtime-muted small"><strong>Концентрация:</strong> ${escapeHtml(concentrationLabel)}</p>` : ""}
       ${armorSources.length ? `
         <details class="master-runtime-selected-combat-breakdown">
@@ -4490,7 +7538,14 @@ function buildMovementPreview(table, payload = {}) {
   const collision = findCombatSceneCollision(entries, entry, to, scene);
   const resourceOk = freeMove || (!rule.hardStop && cost <= rule.movementRemaining && isEligibleCombatTurn(entry));
   const ok = resourceOk && !boundaryBlocked && !collision;
-  let message = `${entry.name || "Участник"}: ${movementDirectionLabel(direction)} ${rawDistance} фт. • стоит ${cost} фт. • осталось ${rule.movementRemaining}/${rule.movementTotal} фт.`;
+  let message = `${entry.name || "Участник"}: ${movementDirectionLabel(direction)} ${rawDistance} фт. • ${cost} фт. • после шага ${Math.max(0, rule.movementRemaining - cost)} из ${rule.movementTotal} фт.`;
+  if (ok && !freeMove && !rule.disengaged) {
+    const threats = previewMovementThreats(combat, entry, token, direction, rawDistance);
+    if (threats.length) {
+      const names = canManageTable(table) ? threats.join(", ") : "";
+      message += names ? ` · возможна атака по возможности (${names})` : " · возможна атака по возможности";
+    }
+  }
   if (requestedDistance !== rawDistance) message += ` • шаг привязан к сетке ${getSceneGridSize(scene)} фт.`;
   if (freeMove) message = `${entry.name || "Участник"}: ${movementDirectionLabel(direction)} ${rawDistance} фт. • GM-перестановка без траты движения`;
   if (rule.hardStop && !freeMove) message = rule.reasons[0] || "Движение заблокировано состоянием";
@@ -4604,6 +7659,43 @@ function hpPatchConfirmText(table, entryId, delta, type = "damage") {
   return `Подтвердить ${label}?\n\nЦель: ${entry.name || "—"}\nHP: ${current}/${max} → ${next}/${max}\nИзменение: ${delta > 0 ? "+" : ""}${delta}`;
 }
 
+function getCombatFeatureRulesText(entry = {}) {
+  const fragments = [];
+  const push = (value) => {
+    if (value === null || value === undefined || value === "") return;
+    if (Array.isArray(value)) return value.forEach(push);
+    if (typeof value === "object") {
+      push(value.name || value.title || value.label);
+      push(value.text || value.description || value.summary || value.source_text);
+      return;
+    }
+    fragments.push(displayText(value, ""));
+  };
+  push(entry.features);
+  push(entry.traits);
+  push(entry.bonus_actions);
+  push(entry.snapshot?.traits);
+  push(entry.snapshot?.bonus_actions);
+  push(entry.bestiary_summary?.traits);
+  push(entry.class_name);
+  return fragments.join(" ").toLowerCase().replace(/ё/g, "е");
+}
+
+function getBonusMovementOptions(entry = {}) {
+  const text = getCombatFeatureRulesText(entry);
+  const cunningAction = /хитрое действие|cunning action/.test(text);
+  const nimbleEscape = /ловкий побег|проворный побег|nimble escape/.test(text);
+  // Шаг ветра намеренно не включаем автоматически: он расходует Ки, а общий
+  // resource engine ещё не подключён. Иначе кнопка позволила бы использовать
+  // классовую способность бесплатно.
+  return {
+    dash: cunningAction,
+    disengage: cunningAction || nimbleEscape,
+    dashReason: cunningAction ? "Хитрое действие" : "",
+    disengageReason: cunningAction ? "Хитрое действие" : nimbleEscape ? "Ловкий побег" : "",
+  };
+}
+
 function renderCombatMovementPanel(table, canManage = false) {
   const combat = normalizeCombat(table?.combat, table);
   const scene = normalizeCombatScene(combat.scene, table);
@@ -4625,7 +7717,9 @@ function renderCombatMovementPanel(table, canManage = false) {
   const allowed = canControlCombatEntry(table, entry, canManage) && isEligibleCombatTurn(entry) && !rule.hardStop;
   const disabled = allowed ? "" : "disabled";
   const canAction = allowed && turn.action_available;
-  const canBonus = allowed && turn.bonus_action_available;
+  const bonusMovement = getBonusMovementOptions(entry);
+  const canBonusDash = allowed && turn.bonus_action_available && bonusMovement.dash;
+  const canBonusDisengage = allowed && turn.bonus_action_available && bonusMovement.disengage;
   const canStand = allowed && rule.hasProne && rule.movementRemaining >= Math.ceil(Math.max(rule.effectiveSpeed || rule.baseSpeed || step, step) / 2);
   const directionButtons = [
     ["nw", "↖"], ["n", "↑"], ["ne", "↗"],
@@ -4652,10 +7746,10 @@ function renderCombatMovementPanel(table, canManage = false) {
       ${movementRuleBadges(rule)}
       ${reasons}
       <div class="master-runtime-move-maneuvers">
-        <button class="btn" type="button" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="dash_action" data-entry-id="${escapeHtml(entry.entry_id)}" ${canAction ? "" : "disabled"}>Рывок действием</button>
-        <button class="btn" type="button" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="dash_bonus" data-entry-id="${escapeHtml(entry.entry_id)}" ${canBonus ? "" : "disabled"}>Рывок бонусом</button>
-        <button class="btn" type="button" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="disengage_action" data-entry-id="${escapeHtml(entry.entry_id)}" ${canAction ? "" : "disabled"}>Отступление действием</button>
-        <button class="btn" type="button" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="disengage_bonus" data-entry-id="${escapeHtml(entry.entry_id)}" ${canBonus ? "" : "disabled"}>Отступление бонусом</button>
+        <button class="btn" type="button" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="dash_action" data-entry-id="${escapeHtml(entry.entry_id)}" ${canAction ? "" : "disabled"}>Рывок • действие</button>
+        ${bonusMovement.dash ? `<button class="btn" type="button" title="${escapeHtml(bonusMovement.dashReason)}" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="dash_bonus" data-entry-id="${escapeHtml(entry.entry_id)}" ${canBonusDash ? "" : "disabled"}>Рывок • бонус</button>` : ""}
+        <button class="btn" type="button" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="disengage_action" data-entry-id="${escapeHtml(entry.entry_id)}" ${canAction ? "" : "disabled"}>Отход • действие</button>
+        ${bonusMovement.disengage ? `<button class="btn" type="button" title="${escapeHtml(bonusMovement.disengageReason)}" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="disengage_bonus" data-entry-id="${escapeHtml(entry.entry_id)}" ${canBonusDisengage ? "" : "disabled"}>Отход • бонус</button>` : ""}
         <button class="btn" type="button" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="stand_prone" data-entry-id="${escapeHtml(entry.entry_id)}" ${canStand ? "" : "disabled"}>Встать</button>
       </div>
       <label class="master-runtime-move-distance">Шаг, фт.<input id="masterRuntimeMoveDistance" type="number" min="1" value="${escapeHtml(String(step))}" ${disabled}></label>
@@ -4666,7 +7760,7 @@ function renderCombatMovementPanel(table, canManage = false) {
         <button class="btn" type="button" data-master-runtime-action="move-combat-token" data-move-dir="down" data-entry-id="${escapeHtml(entry.entry_id)}" ${disabled}>Высота −</button>
       </div>
       <label class="master-runtime-move-free"><input id="masterRuntimeMoveFree" type="checkbox" ${canManage ? "" : "disabled"}> GM: не тратить движение</label>
-      <p class="master-runtime-muted">Движение проверяет скорость, остаток футов, трудную местность и блокирующие состояния. Рывок добавляет скорость, отступление ставит флаг до конца хода.</p>
+      <p class="master-runtime-muted">Рывок и Отход обычно тратят действие. Бонусная кнопка появляется только при распознанной особенности вроде «Хитрого действия» или «Ловкого побега».</p>
     </section>
   `;
 }
@@ -4832,6 +7926,11 @@ function renderLobby() {
         <div class="master-runtime-lobby-actions">
           <button class="btn btn-primary" type="button" data-master-runtime-action="quick-create-table">Создать быстрый стол</button>
           <button class="btn" type="button" data-master-runtime-action="toggle-create">Создать подробно</button>
+          ${getToken() ? `<details class="master-runtime-drawer">
+            <summary>Создать общий стол</summary>
+            <label>Название <input id="masterRuntimeSharedTitle" maxlength="120" placeholder="Например, Зал стражи"></label>
+            <button class="btn btn-primary" type="button" data-master-runtime-action="create-shared-table">Создать</button>
+          </details>` : ""}
         </div>
         <div class="master-runtime-lobby-tools">
           <input class="master-runtime-lobby-search" id="masterRuntimeTableSearch" placeholder="Поиск по столам / кампании / коду" value="${escapeHtml(MASTER_ROOM_STATE.searchQuery || "")}">
@@ -4884,47 +7983,66 @@ function renderTableList(compact = false) {
         <div><span>Столы</span><strong>${escapeHtml(String(tables.length))}</strong></div>
       </div>
       <div class="master-runtime-table-list-grid">
-        ${tables.map((table) => `
-          <button class="master-runtime-table-card ${String(table.id) === String(MASTER_ROOM_STATE.activeTableId) ? "active" : ""}" type="button" data-master-runtime-table="${escapeHtml(table.id)}">
-            <span>${escapeHtml(table.title)}</span>
-            <small>${escapeHtml(table.scene || "Сцена")}</small>
-            <em>${escapeHtml(safeArray(table.members).length)} участников</em>
-          </button>
-        `).join("")}
+        ${tables.map((table) => {
+          const canDelete = !table.sharedCombatId && canManageTable(table);
+          return `
+            <article class="master-runtime-table-card-wrap ${String(table.id) === String(MASTER_ROOM_STATE.activeTableId) ? "active" : ""}">
+              <button class="master-runtime-table-card ${String(table.id) === String(MASTER_ROOM_STATE.activeTableId) ? "active" : ""}" type="button" data-master-runtime-table="${escapeHtml(table.id)}">
+                <span>${escapeHtml(table.title)}</span>
+                <small>${escapeHtml(table.sharedCombatId ? "Общий стол" : table.scene || "Сцена")}</small>
+                <em>${escapeHtml(safeArray(table.members).length)} участников</em>
+              </button>
+              ${canDelete ? `<button class="btn btn-danger master-runtime-table-delete" type="button" title="Удалить стол без возможности восстановления" aria-label="Удалить стол ${escapeHtml(table.title)}" data-master-runtime-delete-table="${escapeHtml(table.id)}">Удалить</button>` : ""}
+            </article>
+          `;
+        }).join("")}
       </div>
     </section>
   `;
 }
 
+function renderCombatRailDrawer(title, subtitle, body, options = {}) {
+  const open = Boolean(options.open);
+  const kind = displayText(options.kind, "panel");
+  return `
+    <details class="master-runtime-rail-drawer master-runtime-rail-drawer-${escapeHtml(kind)}" ${open ? "open" : ""}>
+      <summary>
+        <span>${escapeHtml(title)}</span>
+        <small>${escapeHtml(subtitle || "нажми, чтобы открыть")}</small>
+        <b aria-hidden="true">⌄</b>
+      </summary>
+      <div class="master-runtime-rail-drawer-body">${body}</div>
+    </details>
+  `;
+}
+
 function renderRightRail(table, canManage) {
-  // Round 37: rail оставлен только там, где он реально помогает.
-  // На небоевых вкладках не держим сбоку журнал/кубы/GM-команды: это дублирует
-  // вкладки и ломает фокус. Для игрока GM-инструменты не рендерятся.
+  // В боевом rail оставляем только контекст текущего хода. Полный журнал уже
+  // расположен в центре боя и имеет отдельную вкладку, поэтому его мини-копия
+  // справа удалена: она дублировала события и растягивала страницу на несколько экранов.
   const tab = MASTER_ROOM_STATE.activeTab || "table";
-  if (!table) return "";
-  if (tab !== "combat") return "";
+  if (!table || tab !== "combat") return "";
+
+  const gmTools = canManage ? `
+    <section class="master-runtime-panel master-runtime-context-panel">
+      <div class="master-runtime-quick-grid master-runtime-context-grid">
+        ${renderContextNavButtons("combat", canManage)}
+      </div>
+      ${renderActorModelHint("combat")}
+    </section>
+  ` : `
+    <section class="master-runtime-panel master-runtime-context-panel">
+      <p class="master-runtime-muted">Игрок видит открытую сцену, свой ход и публичный журнал. GM-инструменты скрыты.</p>
+    </section>
+  `;
 
   return `
     <aside class="master-runtime-rail master-runtime-rail-context master-runtime-rail-combat">
-      ${canManage ? `
-        <section class="master-runtime-panel master-runtime-context-panel">
-          <div class="master-runtime-panel-head"><span>GM-инструменты боя</span><small>скрыто от игроков</small></div>
-          <div class="master-runtime-quick-grid master-runtime-context-grid">
-            ${renderContextNavButtons("combat", canManage)}
-          </div>
-          ${renderActorModelHint("combat")}
-        </section>
-      ` : `
-        <section class="master-runtime-panel master-runtime-context-panel">
-          <div class="master-runtime-panel-head"><span>Ход боя</span><small>player layer</small></div>
-          <p class="master-runtime-muted">Игрок видит только открытую сцену, свой ход и публичный журнал.</p>
-        </section>
-      `}
-      ${renderCombatSceneMiniPanel(table, canManage)}
-      ${renderCombatSelectedPanel(table, canManage)}
-      ${renderCombatMovementPanel(table, canManage)}
+      ${renderCombatRailDrawer(canManage ? "GM-инструменты" : "Ход боя", canManage ? "служебные действия" : "player layer", gmTools, { kind: "tools", open: false })}
+      ${renderCombatRailDrawer("Мини-карта и сцена", "открыть обзор", renderCombatSceneMiniPanel(table, canManage), { kind: "scene", open: false })}
+      ${renderCombatRailDrawer("Выбранный токен", "цель и быстрые действия", renderCombatSelectedPanel(table, canManage), { kind: "selected", open: true })}
+      ${renderCombatRailDrawer("Движение хода", "позиция и манёвры", renderCombatMovementPanel(table, canManage), { kind: "movement", open: false })}
       ${renderDiceDrawer(table)}
-      ${renderCompactEventPanel(table, 4)}
     </aside>
   `;
 }
@@ -5104,7 +8222,10 @@ function renderTableOverview(table, canManage) {
   return `
     <div class="master-runtime-stage master-runtime-stage-table">
       <section class="master-runtime-panel master-runtime-scene-card">
-        <div class="master-runtime-panel-head"><span>Текущий стол</span>${canManage ? `<button class="btn" type="button" data-master-runtime-action="save-scene">Сохранить сцену</button>` : ""}</div>
+        <div class="master-runtime-panel-head">
+          <span>Текущий стол</span>
+          ${canManage ? `<div class="master-runtime-panel-head-actions"><button class="btn" type="button" data-master-runtime-action="save-scene">Сохранить сцену</button><button class="btn btn-danger" type="button" data-master-runtime-delete-table="${escapeHtml(table.id)}">Удалить стол</button></div>` : ""}
+        </div>
         <div class="master-runtime-scene-grid">
           <div class="master-runtime-scene-image"><span>✦</span></div>
           <div class="master-runtime-scene-copy">
@@ -5176,6 +8297,7 @@ function renderPartyStage(table, canManage) {
           <span>Текущая партия</span>
           ${canManage ? `<button class="btn" type="button" data-master-runtime-action="add-current-user">Добавить себя/LSS</button>` : ""}
         </div>
+        ${renderMasterPartyProfileAudit(table)}
         <div class="master-runtime-party-grid">
           ${members.length ? members.map((member) => renderMemberCard(member, canManage)).join("") : `<div class="master-runtime-empty">В партии пока никого нет.</div>`}
           ${canManage ? `<button class="master-runtime-invite-slot" type="button" data-master-runtime-action="add-manual-member">＋<span>Пригласить игрока</span></button>` : ""}
@@ -5187,20 +8309,34 @@ function renderPartyStage(table, canManage) {
 }
 
 function renderMemberCard(member, canManage) {
+  const readiness = member?.lss_readiness && typeof member.lss_readiness === "object" ? member.lss_readiness : {};
+  const readinessLabel = getMasterLssReadinessLabel(readiness);
+  const readinessDetails = safeArray(readiness.rows)
+    .filter((row) => row.blocking || row.status === "error")
+    .slice(0, 6)
+    .map((row) => `${displayText(row.title, row.key)}${row.detail ? `: ${displayText(row.detail, "")}` : ""}`)
+    .join(" • ");
+  const readinessIcon = readiness.status === "ready" ? "✓" : readiness.status === "review" ? "!" : readiness.status === "blocked" ? "×" : "◌";
   return `
-    <article class="master-runtime-member-card ${String(member.id) === String(MASTER_ROOM_STATE.ui.selectedMemberId) ? "active" : ""}">
+    <article class="master-runtime-member-card ${String(member.id) === String(MASTER_ROOM_STATE.ui.selectedMemberId) ? "active" : ""}" data-lss-readiness="${escapeHtml(readiness.status || "legacy")}">
       <button type="button" data-master-runtime-select-member="${escapeHtml(member.id)}">
         <div class="master-runtime-member-avatar">${renderAvatar(member.portrait_url, member.nickname, "master-runtime-member-avatar")}</div>
         <div class="master-runtime-member-copy">
           <strong>${escapeHtml(member.selected_character_name || member.nickname)}</strong>
-          <span>${escapeHtml(member.class_name)} ${escapeHtml(member.level)} ур.</span>
-          <small>${member.online ? "● онлайн" : "○ офлайн"}</small>
+          <span>${escapeHtml(member.class_name)} ${escapeHtml(member.level)} ур.${member.subclass ? ` • ${escapeHtml(member.subclass)}` : ""}</span>
+          <small>${member.online ? "● онлайн" : "○ офлайн"} • ${escapeHtml(readinessIcon)} ${escapeHtml(readinessLabel)}</small>
         </div>
         <div class="master-runtime-member-level">${escapeHtml(String(member.level || 1))}</div>
       </button>
       <div class="master-runtime-bars">
         <span><em style="width:${hpPercent(member)}%"></em></span>
         <small>HP ${escapeHtml(String(member.hp_current))} / ${escapeHtml(String(member.hp_max))}</small>
+      </div>
+      <div class="master-runtime-selected-combat-chips" title="${escapeHtml(readinessDetails || readinessLabel)}">
+        <span>${escapeHtml(`${readinessIcon} ${readinessLabel}`)}</span>
+        ${member.lss_bridge_mode ? `<span>${escapeHtml(member.lss_bridge_mode === "compiled" ? "compiled LSS" : "legacy LSS")}</span>` : ""}
+        ${member.profile_binding_id ? `<span title="${escapeHtml(member.profile_binding_id)}">снимок изолирован</span>` : `<span>снимок не закреплён</span>`}
+        ${member.attacks_per_action > 1 ? `<span>${escapeHtml(String(member.attacks_per_action))} атаки/действие</span>` : ""}
       </div>
       <div class="master-runtime-card-actions">
         ${canManage ? `<button class="btn" type="button" data-master-runtime-action="sync-member-lss" data-member-id="${escapeHtml(member.id)}">Связать LSS</button>` : ""}
@@ -5222,7 +8358,14 @@ function renderSelectedMemberPanel(table, canManage) {
         <div>
           <h3>${escapeHtml(selected.selected_character_name || selected.nickname)}</h3>
           <p>${escapeHtml(selected.race)} • ${escapeHtml(selected.class_name)} • ${escapeHtml(String(selected.level))} ур.</p>
+          ${safeArray(selected.class_progression).length > 1 ? `<small>${escapeHtml(safeArray(selected.class_progression).map((row) => `${displayText(row.class_name, row.class_id)} ${safeNumber(row.level, 1)}${row.subclass_name ? ` • ${row.subclass_name}` : ""}`).join(" / "))}</small>` : ""}
           <div class="master-runtime-stat-line"><span>КД ${escapeHtml(String(selected.ac))}</span><span>Иниц. ${escapeHtml(String(selected.initiative))}</span><span>HP ${escapeHtml(String(selected.hp_current))}/${escapeHtml(String(selected.hp_max))}</span></div>
+          <div class="master-runtime-selected-combat-chips">
+            <span>${escapeHtml(getMasterLssReadinessLabel(selected.lss_readiness || {}))}</span>
+            <span>${escapeHtml(selected.lss_bridge_mode === "compiled" ? "compiled LSS" : "legacy LSS")}</span>
+            <span>${escapeHtml(String(Math.max(1, safeNumber(selected.attacks_per_action, 1))))} атаки/действие</span>
+            ${safeArray(selected.class_resources).slice(0, 4).map((resource) => `<span>${escapeHtml(`${displayText(resource.label || resource.key, "Ресурс")}: ${getMasterClassResourceDisplay(resource)}`)}</span>`).join("")}
+          </div>
         </div>
       </div>
       <div class="master-runtime-actions-row master-runtime-context-actions-row">
@@ -5230,6 +8373,14 @@ function renderSelectedMemberPanel(table, canManage) {
         <button class="btn" type="button" data-master-runtime-action="open-inventory">Инвентарь</button>
         <button class="btn" type="button" data-master-runtime-tab-shortcut="combat">В бой</button>
       </div>
+      ${safeArray(selected.lss_readiness?.rows).length ? `
+        <details class="master-runtime-drawer" ${selected.lss_readiness?.status === "blocked" ? "open" : ""}>
+          <summary>Проверка профиля LSS • ${escapeHtml(getMasterLssReadinessLabel(selected.lss_readiness || {}))}</summary>
+          <div class="master-runtime-selected-combat-breakdown">
+            ${safeArray(selected.lss_readiness.rows).map((row) => `<p><span>${escapeHtml(`${row.status === "ok" ? "✓" : row.status === "error" ? "×" : row.status === "warning" ? "!" : "•"} ${displayText(row.title, row.key)}`)}</span><strong>${escapeHtml(row.blocking ? "блокирует" : row.repairable ? "можно исправить" : "")}</strong></p>${row.detail ? `<small>${escapeHtml(displayText(row.detail, ""))}</small>` : ""}`).join("")}
+          </div>
+        </details>
+      ` : ""}
       <details class="master-runtime-drawer"><summary>Видимость для игроков</summary>${renderVisibilityEditor(selected, canManage)}</details>
       ${canManage ? `<button class="btn btn-danger" type="button" data-master-runtime-remove-member="${escapeHtml(selected.id)}">Удалить из стола</button>` : ""}
     </section>
@@ -5370,13 +8521,340 @@ function renderGrantsStage(table, canManage) {
   `;
 }
 
+
+function getGameBoardToolMeta(tool = "select") {
+  return ({
+    select: { label: "Токены", hint: "Выбери токен, затем кликни свободную клетку, чтобы переставить его." },
+    wall: { label: "Стена", hint: "Два клика создают стену. Она блокирует движение и обзор." },
+    obstacle: { label: "Укрытие", hint: "Два клика задают прямоугольное препятствие с половинным укрытием." },
+    light: { label: "Свет", hint: "Клик создаёт источник: яркий свет 20 фт., тусклый до 40 фт." },
+    darkness: { label: "Тьма", hint: "Два клика создают область магической тьмы." },
+    erase: { label: "Удаление", hint: "Кликни стену, препятствие, свет или тьму, чтобы удалить объект." },
+  })[tool] || { label: "Токены", hint: "Выбери токен и клетку." };
+}
+
+function renderGameBoardEditorToolbar(table, combat, canManage = false) {
+  if (!canManage) return "";
+  const scene = normalizeCombatScene(combat.scene, table);
+  const tool = MASTER_ROOM_STATE.ui.gameBoardTool || "select";
+  const meta = getGameBoardToolMeta(tool);
+  const buttons = [
+    ["select", "⌖ Токены"],
+    ["wall", "╱ Стена"],
+    ["obstacle", "▰ Укрытие"],
+    ["light", "☀ Свет"],
+    ["darkness", "◉ Тьма"],
+    ["erase", "⌫ Удалить"],
+  ].map(([key, label]) => `<button class="btn ${tool === key ? "btn-primary is-active" : ""}" type="button" data-master-runtime-action="set-game-board-tool" data-board-tool="${key}">${label}</button>`).join("");
+  return `
+    <section class="master-runtime-board-editor-toolbar">
+      <div class="master-runtime-board-editor-tools">${buttons}</div>
+      <div class="master-runtime-board-editor-status">
+        <strong>${escapeHtml(meta.label)}</strong>
+        <span>${escapeHtml(meta.hint)}</span>
+        <small>Стены ${scene.walls.length} • укрытия ${scene.obstacles.length} • свет ${scene.light_sources.length} • зоны ${scene.zones.length}</small>
+      </div>
+      <div class="master-runtime-board-editor-actions">
+        <button class="btn" type="button" data-master-runtime-action="clear-game-board-draft" ${MASTER_ROOM_STATE.ui.gameBoardDraft ? "" : "disabled"}>Сбросить точку</button>
+        <button class="btn btn-danger" type="button" data-master-runtime-action="clear-scene-geometry" ${(scene.walls.length || scene.obstacles.length || scene.light_sources.length || scene.zones.length) ? "" : "disabled"}>Очистить объекты</button>
+      </div>
+    </section>`;
+}
+
+function renderGameBoardSceneObjectsPanel(table, combat, canManage = false) {
+  if (!canManage) return "";
+  const scene = normalizeCombatScene(combat.scene, table);
+  const rows = [
+    ...scene.walls.map((item) => ({ type: "wall", id: item.id, label: item.label, meta: `X${Math.round(item.x1)} Y${Math.round(item.y1)} → X${Math.round(item.x2)} Y${Math.round(item.y2)}` })),
+    ...scene.obstacles.map((item) => ({ type: "obstacle", id: item.id, label: item.label, meta: `${Math.round(item.width)}×${Math.round(item.height)} фт. • ${item.cover}` })),
+    ...scene.light_sources.map((item) => ({ type: "light", id: item.id, label: item.label, meta: `${Math.round(item.bright_radius_ft)}/${Math.round(item.dim_radius_ft)} фт.` })),
+    ...scene.zones.filter((item) => /darkness|тьм/i.test(displayText(item.type, ""))).map((item) => ({ type: "zone", id: item.id, label: item.label, meta: `${Math.round(item.width)}×${Math.round(item.height)} фт.` })),
+  ];
+  return `
+    <section class="master-runtime-panel master-runtime-scene-objects-panel">
+      <div class="master-runtime-panel-head"><span>Объекты сцены</span><small>${rows.length}</small></div>
+      <div class="master-runtime-scene-object-list">
+        ${rows.length ? rows.map((row) => `
+          <div class="master-runtime-scene-object-row">
+            <div><strong>${escapeHtml(row.label)}</strong><small>${escapeHtml(row.meta)}</small></div>
+            <button class="btn" type="button" data-master-runtime-action="remove-scene-object" data-scene-object-type="${escapeHtml(row.type)}" data-scene-object-id="${escapeHtml(row.id)}">Удалить</button>
+          </div>`).join("") : `<p class="master-runtime-muted">Объектов пока нет. Выбери инструмент над картой.</p>`}
+      </div>
+    </section>`;
+}
+
+function getGameBoardPoint(map, event, scene = {}) {
+  const rect = map.getBoundingClientRect();
+  const rawX = ((event.clientX - rect.left) / Math.max(1, rect.width)) * safeNumber(scene.width, 120);
+  const rawY = ((event.clientY - rect.top) / Math.max(1, rect.height)) * safeNumber(scene.height, 80);
+  return snapScenePosition({ x: rawX, y: rawY, z: 0 }, scene);
+}
+
+function removeSceneObjectById(scene = {}, type = "", id = "") {
+  const key = type === "wall" ? "walls" : type === "obstacle" ? "obstacles" : type === "light" ? "light_sources" : "zones";
+  scene[key] = safeArray(scene[key]).filter((item) => String(item.id || "") !== String(id || ""));
+  return scene;
+}
+
+async function applyGameBoardPoint(table, point, target = null) {
+  if (!table) return;
+  table.combat = normalizeCombat(table.combat, table);
+  const scene = normalizeCombatScene(table.combat.scene, table);
+  const tool = MASTER_ROOM_STATE.ui.gameBoardTool || "select";
+
+  if (tool === "erase") {
+    const object = target?.closest?.("[data-scene-object-id]");
+    if (!object) return showToast("Кликни прямо по объекту сцены");
+    removeSceneObjectById(scene, object.dataset.sceneObjectType || "", object.dataset.sceneObjectId || "");
+    MASTER_ROOM_STATE.ui.gameBoardDraft = null;
+  } else if (tool === "light") {
+    scene.light_sources.push({
+      id: makeId("light"), label: `Свет ${scene.light_sources.length + 1}`,
+      x: point.x, y: point.y, z: 0, bright_radius_ft: 20, dim_radius_ft: 40,
+      color: "#f3c86b", active: true, magical: false,
+    });
+  } else if (tool === "select") {
+    if (target?.closest?.("[data-master-runtime-map-token-entry]")) return;
+    const entryId = MASTER_ROOM_STATE.ui.selectedCombatEntryId || getCurrentCombatEntry(table.combat)?.entry_id || "";
+    const entry = safeArray(table.combat.entries).find((item) => String(item.entry_id || "") === String(entryId));
+    if (!entry) return showToast("Сначала выбери токен");
+    const candidate = { ...normalizeCombatSceneToken(entry, 0, entry.type), x: point.x, y: point.y };
+    const collision = findCombatSceneCollision(table.combat.entries, entry, candidate, scene);
+    if (collision) return showToast(`Клетка занята: ${collision.name || "другой участник"}`);
+    entry.scene_state = snapScenePosition(candidate, scene);
+    MASTER_ROOM_STATE.ui.selectedCombatEntryId = entry.entry_id;
+  } else if (["wall", "obstacle", "darkness"].includes(tool)) {
+    const draft = MASTER_ROOM_STATE.ui.gameBoardDraft;
+    if (!draft || draft.tool !== tool || !draft.start) {
+      MASTER_ROOM_STATE.ui.gameBoardDraft = { tool, start: point, current: point };
+      renderMasterRoom();
+      return;
+    }
+    const x = Math.min(draft.start.x, point.x);
+    const y = Math.min(draft.start.y, point.y);
+    const width = Math.max(getSceneGridSize(scene), Math.abs(point.x - draft.start.x));
+    const height = Math.max(getSceneGridSize(scene), Math.abs(point.y - draft.start.y));
+    if (tool === "wall") {
+      scene.walls.push({ id: makeId("wall"), label: `Стена ${scene.walls.length + 1}`, x1: draft.start.x, y1: draft.start.y, x2: point.x, y2: point.y, height: 10, blocks_vision: true, blocks_movement: true });
+    } else if (tool === "obstacle") {
+      scene.obstacles.push({ id: makeId("obstacle"), label: `Укрытие ${scene.obstacles.length + 1}`, x, y, width, height, elevation: 0, object_height: 5, cover: "half", blocks_vision: false, blocks_movement: true });
+    } else {
+      scene.zones.push({ id: makeId("darkness"), label: `Магическая тьма ${scene.zones.length + 1}`, type: "magical_darkness", shape: "rect", x, y, width, height, magical: true, blocks_vision: true });
+    }
+    MASTER_ROOM_STATE.ui.gameBoardDraft = null;
+  }
+
+  table.combat.scene = normalizeCombatScene(scene, table);
+  table.scene_state = table.combat.scene;
+  emitMasterEvent({ type: "combat", title: "Игровое поле обновлено", description: `${getGameBoardToolMeta(tool).label}: X${Math.round(point.x)} Y${Math.round(point.y)}`, combat_type: "scene" });
+  await persistMasterRoom();
+  renderMasterRoom();
+}
+
+function bindGameBoardEditor(root) {
+  const map = root?.querySelector?.('[data-master-runtime-board-map="1"]');
+  if (!map || map.dataset.boundBoardEditor === "1") return;
+  map.dataset.boundBoardEditor = "1";
+  map.addEventListener("pointermove", (event) => {
+    const draft = MASTER_ROOM_STATE.ui.gameBoardDraft;
+    if (!draft?.start) return;
+    const table = getActiveTable();
+    if (!table) return;
+    const scene = normalizeCombatScene(table.combat?.scene, table);
+    draft.current = getGameBoardPoint(map, event, scene);
+    const svg = map.querySelector(".master-runtime-scene-geometry-svg");
+    if (!svg) return;
+    const old = svg.querySelector(".master-runtime-board-live-draft");
+    if (old) old.remove();
+    const point = draft.current;
+    const width = Math.max(1, safeNumber(scene.width, 120));
+    const height = Math.max(1, safeNumber(scene.height, 80));
+    const ns = "http://www.w3.org/2000/svg";
+    if (draft.tool === "wall") {
+      const line = document.createElementNS(ns, "line");
+      line.setAttribute("class", "master-runtime-board-draft-line master-runtime-board-live-draft");
+      line.setAttribute("x1", String(draft.start.x / width * 100)); line.setAttribute("y1", String(draft.start.y / height * 100));
+      line.setAttribute("x2", String(point.x / width * 100)); line.setAttribute("y2", String(point.y / height * 100));
+      svg.appendChild(line);
+    } else {
+      const rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("class", `master-runtime-board-draft-rect master-runtime-board-live-draft ${draft.tool === "darkness" ? "is-darkness" : ""}`);
+      const x = Math.min(draft.start.x, point.x), y = Math.min(draft.start.y, point.y);
+      const w = Math.max(getSceneGridSize(scene), Math.abs(point.x - draft.start.x));
+      const h = Math.max(getSceneGridSize(scene), Math.abs(point.y - draft.start.y));
+      rect.setAttribute("x", String(x / width * 100)); rect.setAttribute("y", String(y / height * 100));
+      rect.setAttribute("width", String(w / width * 100)); rect.setAttribute("height", String(h / height * 100));
+      svg.appendChild(rect);
+    }
+  });
+  map.addEventListener("click", async (event) => {
+    const table = getActiveTable();
+    if (!table || !canManageTable(table)) return;
+    const scene = normalizeCombatScene(table.combat?.scene, table);
+    if (isActiveBattleView(table, true) && MASTER_ROOM_STATE.ui.gameBoardTool === "select") return;
+    const point = getGameBoardPoint(map, event, scene);
+    await applyGameBoardPoint(table, point, event.target);
+  });
+}
+
+function getPlayerVisibleEntries(combat, vision) {
+  return safeArray(combat.entries).filter((entry, index) => {
+    if (entry === vision.observer) return true;
+    const token = normalizeCombatSceneToken(entry, index, entry.type);
+    return !token.hidden && token.visible_to_players && Boolean(vision.resultById.get(String(entry.entry_id))?.visible);
+  });
+}
+
+function renderGameBoardInitiative(combat, canManage, vision) {
+  const current = getCurrentCombatEntry(combat);
+  const visibleEntries = canManage ? safeArray(combat.entries) : getPlayerVisibleEntries(combat, vision);
+  return `
+    <div class="master-runtime-game-board-initiative" aria-label="Инициатива">
+      ${visibleEntries.map((entry) => {
+        const hostile = normalizeCombatDisposition(entry) === "hostile";
+        const active = String(entry.entry_id || "") === String(current?.entry_id || "");
+        const dead = isDeadEnemyCombatEntry(entry);
+        return `
+          <button class="master-runtime-game-board-init-card ${hostile ? "is-hostile" : "is-ally"} ${active ? "is-active" : ""} ${dead ? "is-dead" : ""}"
+            type="button" data-master-runtime-focus-combatant="${escapeHtml(entry.entry_id || "")}">
+            <span>${sceneTokenInitial(entry)}</span>
+            <strong>${escapeHtml(entry.name || "Участник")}</strong>
+            <small>Иниц. ${escapeHtml(String(entry.initiative || 0))} • HP ${escapeHtml(String(entry.hp_current || 0))}/${escapeHtml(String(entry.hp_max || 0))}</small>
+          </button>
+        `;
+      }).join("") || `<span class="master-runtime-muted">Инициатива пока пуста</span>`}
+    </div>
+  `;
+}
+
+function renderCombatGameBoard(table, combat, canManage = false, embedded = false, vision = getGameBoardVisionContext(combat, canManage)) {
+  return `
+    <section class="master-runtime-game-board" data-master-runtime-game-board>
+      <header class="master-runtime-game-board-toolbar">
+        <div>
+
+          <h3>${escapeHtml(combat.scene?.map_name || table.scene || table.title || "Сцена боя")}</h3>
+          <p>${escapeHtml(combat.active ? `Раунд ${combat.round}` : "Подготовка поля")}</p>
+        </div>
+        <div class="master-runtime-game-board-actions">
+          ${embedded ? `<button class="btn" type="button" data-master-runtime-action="open-table">К столу</button>` : `<button class="btn" type="button" data-master-runtime-action="close-game-board">К подготовке</button>`}
+          ${canManage ? `<button class="btn" type="button" data-master-runtime-action="open-combat-setup">Подготовка</button>` : ""}
+          <button class="btn" type="button" data-master-runtime-action="toggle-dice-drawer">Кубы</button>
+
+        </div>
+      </header>
+      ${renderGameBoardInitiative(combat, canManage, vision)}
+      ${canManage ? `<details data-battle-disclosure="vision">
+        <summary>Обзор карты · ${vision.mode === "gm" ? "вся сцена" : escapeHtml(vision.observer?.name || "выбери наблюдателя")}</summary>
+        ${renderGameBoardVisionControls(combat, canManage, vision)}
+        ${renderGameBoardVisionPanel(combat, canManage, vision)}
+      </details>
+      <details data-battle-disclosure="map-tools" ${MASTER_ROOM_STATE.ui.gameBoardTool !== "select" ? "open" : ""}>
+        <summary>Инструменты карты</summary>
+        ${renderGameBoardEditorToolbar(table, combat, canManage)}
+        ${renderGameBoardSceneObjectsPanel(table, combat, canManage)}
+      </details>` : ""}
+      <div class="master-runtime-game-board-layout">
+        <div class="master-runtime-game-board-map-panel">
+          ${renderCombatSceneMap(combat, { compact: false, canManage, vision })}
+          <div class="master-runtime-game-board-legend">
+            <span><i class="ally"></i> союзник</span>
+            <span><i class="hostile"></i> враг</span>
+            <span><i class="turn"></i> текущий ход</span>
+
+          </div>
+        </div>
+        ${embedded ? "" : renderBattleBoardInspector(table, canManage)}
+      </div>
+    </section>
+  `;
+}
+
+function renderBattleCharacterView(table, entry, canManage) {
+  if (!entry?.membership_id) return "";
+  const member = safeArray(table.members).find((item) => String(item.id) === String(entry.membership_id));
+  if (!member) return "";
+  const own = String(getCurrentMember(table)?.id || "") === String(member.id);
+  const mayView = (field) => canManage || own || isVisibleAccessValue(member.visibility[field]);
+  const name = member.selected_character_name || member.nickname;
+  const summary = [member.race, member.class_name, member.subclass, `Уровень ${member.level}`].filter(Boolean).join(" · ");
+  const inventory = safeArray(member.inventory);
+  return `
+    ${mayView("sheet") ? `<details>
+      <summary>Профиль и ЛСС · ${escapeHtml(name)}</summary>
+      <p>${escapeHtml(summary)}</p>
+      ${mayView("stats") ? `<p>КД ${entry.ac} · ХП ${entry.hp_current}/${entry.hp_max} · Скорость ${entry.speed} фт.</p>` : ""}
+      ${own ? `<button class="btn" type="button" data-master-runtime-action="open-lss">Мой полный ЛСС</button>` : ""}
+    </details>` : ""}
+    ${mayView("inventory") ? `<details>
+      <summary>Инвентарь · ${escapeHtml(name)}</summary>
+      ${inventory.length ? `<ul>${inventory.map((item) => `<li>${escapeHtml(typeof item === "string" ? item : getMasterItemName(item))} · ${safeNumber(item?.quantity ?? item?.qty, 1)}</li>`).join("")}</ul>` : "<p>В этом столе нет сохранённых предметов.</p>"}
+      ${own ? `<button class="btn" type="button" data-master-runtime-action="open-inventory">Мой полный инвентарь</button>` : ""}
+    </details>` : ""}
+  `;
+}
+
+function renderBattleBoardInspector(table, canManage, visibleTargets = table.combat.entries) {
+  const selectedId = MASTER_ROOM_STATE.ui.selectedCombatEntryId;
+  const selected = visibleTargets.find((entry) => entry.entry_id === selectedId);
+  const canAct = canControlCombatEntry(table, getCurrentCombatEntry(table.combat), canManage);
+  return `<div class="master-runtime-game-board-inspector">
+    ${selected ? `<details data-battle-disclosure="selection">
+      <summary>Карточка участника</summary>
+      ${canManage || canControlCombatEntry(table, selected) ? renderCombatSelectedPanel(table, canManage) : `<strong>${escapeHtml(selected?.name || "Участник")}</strong>`}
+      ${renderBattleCharacterView(table, selected, canManage)}
+    </details>` : ""}
+    ${canAct ? `<details data-battle-disclosure="movement">
+      <summary>Движение</summary>
+      ${renderCombatMovementPanel(table, canManage)}
+    </details>` : ""}
+  </div>`;
+}
+
+function isActiveBattleView(table, canManage) {
+  return Boolean(table?.combat?.active && (!canManage || !MASTER_ROOM_STATE.ui.combatSetupOpen));
+}
+
 function renderCombatStage(table, canManage) {
   const combat = normalizeCombat(table.combat, table);
   if (canManage) queueBestiaryBridgeLoad({ focusSelector: "#masterRuntimeEnemySearch" });
-  const { allMonsters, monsters, selectedId, selectedMonster } = getBestiaryMonsterSelection();
+  const { allMonsters, monsters, selectedMonster } = getBestiaryMonsterSelection();
   table.combat = combat;
+
+  if (isActiveBattleView(table, canManage)) {
+    const current = getCurrentCombatEntry(combat);
+    const canAct = canControlCombatEntry(table, current, canManage);
+    const vision = getGameBoardVisionContext(combat, canManage);
+    const visibleTargets = canManage ? combat.entries : getPlayerVisibleEntries(combat, vision);
+    return `<div class="master-runtime-stage master-runtime-stage-combat master-runtime-stage-game-board">
+      ${renderCombatModule({
+        table, combat, canManage, canAct,
+        gameBoard: renderCombatGameBoard(table, combat, canManage, true, vision),
+        visibleTargetIds: canManage ? null : visibleTargets.map((entry) => entry.entry_id),
+        reactionDecisionAllowed: canDecideMovementReaction(table, combat.reaction_queue),
+        reactionCancelAllowed: canControlCombatEntry(table, current, canManage),
+        mapTargetSelected: MASTER_ROOM_STATE.ui.selectedCombatTargetId,
+        boardInspector: renderBattleBoardInspector(table, canManage, visibleTargets),
+        logFilter: MASTER_ROOM_STATE.ui.combatLogFilter || "all",
+        hideSecondary: Boolean(MASTER_ROOM_STATE.ui.combatHideSecondary),
+        environment: combat.environment,
+      })}
+      ${renderDiceDrawer(table)}
+    </div>`;
+  }
+
+  if (MASTER_ROOM_STATE.ui.gameBoardOpen) {
+    return `<div class="master-runtime-stage master-runtime-stage-combat master-runtime-stage-game-board">${renderCombatGameBoard(table, combat, canManage)}</div>`;
+  }
+
   return `
     <div class="master-runtime-stage master-runtime-stage-combat master-runtime-stage-combat-round32">
+      <div class="master-runtime-combat-recovery-toolbar">
+        <div><strong>Бой</strong><small>Игровое поле открывается отдельной кнопкой. Удаление стола всегда находится здесь у GM/владельца.</small></div>
+        <button class="btn btn-primary" type="button" data-master-runtime-action="open-game-board">Открыть игровое поле</button>
+        ${canManage ? `<button class="btn" type="button" data-master-runtime-action="open-combat-setup">Подготовка боя</button>` : ""}
+        ${canManage ? `<button class="btn btn-danger master-runtime-delete-table-visible" type="button" data-master-runtime-delete-table="${escapeHtml(table.id)}">Удалить стол</button>` : ""}
+      </div>
       <section class="master-runtime-combat-host master-runtime-combat-host-round32">
         ${renderCombatModule({
           table,
@@ -5390,13 +8868,14 @@ function renderCombatStage(table, canManage) {
         })}
       </section>
       ${canManage ? `
-        <details class="master-runtime-panel master-runtime-combat-setup master-runtime-combat-setup-round32" ${(!safeArray(combat.entries).length || MASTER_ROOM_STATE.ui.combatSetupOpen) ? "open" : ""}>
+        <details class="master-runtime-panel master-runtime-combat-setup master-runtime-combat-setup-round32" data-master-runtime-combat-setup ${MASTER_ROOM_STATE.ui.combatSetupOpen ? "open" : ""}>
           <summary><span>Подготовка боя</span><small>GM • LSS + инвентарь + карта + бестиарий</small></summary>
           <div class="master-runtime-combat-setup-grid">
             <div class="master-runtime-combat-setup-actions">
               <button class="btn" type="button" data-master-runtime-action="open-lss">LSS партии</button>
               <button class="btn" type="button" data-master-runtime-action="open-inventory">Инвентарь/эффекты</button>
-              <button class="btn" type="button" data-master-runtime-action="open-map">Карта боя</button>
+              <button class="btn btn-primary" type="button" data-master-runtime-action="open-game-board">Игровое поле</button>
+              <button class="btn" type="button" data-master-runtime-action="open-map">Общая карта</button>
               <button class="btn" type="button" data-master-runtime-action="open-bestiary-pool">Пул монстров</button>
               <button class="btn" type="button" data-master-runtime-action="open-bestiary">Полный Бестиарий</button>
             </div>
@@ -5588,6 +9067,10 @@ export async function loadMasterRoom() {
   MASTER_ROOM_STATE.ui.combatHideSecondary = Boolean(ui.combatHideSecondary);
   MASTER_ROOM_STATE.ui.journalFilter = ui.journalFilter || MASTER_ROOM_STATE.ui.journalFilter || "all";
   MASTER_ROOM_STATE.ui.journalActor = ui.journalActor || MASTER_ROOM_STATE.ui.journalActor || "all";
+  MASTER_ROOM_STATE.ui.combatSetupOpen = Boolean(ui.combatSetupOpen);
+  MASTER_ROOM_STATE.ui.gameBoardOpen = Boolean(ui.gameBoardOpen);
+  MASTER_ROOM_STATE.ui.gameBoardVisionMode = ui.gameBoardVisionMode === "token" ? "token" : "gm";
+  MASTER_ROOM_STATE.ui.gameBoardVisionObserverId = displayText(ui.gameBoardVisionObserverId, "");
 
   let data = null;
   let source = "local";
@@ -5606,6 +9089,13 @@ export async function loadMasterRoom() {
 
   const tables = Array.isArray(data) ? data : safeArray(data?.tables);
   MASTER_ROOM_STATE.tables = tables.map(normalizeTable);
+  if (getToken()) {
+    const shared = data === null ? await apiGet("/gm/master-room") : data;
+    for (const raw of safeArray(shared?.tables)) {
+      if (!raw.combat?.scene_grid?.opportunity_attacks) continue;
+      MASTER_ROOM_STATE.tables.push(normalizeSharedTable(raw));
+    }
+  }
   MASTER_ROOM_STATE.loaded = true;
   MASTER_ROOM_STATE.source = MASTER_ROOM_STATE.tables.length ? source : "empty";
 
@@ -5673,10 +9163,43 @@ export async function createMasterTable(payload = {}) {
 }
 
 export async function deleteMasterTable(tableId) {
-  MASTER_ROOM_STATE.tables = MASTER_ROOM_STATE.tables.filter((table) => String(table.id) !== String(tableId));
-  MASTER_ROOM_STATE.activeTableId = MASTER_ROOM_STATE.tables[0]?.id || null;
+  const id = String(tableId || "");
+  const table = MASTER_ROOM_STATE.tables.find((item) => String(item.id) === id);
+  if (!table) {
+    showToast("Стол уже удалён или не найден");
+    return false;
+  }
+  if (!canManageTable(table)) {
+    showToast("Удалить стол может только GM или владелец");
+    return false;
+  }
+
+  // Когда серверная синхронизация будет включена, сначала удаляем запись в БД.
+  // Локальные временные id вида table_... на backend не отправляем.
+  const isBackendId = /^\d+$/.test(id);
+  if (MASTER_ROOM_API_SYNC_ENABLED && isBackendId) {
+    const result = await apiWrite(`/gm/tables/${encodeURIComponent(id)}`, {}, ["DELETE"]);
+    if (!result) {
+      showToast("Backend не подтвердил удаление стола");
+      return false;
+    }
+  }
+
+  MASTER_ROOM_STATE.tables = MASTER_ROOM_STATE.tables.filter((item) => String(item.id) !== id);
+  MASTER_ROOM_STATE.activeTableId = MASTER_ROOM_LOBBY_ID;
+  MASTER_ROOM_STATE.activeTab = "table";
+  MASTER_ROOM_STATE.ui.selectedMemberId = "";
+  MASTER_ROOM_STATE.ui.selectedCombatEntryId = "";
+  MASTER_ROOM_STATE.ui.selectedCombatTargetId = "";
+  MASTER_ROOM_STATE.ui.selectedEventId = "";
+  MASTER_ROOM_STATE.ui.selectedNoteId = "";
+
+  // persistMasterRoom сохраняет local-first состояние. Для backend-id выше запись
+  // уже удалена отдельным DELETE, поэтому повторный bulk-save не требуется.
   await persistMasterRoom();
+  showToast(`Стол «${table.title || "Без названия"}» удалён`);
   renderMasterRoom();
+  return true;
 }
 
 export function selectMasterTable(tableId) {
@@ -5732,38 +9255,975 @@ function renderMasterRoomStable(focusSelector = "") {
   restoreMasterViewport(snapshot);
 }
 
+function normalizeSharedTable(raw) {
+  const table = normalizeTable({ ...raw, id: `shared:${raw.id}` });
+  table.sharedCombatId = raw.id;
+  table.sharedCombat = raw.combat;
+  table.sharedCanManage = raw.viewer_can_manage;
+  return table;
+}
+
+function openSharedTable(raw) {
+  const table = normalizeSharedTable(raw);
+  MASTER_ROOM_STATE.tables = [table, ...MASTER_ROOM_STATE.tables.filter((item) => item.id !== table.id)];
+  selectMasterTable(table.id);
+}
+
+let sharedCombatPoll = null;
+
+async function refreshSharedCombat(table) {
+  const snapshot = await apiGet(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat`);
+  if (!snapshot || getActiveTable() !== table || snapshot.revision <= table.sharedCombat.revision) return;
+  table.sharedCombat = snapshot;
+  const root = getSection("cabinet-masterroom");
+  if (root?.querySelector("[data-master-shared-combat]") && root.getClientRects().length) renderMasterRoom();
+}
+
+function renderSharedAttackRows(options, targets, limit) {
+  const weapons = options.map(({index,name,reach,normal_range,long_range}) =>
+    `<option value="${index}">${escapeHtml(name)} · ${normal_range ? `${normal_range}/${long_range}` : reach} фт.</option>`
+  ).join("");
+  const choices = targets.map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}</option>`).join("");
+  return Array.from({ length: limit }, (_, index) => `
+    <div class="master-runtime-actions-row" data-shared-strike>
+      <label>${limit > 1 ? `Атака ${index + 1}` : "Атака"} <select data-shared-attack-index>${weapons}</select></label>
+      <label>Цель <select data-shared-attack-target>
+        ${index ? '<option value="">Пропустить эту атаку</option>' : ''}${choices}
+      </select></label>
+    </div>
+  `).join("");
+}
+
+function renderSharedSpellTargets(entries, actor, mode, alliesOnly = true) {
+  return entries.filter((entry) => entry.scene_state && (mode === "heal" || (entry.hp_current !== 0 && !entry.down)) &&
+    (mode === "roll_buff" || (mode === "effect" && !alliesOnly) || (["effect", "heal"].includes(mode) ? entry.entry_type === actor?.entry_type : entry.entry_id !== actor?.entry_id)))
+    .sort((a, b) => ["effect", "heal", "roll_buff"].includes(mode) ? 0 :
+      Number(a.entry_type === actor?.entry_type) - Number(b.entry_type === actor?.entry_type))
+    .map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}${mode === "heal" && (entry.down || entry.hp_current === 0) ? " · 0 ХП" : ""}</option>`).join("");
+}
+
+function renderSharedAttackResult(attack) {
+  if (attack.moved_mark) return `${escapeHtml(attack.attack_name)} · метка перенесена`;
+  if (attack.marked) return `${escapeHtml(attack.attack_name)} · преимущество на атаки по цели`;
+  if (attack.hide_check) {
+    return `Засада · Скрытность ${attack.total} · ${attack.hidden ? "удалось скрыться" : "противники заметили"}`;
+  }
+  if (attack.first_aid) {
+    return `Первая помощь · Медицина ${attack.total} против Сл 10 · ${attack.saved ? "союзник стабилен" : "проверка провалена"}`;
+  }
+  if (Number.isInteger(attack.healing)) {
+    return `${escapeHtml(attack.attack_name)} · восстановлено ${attack.healing} ХП${attack.raised ? " · пришёл в сознание" : ""}${Number.isInteger(attack.uses_remaining) ? ` · осталось использований ${attack.uses_remaining}` : ""}`;
+  }
+  if (Number.isInteger(attack.affected_count)) {
+    const saves = safeArray(attack.target_saves);
+    const result = saves.length ? ` · спаслись ${saves.filter((row) => row.saved).length} из ${saves.length}` : "";
+    return `${escapeHtml(attack.attack_name)} · целей под эффектом: ${attack.affected_count}${result}`;
+  }
+  if (attack.effect_applied && !attack.damage && !attack.total) {
+    return `${escapeHtml(attack.attack_name)} · эффект наложен на ${attack.effect_applied} р.`;
+  }
+  if (attack.skipped) return `${escapeHtml(attack.attack_name)} · ${attack.out_of_reach ? "цель вышла из досягаемости" : "цель уже выбыла"}`;
+  if (typeof attack.saved === "boolean") {
+    return `${escapeHtml(attack.attack_name)} · спасбросок ${attack.saved ? "пройден" : "провален"} · ${attack.total} против Сл ${attack.dc} · урон ${attack.damage}${attack.cover_bonus ? ` · укрытие +${attack.cover_bonus} к спасброску` : ""}`;
+  }
+  const rollText = attack.advantage_cancelled ? " · преимущество и помеха отменились" :
+    attack.roll_mode === "advantage" ? ` · преимущество${attack.ally_advantage ? ": союзник рядом с целью" : attack.hidden_advantage ? ": атака из засады" : attack.marked_advantage ? ": Обет вражды" : ""}` :
+    attack.disadvantage ? ` · помеха: ${escapeHtml(attack.disadvantage)}` : "";
+  const followup = attack.on_hit_save;
+  const saveText = followup ? ` · спасбросок ${followup.total} против Сл ${followup.dc}: ${followup.saved ? "успех" : "провал"}${followup.condition === "prone" ? " · цель сбита с ног" : ""}` : "";
+  const rollBonusText = attack.roll_bonus ? ` · поправка к броску ${attack.roll_bonus > 0 ? "+" : "−"}${Math.abs(attack.roll_bonus)}` : "";
+  const hand = attack.open_hand;
+  const handText = !hand ? "" : hand.effect === "no_reactions" ? " · цель не может реагировать" :
+    hand.saved ? ` · спасбросок ${hand.total} против Сл ${hand.dc} пройден` :
+    hand.effect === "prone" ? ` · цель сбита с ног (Сл ${hand.dc})` : ` · цель оттолкнута на ${hand.moved_ft} фт. (Сл ${hand.dc})`;
+  const colossusText = attack.colossus_damage > 0 ? ` · Убийца колоссов +${attack.colossus_damage} к броску урона` : "";
+  const markText = attack.mark_damage > 0 ? ` · метка +${attack.mark_damage} к броску урона` : "";
+  const smiteText = attack.smite_damage > 0 ? ` · Божественная кара +${attack.smite_damage} к броску урона излучением` : "";
+  const surpriseText = attack.surprise_damage > 0 ? ` · внезапная атака +${attack.surprise_damage} к броску урона` : "";
+  const extraText = attack.ally_hit_damage > 0 ? ` · от соседства +${attack.ally_hit_damage} к броску урона` : "";
+  return `${escapeHtml(attack.attack_name)} · ${attack.critical ? "Критическое попадание" : attack.hit ? "Попадание" : "Промах"} · бросок ${attack.total}${attack.hit ? ` · урон ${attack.damage}` : ""}${attack.cover_bonus ? ` · укрытие +${attack.cover_bonus} КД` : ""}${rollText}${extraText}${surpriseText}${smiteText}${markText}${colossusText}${saveText}${handText}${rollBonusText}`;
+}
+
+const SHARED_BESTIARY_STAT_OVERRIDES = {
+  // The parsed card drops the numbers from Skills and Senses.
+  "monster_mm14_гоблин_goblin": { stealth_modifier: 6, darkvision_ft: 60 },
+};
+
+function buildSharedBestiaryEnemy(entry) {
+  const summary = buildBestiaryCombatSummary(entry);
+  const statFallback = SHARED_BESTIARY_STAT_OVERRIDES[summary.id];
+  const attacks = summary.attacks.flatMap((attack) => {
+    if (!attack.damage_dice) return [];
+    const base = {
+      name: attack.name, attack_bonus: attack.attack_bonus, damage_dice: attack.damage_dice,
+      damage_type: attack.damage_type,
+    };
+    if (attack.save?.ability && /(?:иначе[^.!?]{0,80}(?:сбивается с ног|падает ничком)|or (?:be|fall) knocked prone)/i.test(attack.text)) {
+      base.on_hit_save = { ability: attack.save.ability, dc: attack.save.dc, condition: "prone" };
+    }
+    const options = [];
+    if (attack.attack_type !== "ranged" && attack.reach_ft > 0) {
+      options.push({ ...base, attack_type: "melee", reach_ft: attack.reach_ft });
+    }
+    const short = attack.targeting.range_ft;
+    const long = attack.targeting.range_long_ft || short;
+    if (attack.attack_type !== "melee" && short > 0) {
+      options.push({ ...base, name: attack.attack_type === "melee_or_ranged" ? `${base.name} (бросок)` : base.name,
+        attack_type: "ranged", range_ft: short, range_long_ft: long });
+    }
+    return options;
+  });
+  const sameKind = summary.multiattacks.some((profile) =>
+    /совершает две рукопашные атаки или две дальнобойные атаки\.?$/i.test(profile.source_text.trim())
+  ) && attacks.some((attack) => attack.attack_type === "melee") && attacks.some((attack) => attack.attack_type === "ranged");
+  const allyTrait = summary.traits.find((trait) =>
+    /с преимуществом броски атаки[^.!?]+союзник[^.!?]+в пределах\s*\d+\s*(?:фут|фт)[^.!?]+этого существа[^.!?]+дееспособен/i.test(trait.text)
+  );
+  const allyRadius = Number(allyTrait?.text.match(/в пределах\s*(\d+)/i)?.[1] || 0);
+  const guardedHit = summary.traits.map((trait) => trait.text.match(
+    /один раз в ход[^.!?]+дополнительный урон\s*\d+\s*\((\d+\s*[кd]\s*\d+)\)[^.!?]+попал атакой оружием[^.!?]+в пределах\s*(\d+)\s*(?:фут|фт)[^.!?]+дееспособного союзника/i
+  )).find(Boolean);
+  const surpriseDamage = summary.traits.map((trait) => trait.text.match(
+    /заста[её]т врасплох[^.!?]+попадает[^.!?]+в первом раунде[^.!?]+\((\d+\s*[кd]\s*\d+)\)\s*урона/i
+  )).find(Boolean);
+  const walk = summary.speed_raw.match(/(?:^|[,;])\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?|feet|ft)/i);
+  return {
+    name: summary.name, hp_max: summary.hp, ac: summary.ac, initiative: summary.initiative, source: "bestiary",
+    enemy_ref: summary.id, creature_type: displayText(summary.type, "").slice(0, 80), speed_ft: walk ? Number(walk[1]) : summary.speed_raw ? 0 : 30,
+    darkvision_ft: summary.senses_contract.darkvision_ft || statFallback?.darkvision_ft || 0, abilities: summary.abilities, attacks,
+    attacks_per_action: sameKind ? 2 : 1, multiattack_same_kind: sameKind,
+    bonus_disengage: [...summary.traits, ...summary.bonus_actions].some((action) =>
+      /бонусным действием[^.!?]*отход/i.test(action.text)
+    ),
+    bonus_approach: [...summary.traits, ...summary.bonus_actions].some((action) =>
+      /бонусным действием[^.!?]*вплоть до показателя своей скорости[^.!?]*по направлению к враждебному существу[^.!?]*видеть/i.test(action.text)
+    ),
+    bonus_hide: [...summary.traits, ...summary.bonus_actions].some((action) =>
+      /бонусным действием[^.!?]*засад/i.test(action.text)
+    ),
+    stealth_modifier: Number(summary.skills.join(" ").match(/скрытность\s*([+-]\d+)/i)?.[1] ?? statFallback?.stealth_modifier ?? summary.ability_modifiers.dex ?? 0),
+    passive_perception: summary.senses_contract.passive_perception || (10 + (summary.ability_modifiers.wis || 0)),
+    attack_advantage_ally_radius_ft: allyRadius,
+    surprise_damage_dice: surpriseDamage ? normalizeBestiaryDice(surpriseDamage[1]) : null,
+    ally_hit_damage: guardedHit ? { damage_dice: normalizeBestiaryDice(guardedHit[1]), radius_ft: Number(guardedHit[2]) } : null,
+  };
+}
+
+function renderSharedInitiative(entries, { canManage, ownId, activeId, inspectedId }) {
+  const phaseLabels = { past: "Ходил", current: "Ходит сейчас", upcoming: "В очереди", out: "Вне очереди" };
+  return `<ol class="shared-initiative" aria-label="Очередь ходов" data-shared-initiative>
+    ${entries.map((entry) => {
+      const current = entry.entry_id === activeId;
+      const phase = entry.initiative_next ? (entry.initiative_phase === "past" ? "Следующий раунд · ходит первым" : "Ходит следующим") :
+        phaseLabels[entry.initiative_phase] || phaseLabels.upcoming;
+      const name = displayName(entry.name, "Участник");
+      const content = `${renderAvatar(entry.portrait_url, name, "shared-initiative-portrait")}
+        <span class="shared-initiative-label"><strong>${escapeHtml(name)}</strong><small>${phase}${entry.entry_id === ownId ? " · вы" : ""}</small></span>`;
+      return `<li data-shared-phase="${entry.initiative_phase || "upcoming"}" data-shared-next="${entry.initiative_next === true}" ${current ? 'aria-current="step"' : ""}>
+        ${canManage ? `<button type="button" class="shared-initiative-card" data-shared-inspect="${escapeHtml(entry.entry_id)}"
+          aria-pressed="${entry.entry_id === inspectedId}">${content}</button>` : `<div class="shared-initiative-card">${content}</div>`}
+      </li>`;
+    }).join("")}
+    ${!activeId && !canManage ? '<li class="shared-initiative-hidden" aria-current="step">Сейчас ход невидимого участника</li>' : ""}
+  </ol>`;
+}
+
+function renderSharedResources(entry, blocked) {
+  if (!entry?.turn_resources) return "";
+  const turn = entry.turn_resources;
+  const slots = safeArray(entry.spell_slots);
+  const pools = safeArray(entry.class_actions);
+  const stateCell = (label, available, reaction = false) => `<div data-available="${available && (!blocked || reaction)}">
+    <dt>${label}</dt><dd>${!available ? "Потрачено" : blocked && !reaction ? "Недоступно" : "Доступно"}</dd></div>`;
+  return `<div class="shared-combat-resources" data-shared-resources>
+    <dl class="shared-resource-grid">
+      <div><dt>ХП</dt><dd>${entry.hp_current}/${entry.hp_max}${entry.temp_hp ? ` + ${entry.temp_hp} врем.` : ""}</dd></div>
+      <div><dt>Движение</dt><dd>${blocked ? "Недоступно" : `${turn.movement_remaining ?? 0} фт.`}</dd></div>
+      ${stateCell("Действие", turn.action_available)}
+      ${stateCell("Бонусное", turn.bonus_action_available)}
+      ${stateCell("Реакция", turn.reaction_available && !safeArray(entry.condition_keys).includes("surprised") &&
+        entry.hp_current > 0 && !safeArray(entry.debuffs).some((effect) => effect.mechanic === "no_reactions"), true)}
+    </dl>
+    ${slots.length || pools.length ? `<dl class="shared-resource-grid shared-resource-pools">
+      ${slots.map((slot) => `<div><dt>Ячейки · круг ${slot.level}</dt><dd>${slot.remaining}/${slot.total}</dd></div>`).join("")}
+      ${pools.map((pool) => `<div><dt>${escapeHtml(pool.id === "flurry_of_blows" ? "Ки" : pool.id === "vow_of_enmity" ? "Божественный канал" : pool.name)}</dt><dd>${pool.remaining}/${pool.total}</dd></div>`).join("")}
+    </dl>` : ""}
+  </div>`;
+}
+
+function findSharedMapRoute(grid, entries, actor, destination) {
+  const size = grid.grid_size_ft;
+  const origin = actor.scene_state;
+  const range = actor.turn_resources.movement_remaining || 0;
+  const key = (x, y) => `${x}:${y}`;
+  const start = [Math.round(origin.x / size), Math.round(origin.y / size)];
+  const [goalX, goalY] = destination;
+  const inside = (x, y) => x >= 0 && y >= 0 && x * size <= grid.width && y * size <= grid.height;
+  const estimate = (x, y) => (Math.abs(goalX - x) + Math.abs(goalY - y)) * size;
+  if (!inside(goalX, goalY) || estimate(...start) > range || !estimate(...start)) return null;
+  const occupied = entries.filter((entry) => entry.entry_id !== actor.entry_id &&
+    Math.abs((entry.scene_state.z || 0) - (origin.z || 0)) < size).map((entry) => entry.scene_state);
+  const walls = safeArray(grid.walls).filter((wall) => wall.blocks_movement);
+  const difficult = new Set(safeArray(grid.difficult_cells).map(([x,y]) => key(x,y)));
+  const blocked = new Set(safeArray(grid.blocked_edges).flatMap(([from,to]) => [
+    `${key(...from)}/${key(...to)}`, `${key(...to)}/${key(...from)}`,
+  ]));
+  const queue = [{ x: start[0], y: start[1], cost: 0, priority: estimate(...start), previous: null }];
+  const best = new Map([[key(...start), 0]]);
+  while (queue.length && best.size <= 8192) {
+    queue.sort((left, right) => right.priority - left.priority);
+    const current = queue.pop();
+    if (current.cost !== best.get(key(current.x, current.y))) continue;
+    if (current.x === goalX && current.y === goalY) {
+      const steps = [];
+      for (let node = current; node.previous; node = node.previous) {
+        steps.unshift({x: node.x, y: node.y, direction: node.direction});
+      }
+      return { steps, cost: current.cost };
+    }
+    for (const [direction, dx, dy] of [["n",0,-1],["w",-1,0],["e",1,0],["s",0,1]]) {
+      const x = current.x + dx;
+      const y = current.y + dy;
+      const next = key(x,y);
+      const cost = current.cost + size * (difficult.has(next) ? 2 : 1);
+      const priority = cost + estimate(x,y);
+      if (!inside(x,y) || priority > range || cost >= (best.get(next) ?? Infinity)) continue;
+      if (blocked.has(`${key(current.x,current.y)}/${next}`) ||
+          occupied.some((point) => Math.abs(point.x - x * size) < size && Math.abs(point.y - y * size) < size)) continue;
+      if (walls.some((wall) => dx !== 0 ? wall.x1 === wall.x2 &&
+          Math.min(current.x,x) * size < wall.x1 && wall.x1 < Math.max(current.x,x) * size &&
+          Math.min(wall.y1,wall.y2) <= y * size && y * size <= Math.max(wall.y1,wall.y2) :
+        wall.y1 === wall.y2 && Math.min(current.y,y) * size < wall.y1 && wall.y1 < Math.max(current.y,y) * size &&
+          Math.min(wall.x1,wall.x2) <= x * size && x * size <= Math.max(wall.x1,wall.x2))) continue;
+      best.set(next, cost);
+      queue.push({x,y,cost,priority,direction,previous:current});
+    }
+  }
+  return null;
+}
+
+function renderSharedCombat(root, table) {
+  const state = table.sharedCombat;
+  const active = state.entries[state.turn_index];
+  const pending = state.movement_reaction;
+  const smite = state.smite_choice;
+  const defense = state.defense_choice;
+  const canManage = Boolean(table.sharedCanManage);
+  const ownMember = getCurrentMember(table);
+  const canControlTurn = canManage || (ownMember && String(active?.membership_id) === String(ownMember.id));
+  const surprised = safeArray(active?.condition_keys).includes("surprised");
+  const canMove = state.active && !pending && !smite && !defense && active?.scene_state && active.hp_current > 0 && canControlTurn && !surprised;
+  const surpriseCandidates = !state.active && canManage ? [
+    ...safeArray(table.members).filter((member) => member.role_in_table !== "gm" && member.status === "active")
+      .map((member) => ({ entry_id: `member:${member.id}`, name: member.selected_character_name || member.nickname || member.name })),
+    ...state.entries.filter((entry) => entry.entry_type === "enemy"),
+  ] : [];
+  const conditions = safeArray(active?.condition_keys);
+  const prone = conditions.includes("prone");
+  const standCost = (active?.turn_resources?.effective_speed ?? active?.turn_resources?.movement_total ?? 0) / 2;
+  const cannotStand = standCost <= 0 || standCost > (active?.turn_resources?.movement_remaining ?? 0) ||
+    conditions.some((key) => ["grappled", "restrained", "unconscious", "paralyzed", "stunned", "petrified", "incapacitated", "dead", "slowed", "hasted"].includes(key));
+  const mapCombat = {
+    ...state,
+    scene: normalizeCombatScene(state.scene_grid, table),
+    entries: state.entries.filter((entry) => entry.scene_state),
+  };
+  mapCombat.turn_index = mapCombat.entries.findIndex((entry) => entry.entry_id === active?.entry_id);
+  const attackTargets = state.entries.filter((entry) => entry.scene_state && entry.entry_id !== active?.entry_id &&
+    (entry.hp_current !== 0 || (entry.entry_type === "member" && !["dead", "killed", "defeated"].includes(entry.status))))
+    .sort((a, b) => Number(a.entry_type === active?.entry_type) - Number(b.entry_type === active?.entry_type));
+  const approachTargets = active?.bonus_approach ? attackTargets.filter((entry) => entry.entry_type !== active.entry_type && !entry.down && !entry.scene_state.hidden) : [];
+  const approachRemaining = active?.turn_resources?.approach_remaining || 0;
+  const attackOptions = safeArray(state.attack_options);
+  const attackResult = state.last_shared_attack;
+  const spells = safeArray(state.spell_options);
+  const classActions = safeArray(state.class_action_options);
+  const firstSpell = spells.find((spell) => spell.available && (!spell.level || spell.remaining > 0));
+  const ownEntry = canManage ? active : state.entries.find((entry) => ownMember && String(entry.membership_id) === String(ownMember.id));
+  const layOnHands = classActions.find((feature) => feature.id === "lay_on_hands");
+  const vow = classActions.find((feature) => feature.id === "vow_of_enmity");
+  const flurry = classActions.find((feature) => feature.id === "flurry_of_blows");
+  const flurryTargets = flurry?.available ? attackTargets.filter((entry) => active.scene_state &&
+      ["x", "y", "z"].every((axis) => Math.abs((entry.scene_state[axis] || 0) - (active.scene_state[axis] || 0)) <= 5))
+    .map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}</option>`).join("") : "";
+  const vowTargets = vow ? attackTargets.filter((entry) => active.scene_state && !entry.down && entry.hp_current !== 0 &&
+    !entry.scene_state.hidden && ["x", "y", "z"].every((axis) => Math.abs((entry.scene_state[axis] || 0) - (active.scene_state[axis] || 0)) <= 10))
+    .map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}</option>`).join("") : "";
+  const aidTargets = state.entries.filter((entry) => entry.scene_state && active?.scene_state &&
+    entry.entry_id !== active.entry_id && entry.entry_type === active.entry_type &&
+    (entry.dying || (entry.hp_current === 0 && !["stable", "dead", "killed", "defeated"].includes(entry.status))) &&
+    ["x", "y", "z"].every((axis) => Math.abs((entry.scene_state[axis] || 0) - (active.scene_state[axis] || 0)) <= 5));
+  const healingTargets = layOnHands ? renderSharedSpellTargets(state.entries, active, "heal") : "";
+  const spellTargets = renderSharedSpellTargets(state.entries, active, firstSpell?.mode, firstSpell?.effect_allies_only);
+  const visibleBuffs = safeArray(ownEntry?.buffs).filter((effect) => effect.mechanic === "ac_bonus");
+  const inspected = canManage ? state.entries.find((entry) => entry.entry_id === table.sharedInspectedEntryId) || active : null;
+  const mapEntries = new Map(mapCombat.entries.map((entry) => [entry.entry_id, entry]));
+  if (!mapEntries.has(table.sharedMapTargetId)) table.sharedMapTargetId = null;
+  const spellTargetPlan = table.sharedSpellTargetPlan;
+  if (spellTargetPlan) {
+    spellTargetPlan.ids = spellTargetPlan.ids.filter((id) => mapEntries.has(id));
+    if (spellTargetPlan.actorId !== active?.entry_id) table.sharedSpellTargetPlan = null;
+  }
+  const canActNow = canMove && !conditions.some((key) => ["incapacitated", "unconscious", "paralyzed", "stunned", "petrified", "dead"].includes(key));
+  const lastEvents = canManage ? safeArray(state.log).filter((event) => event.text && !["turn", "round"].includes(event.type)).slice(-8).reverse() : [];
+  const openPanels = table.sharedOpenPanels || (table.sharedOpenPanels = {});
+  const gmPanel = (key) => openPanels[key] ? "open" : "";
+  const canEndTurn = canControlTurn && state.active && !pending && !smite && !defense;
+  const directionButtons = [
+    ["n", "Север", "↑"], ["w", "Запад", "←"], ["e", "Восток", "→"], ["s", "Юг", "↓"],
+  ].map(([value, name, arrow]) => `<button class="btn" type="button" data-shared-command="${value}"
+    aria-label="${name}" title="${name}">${canManage ? arrow : name}</button>`).join("");
+  const endTurnButton = `<button class="btn btn-primary shared-combat-end-turn" type="button" data-shared-command="turn">Завершить ход</button>`;
+  const mapWidth = Math.max(1, safeNumber(mapCombat.scene.width, 120));
+  const mapHeight = Math.max(1, safeNumber(mapCombat.scene.height, 80));
+  const cellSize = Math.max(1, safeNumber(mapCombat.scene.grid_size_ft, 5));
+  const mapPosition = active?.scene_state;
+  const blockingMovement = ["prone", "grappled", "restrained", "slowed", "hasted", "difficult_terrain"];
+  const sharedSteps = canActNow && state.scene_grid?.movement_rules === "basic_grid" && mapPosition &&
+    !conditions.some((key) => blockingMovement.includes(key)) && (active.turn_resources?.movement_remaining || 0) >= cellSize ?
+    [["n", "север", 0, -1], ["w", "запад", -1, 0], ["e", "восток", 1, 0], ["s", "юг", 0, 1]]
+      .map(([direction, label, dx, dy]) => ({ direction, label, x: mapPosition.x + dx * cellSize, y: mapPosition.y + dy * cellSize }))
+      .filter(({x,y}) => x >= 0 && x <= mapWidth && y >= 0 && y <= mapHeight)
+      .filter(({x,y}) => !mapCombat.entries.some((entry) => entry.entry_id !== active.entry_id &&
+        Math.abs(entry.scene_state.x - x) < cellSize && Math.abs(entry.scene_state.y - y) < cellSize &&
+        Math.abs((entry.scene_state.z || 0) - (mapPosition.z || 0)) < cellSize)) : [];
+  const dashboardHeader = state.active ? `
+    <div class="shared-initiative-heading"><strong>Раунд ${state.round}</strong>
+      <span>${active ? `Ходит ${escapeHtml(active.name)}` : "Ход невидимого участника"}</span>
+    </div>
+    ${renderSharedInitiative(state.entries, { canManage, activeId: active?.entry_id, ownId: canManage ? null : ownEntry?.entry_id, inspectedId: inspected?.entry_id })}
+  ` : "";
+  const inspectedSummary = inspected ? `<section class="shared-gm-inspector" aria-label="Выбранный участник" data-shared-inspector>
+    <div><small>Выбран в ленте</small><strong>${escapeHtml(inspected.name)}</strong></div>
+    <dl><div><dt>ХП</dt><dd>${inspected.hp_current}/${inspected.hp_max}</dd></div>
+      <div><dt>КД</dt><dd>${inspected.ac}</dd></div>
+      <div><dt>Инициатива</dt><dd>${inspected.initiative}</dd></div></dl>
+  </section>` : "";
+  root.innerHTML = `<div class="master-runtime-shell shared-combat" data-master-shared-combat data-shared-role="${canManage ? "gm" : "player"}">
+    <section class="master-runtime-panel shared-combat-header">
+      <div class="master-runtime-panel-head">
+        <span>${escapeHtml(table.title)}</span>
+        <button class="btn" type="button" data-shared-command="lobby">К столам</button>
+      </div>
+      ${state.active ? dashboardHeader : `<p>Код приглашения <strong data-shared-invite>${escapeHtml(table.token)}</strong>
+        · Участников за столом: ${escapeHtml(String(state.members_count))}</p>
+        ${canManage ? `<div class="master-runtime-actions-row">
+          ${state.entries.some((entry) => safeArray(entry.class_actions).some((row) => row.reset_on === "short_rest" && row.remaining < row.total)) ? `<button class="btn" type="button" data-shared-command="class-rest">Короткий отдых · классовые заряды</button>` : ""}
+          ${state.entries.some((entry) => safeArray(entry.class_actions).some((row) => row.id === "lay_on_hands" && row.remaining < row.total)) ? `<button class="btn" type="button" data-shared-command="class-long-rest">Долгий отдых · классовые заряды</button>` : ""}
+          <button class="btn btn-primary" type="button" data-shared-command="start" ${state.members_count > 1 ? "" : "disabled"}>Начать бой</button>
+          <label>Противник <input data-shared-enemy-name maxlength="120" placeholder="Имя"></label>
+          <button class="btn" type="button" data-shared-command="add-enemy">Добавить противника</button>
+          <button class="btn" type="button" data-shared-command="add-bestiary">Из бестиария по имени</button>
+        </div>
+        ${surpriseCandidates.length ? `<details>
+          <summary>Кого застали врасплох</summary>
+          ${surpriseCandidates.map((entry) => `<label class="master-runtime-actions-row"><input type="checkbox" data-shared-surprised value="${escapeHtml(entry.entry_id)}"> ${escapeHtml(entry.name)}</label>`).join("")}
+        </details>` : ""}
+        <label><input type="checkbox" data-shared-roll-initiative checked> Бросить инициативу</label>
+        <p>Базовый противник: 10 ХП, КД 12, рукопашная атака +3 (1к6+1).</p>
+        ${state.entries.filter((entry) => entry.entry_type === "enemy").map((entry) => `<span>${escapeHtml(entry.name)}</span>`).join(" ")}
+        ${state.members_count <= 1 ? "<p>Пригласи игрока по коду, чтобы начать бой.</p>" : ""}` : "<p>Мастер готовит бой.</p>"}`}
+    </section>
+    ${state.active ? `<div class="shared-combat-layout">
+      <section class="master-runtime-panel shared-combat-map" aria-label="Карта боя"
+        style="--shared-map-ratio: ${mapWidth} / ${mapHeight}; --shared-cell-x: ${cellSize / mapWidth * 100}%; --shared-cell-y: ${cellSize / mapHeight * 100}%">
+        ${canManage && lastEvents.length ? `
+          <details class="shared-gm-log" data-shared-disclosure="log" data-shared-combat-log ${gmPanel("log")}>
+            <summary><strong>Журнал боя</strong><span>${escapeHtml(lastEvents[0].text)}</span></summary>
+            <ol>${lastEvents.map((event) => `<li>${escapeHtml(event.text)}</li>`).join("")}</ol>
+          </details>` : ""}
+        ${renderCombatSceneMap(mapCombat, { compact: true, canManage, vision: null, sharedVision: state.vision, sharedSteps })}
+        ${sharedSteps.length ? `
+          <p class="shared-map-move-hint">Соседняя клетка — шаг. Дальняя — предпросмотр пути.</p>
+          <div class="shared-route-controls" data-shared-route-controls hidden>
+            <span data-shared-route-summary role="status"></span>
+            <button type="button" class="btn" data-shared-command="follow-route">Пройти маршрут</button>
+            <button type="button" class="btn" data-shared-command="clear-route">Убрать</button>
+          </div>` : ""}
+        <div class="shared-map-selection" role="status" data-shared-map-selection hidden></div>
+      </section>
+      <aside class="shared-combat-sidebar">
+        <section class="master-runtime-panel shared-combat-actions" aria-label="${canManage ? "Управление ходом" : "Мой персонаж"}">
+          <div class="shared-combat-actor"><div>
+            <small>${canManage ? (active?.entry_type === "enemy" ? "Ход противника" : "Ход игрока") : "Мой персонаж"}</small>
+            <strong>${escapeHtml(ownEntry?.name || "Ход другого участника")}</strong>
+          </div>${canManage && canEndTurn ? endTurnButton : ownEntry ? renderAvatar(ownEntry.portrait_url, ownEntry.name, "shared-actor-portrait") : ""}</div>
+          ${renderSharedResources(ownEntry, !canActNow)}
+          ${canManage && table.sharedInspectedEntryId ? inspectedSummary : ""}
+          ${surprised && canControlTurn ? '<p role="status">Застигнут врасплох · заверши ход</p>' :
+            !canControlTurn && !canManage ? '<p class="master-runtime-muted">Ожидание своего хода</p>' :
+            canControlTurn && ownEntry?.hp_current > 0 && !canActNow && !pending && !smite && !defense ? '<p role="status">Действия недоступны из-за состояния персонажа</p>' : ""}
+      ${canActNow ? `<div class="master-runtime-actions-row shared-combat-move" aria-label="Шаг по сетке">
+        ${canManage ? '<strong>Шаг по карте</strong>' : ""}
+        <div class="shared-combat-directions">
+          ${prone ? `<button class="btn" type="button" data-shared-command="stand" ${cannotStand ? "disabled" : ""}>Встать · ${standCost} фт.</button>` : directionButtons}
+        </div>
+        ${canManage ? `<details class="shared-gm-maneuvers" data-shared-disclosure="maneuvers" ${gmPanel("maneuvers")}><summary>Манёвры</summary>
+          <div class="master-runtime-actions-row">` : ""}
+        ${active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="dash">Рывок · действие</button>' : ""}
+        ${active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="hide">Засада · действие</button>' : ""}
+        ${active.bonus_hide && active.turn_resources?.bonus_action_available ? '<button class="btn" type="button" data-shared-command="bonus-hide">Засада · бонусное действие</button>' : ""}
+        ${conditions.includes("disengaged") ? '<span role="status">Отход до конца хода</span>' : `
+          ${active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="disengage">Отход · действие</button>' : ""}
+          ${active.bonus_disengage && active.turn_resources?.bonus_action_available ? '<button class="btn" type="button" data-shared-command="bonus-disengage">Отход · бонусное действие</button>' : ""}
+        `}
+        ${canManage ? "</div></details>" : ""}
+      </div>` : ""}
+      ${canActNow && !prone && active.bonus_approach ? `<div class="master-runtime-actions-row" aria-label="Бонусное сближение">
+        ${approachRemaining > 0 ? `
+          <span>Сближение · ${approachRemaining} фт.</span>
+          ${[["n", "Север"], ["w", "Запад"], ["e", "Восток"], ["s", "Юг"]].map(([value, label]) =>
+            `<button class="btn" type="button" data-shared-command="approach-${value}">${label}</button>`).join("")}
+        ` : active.turn_resources?.bonus_action_available && approachTargets.length ? `
+          <label>Цель сближения <select data-shared-approach-target>
+            ${approachTargets.map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}</option>`).join("")}
+          </select></label>
+          <button class="btn" type="button" data-shared-command="approach">Сближение · бонусное действие</button>
+        ` : ""}
+      </div>` : ""}
+      ${canActNow && active.turn_resources?.action_available && attackOptions.length && attackTargets.length ? `
+        <div aria-label="Атака оружием">
+          ${renderSharedAttackRows(attackOptions, attackTargets, state.attack_limit || 1)}
+          <button class="btn btn-primary" type="button" data-shared-command="basic-attack">${state.attack_limit > 1 ? "Выполнить серию" : "Атаковать"}</button>
+        </div>` : ""}
+      ${canActNow && classActions.length ? `<div class="master-runtime-actions-row" aria-label="Классовые способности">
+        ${layOnHands ? `<label>Союзник <select data-shared-heal-target>${healingTargets}</select></label>
+          <label>ХП <input data-shared-heal-points type="number" min="1" max="${layOnHands.remaining}" value="1"></label>` : ""}
+        ${vow && vowTargets ? `<label>Цель Обета вражды <select data-shared-vow-target>${vowTargets}</select></label>` : ""}
+        ${flurryTargets ? [1, 2].map((number) =>
+          `<label>Удар ${number} <select data-shared-flurry-target>${flurryTargets}</select></label>
+           ${flurry.open_hand ? `<label>Техника ${number} <select data-shared-open-hand>
+             <option value="">Без техники</option><option value="prone">Сбить с ног</option>
+             <option value="push:5">Толчок 5 фт.</option><option value="push:10">Толчок 10 фт.</option>
+             <option value="push:15">Толчок 15 фт.</option><option value="no_reactions">Запретить реакции</option>
+           </select></label>` : ""}`).join("") : ""}
+        ${classActions.map((feature) => `<button class="btn" type="button" data-shared-command="class-action" data-feature-id="${escapeHtml(feature.id)}"
+          ${feature.available && (!feature.targeted || ({ vow_of_enmity: vowTargets, flurry_of_blows: flurryTargets, lay_on_hands: healingTargets }[feature.id])) ? "" : "disabled"}>${escapeHtml(feature.name)} · ${feature.remaining}/${feature.total}</button>`).join("")}
+      </div>` : ""}
+      ${canActNow && spells.length ? `
+        <div class="master-runtime-actions-row" aria-label="Заклинания">
+          <label>Заклинание <select data-shared-spell-index>
+            ${spells.map(({index,name,level,range_ft,remaining,mode,available,cost,target_limit,effect_allies_only}) => `
+              <option value="${index}" data-spell-mode="${mode}" data-effect-allies-only="${effect_allies_only !== false}" data-target-limit="${target_limit}" ${!available || (level && !remaining) ? "disabled" : ""}>${escapeHtml(name)} · ${range_ft} фт. · ${cost === "bonus_action" ? "бонусное действие" : "действие"} · ${level ? `круг ${level}, ячеек ${remaining}` : "заговор"}</option>
+            `).join("")}
+          </select></label>
+          <label><span data-shared-spell-target-label>${firstSpell?.target_limit > 1 ? `Цели · до ${firstSpell.target_limit}` : "Цель"}</span>
+            <select data-shared-spell-target ${firstSpell?.target_limit > 1 ? 'multiple size="4"' : ""}>
+            ${spellTargets}
+          </select></label>
+          <button class="btn btn-primary" type="button" data-shared-command="cast" ${firstSpell && spellTargets && firstSpell.target_limit <= 1 ? "" : "disabled"}>Сотворить</button>
+        </div>` : ""}
+      ${canActNow && active.turn_resources?.action_available && aidTargets.length ? `
+        <div class="master-runtime-actions-row">
+          <label>Умирающий союзник <select data-shared-first-aid-target>
+            ${aidTargets.map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}</option>`).join("")}
+          </select></label>
+          <button class="btn" type="button" data-shared-command="stabilize">Первая помощь · действие</button>
+        </div>` : ""}
+      ${canActNow && state.can_move_mark && renderSharedSpellTargets(state.entries, active, "mark") ? `
+        <div class="master-runtime-actions-row">
+          <label>Новая цель метки <select data-shared-move-mark>${renderSharedSpellTargets(state.entries, active, "mark")}</select></label>
+          <button class="btn" type="button" data-shared-command="move-mark">Перенести метку · бонусное действие</button>
+        </div>` : ""}
+      ${ownEntry && (ownEntry.hp_current === 0 || ownEntry.last_death_roll === 20) ? `
+        <p data-shared-death-save role="status">${ownEntry.status === "dead" ? "Погиб" : ownEntry.status === "stable" ? "Стабилен · 0 ХП" :
+          ownEntry.hp_current > 0 ? "Спасбросок от смерти · 20 · восстановлен 1 ХП" :
+          `0 ХП · Успехи ${ownEntry.death_successes}/3 · Провалы ${ownEntry.death_failures}/3`}
+          ${ownEntry.last_death_roll != null && ownEntry.hp_current === 0 ? ` · Последний бросок: ${ownEntry.last_death_roll}` : ""}</p>` : ""}
+      ${ownEntry?.concentration ? `<p data-shared-concentration>Концентрация · ${escapeHtml(ownEntry.concentration.name)}</p>` : ""}
+      ${[...safeArray(ownEntry?.buffs), ...safeArray(ownEntry?.debuffs)]
+        .filter((effect) => effect.mechanic === "attack_save_bonus")
+        .map((effect) => `<p>${escapeHtml(effect.name)} · ${effect.sign === -1 ? "−" : "+"}1к${effect.die} к атакам и спасброскам</p>`).join("")}
+      ${visibleBuffs.map((effect) => `<p data-shared-timed-effect>${escapeHtml(effect.name)} · +${escapeHtml(String(effect.amount))} КД · ${escapeHtml(String(effect.remaining_rounds))} р.</p>`).join("")}
+      ${defense ? defense.waiting ? '<p role="status">Ожидается защитная реакция.</p>' : `
+        <div class="master-runtime-actions-row" role="status" data-shared-defense>
+          <span>${canManage ? `Попадание по цели «${escapeHtml(defense.target_name)}»` : "По тебе попали"} · +${defense.ac_bonus} КД до начала следующего хода</span>
+          <button class="btn" type="button" data-shared-command="defend">${escapeHtml(defense.name)} · реакция, ячейка ${defense.level}-го круга</button>
+          <button class="btn" type="button" data-shared-command="no-defense">Принять удар</button>
+        </div>` : ""}
+      ${smite ? smite.waiting ? '<p role="status">Ожидается решение по попаданию.</p>' : `
+        <div class="master-runtime-actions-row" role="status">
+          <span>${escapeHtml(smite.name)} · ${smite.critical ? "Критическое попадание" : "Попадание"} · ${smite.total}</span>
+          <label>Ячейка <select data-shared-smite-slot>
+            ${smite.slots.map(({level,remaining}) => `<option value="${level}">Круг ${level} · осталось ${remaining}</option>`).join("")}
+          </select></label>
+          <button class="btn" type="button" data-shared-command="smite">Божественная кара</button>
+          <button class="btn" type="button" data-shared-command="no-smite">Без кары</button>
+        </div>` : ""}
+      ${!smite && !defense && attackResult ? `<div data-shared-attack-result role="status">
+        ${safeArray(attackResult.strikes || [attackResult]).map((attack) => `<p>${renderSharedAttackResult(attack)}${Number.isInteger(attack.slot_remaining) ? ` · осталось ячеек этого круга: ${attack.slot_remaining}` : ""}</p>`).join("")}
+      </div>` : ""}
+      ${!canManage && canEndTurn ? endTurnButton : ""}
+    </section>
+    ${canManage && !pending && !smite && !defense ? `<details class="master-runtime-panel shared-gm-settings" data-shared-vision-settings
+      data-shared-disclosure="settings" ${gmPanel("settings")}>
+      <summary>Настройки боя</summary>
+      <div class="master-runtime-actions-row">
+        <label>Радиус, фт. <input data-shared-vision-radius type="number" min="5" max="300" value="${state.scene_grid?.vision_radius_ft || 30}"></label>
+        <label>Свет <select data-shared-ambient-light>
+          ${[["bright", "Яркий свет"], ["dim", "Тусклый свет"], ["darkness", "Темнота"], ["magical_darkness", "Магическая тьма"]].map(([value, name]) =>
+            `<option value="${value}" ${(state.scene_grid?.ambient_light || "bright") === value ? "selected" : ""}>${name}</option>`).join("")}
+        </select></label>
+        <button class="btn" type="button" data-shared-command="save-vision">Применить</button>
+      </div>
+      <button class="btn shared-combat-finish" type="button" data-shared-command="finish">Завершить бой</button>
+    </details>` : ""}
+    ${pending ? `<section class="master-runtime-panel" role="status" aria-label="Ожидает решение о реакции">
+      <div class="master-runtime-panel-head"><span>Атака по возможности</span><small>Шаг приостановлен</small></div>
+      ${pending.can_decide ? `<p>${escapeHtml(pending.attack_name)}</p>` : "<p>Ожидание решения о реакции.</p>"}
+      <div class="master-runtime-actions-row">
+        ${pending.can_decide ? `<button class="btn btn-primary" type="button" data-shared-command="attack">Атаковать</button>
+          <button class="btn" type="button" data-shared-command="skip">Пропустить</button>` : ""}
+        ${pending.can_cancel ? `<button class="btn" type="button" data-shared-command="cancel">Отменить шаг</button>` : ""}
+      </div>
+    </section>` : ""}
+      </aside>
+    </div>` : ""}
+  </div>`;
+
+  const initiative = root.querySelector("[data-shared-initiative]");
+  const currentCard = initiative?.querySelector('[aria-current="step"]');
+  if (currentCard && initiative.scrollWidth > initiative.clientWidth) {
+    const bounds = initiative.getBoundingClientRect();
+    const card = currentCard.getBoundingClientRect();
+    if (card.right > bounds.right || card.left < bounds.left) {
+      initiative.scrollLeft += card.left - bounds.left - (bounds.width - card.width) / 2;
+    }
+  }
+  root.querySelectorAll("[data-shared-inspect]").forEach((button) => {
+    button.addEventListener("click", () => {
+      table.sharedInspectedEntryId = button.dataset.sharedInspect;
+      renderMasterRoom();
+    });
+  });
+  root.querySelectorAll("[data-shared-disclosure]").forEach((details) => {
+    details.addEventListener("toggle", () => { openPanels[details.dataset.sharedDisclosure] = details.open; });
+  });
+  const spellPicker = root.querySelector("[data-shared-spell-index]");
+  const spellTargetPicker = root.querySelector("[data-shared-spell-target]");
+  const updateCastButton = () => {
+    const option = spellPicker.selectedOptions[0];
+    const count = spellTargetPicker.selectedOptions.length;
+    root.querySelector('[data-shared-command="cast"]').disabled =
+      !option || option.disabled || count < 1 || count > Number(option.dataset.targetLimit);
+  };
+  spellPicker?.addEventListener("change", () => {
+    const option = spellPicker.selectedOptions[0];
+    const limit = Number(option?.dataset.targetLimit || 1);
+    spellTargetPicker.multiple = limit > 1;
+    spellTargetPicker.size = limit > 1 ? 4 : 1;
+    root.querySelector("[data-shared-spell-target-label]").textContent = limit > 1 ? `Цели · до ${limit}` : "Цель";
+    spellTargetPicker.innerHTML = renderSharedSpellTargets(state.entries, active, option?.dataset.spellMode, option?.dataset.effectAlliesOnly !== "false");
+    restoreSpellTargets();
+    updateCastButton();
+  });
+  const primaryAttack = root.querySelector("[data-shared-attack-target]");
+  const tokenButtons = Array.from(root.querySelectorAll(".shared-combat-map [data-master-runtime-map-token-entry]"));
+  const targetStatus = root.querySelector("[data-shared-map-selection]");
+  const singleTargetPickers = Array.from(root.querySelectorAll(
+    "[data-shared-approach-target], [data-shared-heal-target], [data-shared-vow-target], [data-shared-first-aid-target], [data-shared-move-mark]"
+  ));
+  const flurryPickers = Array.from(root.querySelectorAll("[data-shared-flurry-target]"));
+  const findTargetOption = (picker, id) => picker && Array.from(picker.options).find((option) => option.value === id);
+  const setTarget = (picker, id) => {
+    if (findTargetOption(picker, id)) picker.value = id;
+  };
+  const rememberSpellTargets = () => {
+    table.sharedSpellTargetPlan = {
+      actorId: active?.entry_id, spellIndex: spellPicker.value,
+      ids: Array.from(spellTargetPicker.selectedOptions, (option) => option.value),
+    };
+    updateCastButton();
+    updateTargetHighlight();
+  };
+  function restoreSpellTargets() {
+    if (!spellTargetPicker) return;
+    const saved = table.sharedSpellTargetPlan;
+    if (saved && saved.actorId === active?.entry_id && saved.spellIndex === spellPicker.value) {
+      if (spellTargetPicker.multiple) {
+        for (const option of spellTargetPicker.options) option.selected = saved.ids.includes(option.value);
+      } else {
+        setTarget(spellTargetPicker, saved.ids[0]);
+      }
+    } else if (!spellTargetPicker.multiple) {
+      setTarget(spellTargetPicker, table.sharedMapTargetId);
+    }
+  }
+  function updateTargetHighlight() {
+    const marked = new Set([table.sharedMapTargetId]);
+    if (spellTargetPicker?.multiple) {
+      for (const option of spellTargetPicker.selectedOptions) marked.add(option.value);
+    }
+    for (const button of tokenButtons) {
+      const id = button.dataset.masterRuntimeMapTokenEntry;
+      button.setAttribute("aria-label", `Выбрать: ${mapEntries.get(id)?.name || "Участник"}`);
+      button.setAttribute("aria-pressed", String(marked.has(id)));
+      button.classList.toggle("shared-map-target", marked.has(id));
+    }
+    if (targetStatus) {
+      const names = Array.from(marked, (id) => mapEntries.get(id)?.name).filter(Boolean);
+      targetStatus.hidden = names.length === 0;
+      targetStatus.textContent = names.length ? `Выбрано на карте: ${names.join(", ")}` : "";
+    }
+  }
+  function selectMapTarget(id) {
+    if (!mapEntries.has(id)) return;
+    const spellOption = findTargetOption(spellTargetPicker, id);
+    if (spellOption && spellTargetPicker.multiple) {
+      const limit = Number(spellPicker.selectedOptions[0]?.dataset.targetLimit || 1);
+      if (!spellOption.selected && spellTargetPicker.selectedOptions.length >= limit) {
+        showToast(`Можно выбрать до ${limit} целей. Нажми на выделенный токен, чтобы снять выбор.`);
+        return;
+      }
+      spellOption.selected = !spellOption.selected;
+      table.sharedMapTargetId = spellOption.selected ? id : null;
+    } else {
+      table.sharedMapTargetId = id;
+      setTarget(spellTargetPicker, id);
+    }
+    setTarget(primaryAttack, table.sharedMapTargetId);
+    singleTargetPickers.forEach((picker) => setTarget(picker, table.sharedMapTargetId));
+    if (flurryPickers.length) setTarget(flurryPickers[0], table.sharedMapTargetId);
+    if (spellOption) rememberSpellTargets();
+    else updateTargetHighlight();
+  }
+  setTarget(primaryAttack, table.sharedMapTargetId);
+  singleTargetPickers.forEach((picker) => setTarget(picker, table.sharedMapTargetId));
+  setTarget(flurryPickers[0], table.sharedMapTargetId);
+  if (spellPicker && table.sharedSpellTargetPlan) {
+    const savedOption = Array.from(spellPicker.options).find((option) => option.value === table.sharedSpellTargetPlan.spellIndex && !option.disabled);
+    if (savedOption && spellPicker.value !== savedOption.value) {
+      spellPicker.value = savedOption.value;
+      spellPicker.dispatchEvent(new Event("change"));
+    }
+  }
+  restoreSpellTargets();
+  if (spellTargetPicker) updateCastButton();
+  updateTargetHighlight();
+  for (const button of tokenButtons) {
+    button.addEventListener("click", () => selectMapTarget(button.dataset.masterRuntimeMapTokenEntry));
+  }
+  primaryAttack?.addEventListener("change", () => {
+    table.sharedMapTargetId = primaryAttack.value;
+    updateTargetHighlight();
+  });
+  spellTargetPicker?.addEventListener("change", () => {
+    table.sharedMapTargetId = spellTargetPicker.multiple ? null : spellTargetPicker.value;
+    rememberSpellTargets();
+  });
+
+  const sceneMap = root.querySelector(".shared-combat-map .master-runtime-scene-map");
+  const routeControls = root.querySelector("[data-shared-route-controls]");
+  let plannedRoute = null;
+  let routeLine = null;
+  const clearRoute = () => {
+    plannedRoute = null;
+    routeLine?.remove();
+    routeLine = null;
+    if (routeControls) routeControls.hidden = true;
+  };
+  if (routeControls && sceneMap) {
+    sceneMap.addEventListener("click", (event) => {
+      if (event.target.closest("button") || table.sharedRouteRunning) return;
+      const bounds = sceneMap.getBoundingClientRect();
+      const x = Math.round((event.clientX - bounds.left) * mapWidth / bounds.width / cellSize);
+      const y = Math.round((event.clientY - bounds.top) * mapHeight / bounds.height / cellSize);
+      clearRoute();
+      plannedRoute = findSharedMapRoute(state.scene_grid, mapCombat.entries, active, [x, y]);
+      if (!plannedRoute) {
+        showToast("Не удалось построить путь в пределах оставшегося движения");
+        return;
+      }
+      const ns = "http://www.w3.org/2000/svg";
+      routeLine = document.createElementNS(ns, "svg");
+      routeLine.setAttribute("class", "shared-map-route");
+      routeLine.setAttribute("viewBox", "0 0 100 100");
+      routeLine.setAttribute("preserveAspectRatio", "none");
+      routeLine.setAttribute("aria-hidden", "true");
+      const line = document.createElementNS(ns, "polyline");
+      line.setAttribute("points", [
+        [mapPosition.x, mapPosition.y], ...plannedRoute.steps.map((item) => [item.x * cellSize, item.y * cellSize]),
+      ].map(([px,py]) => `${px / mapWidth * 100},${py / mapHeight * 100}`).join(" "));
+      routeLine.append(line);
+      sceneMap.append(routeLine);
+      const text = routeControls.querySelector("[data-shared-route-summary]");
+      text.textContent = `${plannedRoute.steps.length} кл. · ${plannedRoute.cost} фт.${canManage ? "" : " по видимой карте"}`;
+      routeControls.hidden = false;
+    });
+  }
+  async function sendStep(base, revision, direction, bonusApproach = false) {
+    const reply = await fetch(`${base}/step`, {
+      method: "POST", headers: getHeaders(true), body: JSON.stringify({
+        expected_revision: revision, entry_id: active.entry_id, direction, bonus_approach: bonusApproach,
+      }),
+    }).catch(() => null);
+    const result = await reply?.json().catch(() => null);
+    return { response: reply?.ok ? result : null, error: typeof result?.detail === "string" ? result.detail : "" };
+  }
+
+  root.querySelectorAll("[data-shared-command]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const command = button.dataset.sharedCommand;
+      if (command === "lobby") {
+        MASTER_ROOM_STATE.activeTableId = MASTER_ROOM_LOBBY_ID;
+        writeUiState();
+        renderMasterRoom();
+        return;
+      }
+      if (command === "clear-route") {
+        clearRoute();
+        return;
+      }
+      if (command === "follow-route" && !plannedRoute) return;
+      const enemyName = root.querySelector("[data-shared-enemy-name]")?.value.trim();
+      if (["add-enemy", "add-bestiary"].includes(command) && !enemyName) return showToast("Введи имя противника");
+      if (command === "finish" && !confirmMasterAction("Завершить общий бой?")) return;
+      root.querySelectorAll("[data-shared-command]").forEach((item) => { item.disabled = true; });
+      const base = `/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat`;
+      const expected_revision = state.revision;
+      let response;
+      let error = "";
+      if (["class-action", "class-rest", "class-long-rest"].includes(command)) {
+        response = await apiWrite(`${base}/${command === "class-long-rest" ? "class-rest" : command}`, {
+          expected_revision, ...(command === "class-action" ? { feature_id: button.dataset.featureId,
+            ...(button.dataset.featureId === "lay_on_hands" ? {
+              target_entry_id: root.querySelector("[data-shared-heal-target]").value,
+              healing_points: Number(root.querySelector("[data-shared-heal-points]").value),
+            } : button.dataset.featureId === "vow_of_enmity" ? {
+              target_entry_id: root.querySelector("[data-shared-vow-target]").value,
+            } : button.dataset.featureId === "flurry_of_blows" ? {
+              strike_target_ids: Array.from(root.querySelectorAll("[data-shared-flurry-target]"), (input) => input.value),
+              open_hand_choices: flurry.open_hand ? Array.from(root.querySelectorAll("[data-shared-open-hand]"), (input) => {
+                const [effect, distance] = input.value.split(":");
+                return effect ? { effect, ...(distance ? { push_ft: Number(distance) } : {}) } : null;
+              }) : null,
+            } : {}),
+          } : { rest: command === "class-long-rest" ? "long" : "short" }),
+        }, ["POST"]);
+      } else if (command === "cast" || command === "basic-attack") {
+        const strikes = Array.from(root.querySelectorAll("[data-shared-strike]"), (row) => ({
+          attack_index: Number(row.querySelector("[data-shared-attack-index]").value),
+          target_entry_id: row.querySelector("[data-shared-attack-target]").value,
+        })).filter((strike) => strike.target_entry_id);
+        const payload = command === "cast" ? {
+          expected_revision,
+          spell_index: Number(root.querySelector("[data-shared-spell-index]").value),
+          target_entry_ids: Array.from(spellTargetPicker.selectedOptions, (option) => option.value),
+        } : { expected_revision, strikes };
+        const reply = await fetch(`${base}/${command === "cast" ? "cast" : "attack"}`, {
+          method: "POST", headers: getHeaders(true), body: JSON.stringify(payload),
+        }).catch(() => null);
+        const result = await reply?.json().catch(() => null);
+        if (reply?.ok) response = result;
+        else if (typeof result?.detail === "string") error = result.detail;
+      } else if (command === "save-vision") {
+        const radiusInput = root.querySelector("[data-shared-vision-radius]");
+        if (!radiusInput.checkValidity() || !Number.isFinite(radiusInput.valueAsNumber)) {
+          showToast("Введи радиус от 5 до 300 фт.");
+          renderMasterRoom();
+          return;
+        }
+        const scene_grid = {
+          ...state.scene_grid,
+          vision_radius_ft: radiusInput.valueAsNumber,
+          ambient_light: root.querySelector("[data-shared-ambient-light]").value,
+        };
+        response = await apiWrite(base, { expected_revision, scene_grid }, ["PATCH"]);
+      } else if (command === "move-mark") {
+        response = await apiWrite(`${base}/move-mark`, {
+          expected_revision, target_entry_id: root.querySelector("[data-shared-move-mark]").value,
+        }, ["POST"]);
+      } else if (command === "stabilize") {
+        response = await apiWrite(`${base}/stabilize`, {
+          expected_revision, target_entry_id: root.querySelector("[data-shared-first-aid-target]").value,
+        }, ["POST"]);
+      } else if (["disengage", "bonus-disengage", "hide", "bonus-hide"].includes(command)) {
+        const bonus = command.startsWith("bonus-");
+        const action = bonus ? command.slice(6) : command;
+        response = await apiWrite(`${base}/${action}`, {
+          expected_revision, cost: bonus ? "bonus_action" : "action",
+        }, ["POST"]);
+      } else if (command === "approach") {
+        response = await apiWrite(`${base}/approach`, {
+          expected_revision, target_entry_id: root.querySelector("[data-shared-approach-target]").value,
+        }, ["POST"]);
+      } else if (command === "defend" || command === "no-defense") {
+        response = await apiWrite(`${base}/defense`, { expected_revision, use_reaction: command === "defend" }, ["POST"]);
+      } else if (command === "smite" || command === "no-smite") {
+        response = await apiWrite(`${base}/smite`, {
+          expected_revision, slot_level: command === "smite" ? Number(root.querySelector("[data-shared-smite-slot]").value) : null,
+        }, ["POST"]);
+      } else if (command === "turn" || command === "stand" || command === "dash") {
+        response = await apiWrite(`${base}/${command}`, { expected_revision }, ["POST"]);
+      } else if (command === "start") {
+        response = await apiWrite(`${base}/bootstrap`, {
+          surprised_entry_ids: Array.from(root.querySelectorAll("[data-shared-surprised]:checked"), (input) => input.value),
+          roll_initiative: root.querySelector("[data-shared-roll-initiative]").checked,
+        }, ["POST"]);
+      } else if (command === "finish") {
+        response = await apiWrite(base, { expected_revision, active: false }, ["PATCH"]);
+      } else if (command === "add-bestiary") {
+        const lookup = normalizeBestiaryLookupText(enemyName);
+        const monsters = await loadBestiaryBridgeEntries({toast: false});
+        const entry = safeArray(monsters).find((row) =>
+          [row.name, row.title, row.en_name, getBestiaryEntryId(row)].some((value) => normalizeBestiaryLookupText(value) === lookup)
+        );
+        if (entry) {
+          response = await apiWrite(`${base}/enemies`, buildSharedBestiaryEnemy(entry), ["POST"]);
+        } else {
+          error = "Карточка не найдена. Введи точное имя из бестиария.";
+        }
+      } else if (command === "add-enemy") {
+        response = await apiWrite(`${base}/enemies`, {
+          name: enemyName, hp_max: 10, ac: 12, initiative: -10,
+          attacks: [{ name: "Удар", attack_type: "melee", reach_ft: 5, attack_bonus: 3, damage_dice: "1d6+1", damage_type: "bludgeoning" }],
+        }, ["POST"]);
+      } else if (command === "follow-route") {
+        table.sharedRouteRunning = true;
+        let revision = expected_revision;
+        try {
+          for (const step of plannedRoute.steps) {
+            if (getActiveTable() !== table) break;
+            const result = await sendStep(base, revision, step.direction);
+            if (!result.response) {
+              error = result.error || "Маршрут остановлен. Состояние боя обновлено.";
+              await refreshSharedCombat(table);
+              break;
+            }
+            response = result.response;
+            const next = response.table.combat;
+            table.sharedCombat = next;
+            revision = next.revision;
+            if (next.movement_reaction || next.entries[next.turn_index]?.entry_id !== active.entry_id) break;
+          }
+        } finally {
+          table.sharedRouteRunning = false;
+          clearRoute();
+        }
+      } else if (pending) {
+        response = await apiWrite(`${base}/reaction`, { expected_revision, reaction_id: pending.id, choice: command }, ["POST"]);
+      } else {
+        const bonus_approach = command.startsWith("approach-");
+        ({ response, error } = await sendStep(base, expected_revision, bonus_approach ? command.slice(9) : command, bonus_approach));
+      }
+      if (error || !response) {
+        showToast(error || "Команда не принята. Состояние боя обновлено.");
+        if (!response && command !== "follow-route") await refreshSharedCombat(table);
+      }
+      const updated = response?.table?.combat || response;
+      if (updated && updated.revision > table.sharedCombat.revision) table.sharedCombat = updated;
+      if (getActiveTable() === table) renderMasterRoom();
+    });
+  });
+  scheduleSharedCombatPoll(root, table);
+}
+
+function scheduleSharedCombatPoll(root, table) {
+  sharedCombatPoll = window.setTimeout(async () => {
+    sharedCombatPoll = null;
+    if (getActiveTable() !== table || !root.querySelector("[data-master-shared-combat]") || !root.getClientRects().length) return;
+    if (!table.sharedRouteRunning) await refreshSharedCombat(table);
+    if (getActiveTable() === table && !sharedCombatPoll) scheduleSharedCombatPoll(root, table);
+  }, 2000);
+}
+
 export function renderMasterRoom() {
   const container = getSection("cabinet-masterroom");
   if (!container) return;
   ensureMasterRoomRuntimeStylePatch();
   ensureMasterRoomJournalStylePatch();
+  ensureMasterRoomRecoveryStylePatch();
+  ensureMasterRoomGameBoardEditorStylePatch();
+  ensureMasterRoomVisionOverlayStylePatch();
 
   if (!MASTER_ROOM_STATE.loaded) {
     container.innerHTML = `<div class="master-runtime-shell"><div class="master-runtime-empty">Master Room загружается...</div></div>`;
     return;
   }
 
+  clearTimeout(sharedCombatPoll);
+  sharedCombatPoll = null;
   const activeTable = getActiveTable();
+  if (activeTable?.sharedCombatId) {
+    renderSharedCombat(container, activeTable);
+    return;
+  }
   if (activeTable) ensureCurrentUserInTable(activeTable);
   const canManage = canManageTable(activeTable);
   normalizeMasterActiveTab(activeTable, canManage);
 
+  const combatTab = activeTable && MASTER_ROOM_STATE.activeTab === "combat" && canSeeMasterTab("combat", activeTable, canManage);
+  const activeBattle = combatTab && isActiveBattleView(activeTable, canManage);
+  const gameBoardMode = Boolean(combatTab && (activeBattle || MASTER_ROOM_STATE.ui.gameBoardOpen));
+  const openPanels = Array.from(container.querySelectorAll("[data-battle-disclosure]"), (panel) => [panel.dataset.battleDisclosure, panel.open]);
   container.innerHTML = `
-    <div class="master-runtime-shell" data-master-runtime="${MASTER_ROOM_VERSION}" data-master-stage="${escapeHtml(MASTER_ROOM_STATE.activeTab)}">
-      ${activeTable ? renderShellHeader(activeTable, canManage) : ""}
-      ${activeTable ? renderTableTabs(activeTable, canManage) : ""}
-      ${activeTable ? renderInlineQuickActions(activeTable, canManage) : ""}
+    <div class="master-runtime-shell ${gameBoardMode ? "is-game-board" : ""}" data-master-runtime="${MASTER_ROOM_VERSION}" data-master-stage="${escapeHtml(MASTER_ROOM_STATE.activeTab)}">
+      ${activeTable && !activeBattle ? renderShellHeader(activeTable, canManage) : ""}
+      ${activeTable && !activeBattle ? renderTableTabs(activeTable, canManage) : ""}
+      ${activeTable && !gameBoardMode ? renderInlineQuickActions(activeTable, canManage) : ""}
       <div class="master-runtime-layout ${activeTable ? "" : "no-table"}">
         <main class="master-runtime-main">
           ${renderActiveStage(activeTable, canManage)}
         </main>
-        ${activeTable ? renderRightRail(activeTable, canManage) : ""}
+        ${activeTable && !gameBoardMode ? renderRightRail(activeTable, canManage) : ""}
       </div>
     </div>
   `;
 
+  const restoredPanels = new Map(openPanels);
+  container.querySelectorAll("[data-battle-disclosure]").forEach((panel) => {
+    if (restoredPanels.has(panel.dataset.battleDisclosure)) panel.open = restoredPanels.get(panel.dataset.battleDisclosure);
+  });
   bindMasterRoomActions();
   bindCombatIfNeeded(activeTable, canManage);
+}
+
+function applyCombatDispositionPresentation(root, combat = {}) {
+  if (!root) return;
+  const entries = safeArray(combat?.entries);
+  const byId = new Map(entries.map((entry) => [String(entry?.entry_id || ""), entry]));
+
+  const applySide = (node, entry) => {
+    if (!node || !entry) return;
+    const disposition = normalizeCombatDisposition(entry);
+    node.classList.remove("is-hostile", "is-ally", "is-neutral");
+    node.classList.add(disposition === "hostile" ? "is-hostile" : disposition === "neutral" ? "is-neutral" : "is-ally");
+    node.dataset.combatDisposition = disposition;
+    node.setAttribute("aria-label", `${entry.name || "Участник"}: ${disposition === "hostile" ? "враг" : disposition === "neutral" ? "нейтральный" : "союзник"}`);
+  };
+
+  root.querySelectorAll("[data-combat-turn-index]").forEach((node) => {
+    const index = Math.max(0, safeNumber(node.dataset.combatTurnIndex, 0));
+    applySide(node, entries[index]);
+  });
+
+  root.querySelectorAll("[data-combat-entry]").forEach((node) => {
+    applySide(node, byId.get(String(node.dataset.combatEntry || "")));
+  });
+
+  const currentIndex = Math.max(0, Math.min(entries.length ? entries.length - 1 : 0, safeNumber(combat?.turn_index, 0)));
+  const current = entries[currentIndex] || null;
+  applySide(root.querySelector(".combat-ref-turn-banner"), current);
+
+  let targetId = String(
+    MASTER_ROOM_STATE.ui.selectedCombatTargetId ||
+    combat?.target_entry_id ||
+    safeArray(combat?.log).find((item) => item?.target_entry_id)?.target_entry_id ||
+    ""
+  );
+  let target = byId.get(targetId) || null;
+  if (!target && current) {
+    const currentHostile = normalizeCombatDisposition(current) === "hostile";
+    target = entries.find((entry) => entry !== current && (normalizeCombatDisposition(entry) === "hostile") !== currentHostile) || null;
+  }
+  applySide(root.querySelector(".combat-ref-target-card"), target);
+
+  // Старый combat.js рисует зелёный HP inline-стилем. Класс принадлежности на
+  // контейнере и CSS ниже намеренно имеют !important, чтобы враг был красным во
+  // всех представлениях: инициатива, текущий ход, цель и список участников.
+  root.querySelectorAll(".is-hostile .combat-ref-hp-meter").forEach((meter) => {
+    meter.dataset.hpSide = "hostile";
+  });
 }
 
 function bindCombatIfNeeded(table, canManage) {
@@ -5772,22 +10232,24 @@ function bindCombatIfNeeded(table, canManage) {
   bindCombatModule(root, {
     // combat.js вызывает несколько callbacks подряд и не ждёт Promise. Сериализация
     // не даёт HP, концентрации, ресурсу и журналу перетирать состояние друг друга.
-    onNextTurn: (payload) => enqueueMasterCombatMutation(() => advanceTurn(table, payload)),
+    onNextTurn: (payload) => enqueueMasterCombatMutation(() => {
+      if (table.combat.reaction_queue?.status !== "waiting") return advanceTurn(table, payload);
+    }),
+    onMovementReaction: (choice) => enqueueMasterCombatMutation(() => resolveMovementReaction(table, choice)),
     onFocusTurn: ({ turnIndex }) => enqueueMasterCombatMutation(() => setTurn(table, turnIndex)),
     onRoll: (payload) => enqueueMasterCombatMutation(() => addCombatRoll(table, payload)),
-    onDamage: (payload = {}) => enqueueMasterCombatMutation(() => patchCombatHp(
-      table,
-      payload.entryId,
-      -Math.abs(safeNumber(payload.delta, 0)),
-      "damage",
-      {
-        damageType: payload.damageType || "",
-        // У resolved-атаки/спелла наличие damageType означает, что подтверждение
-        // уже было в combat.js. Ручной GM-урон остаётся с защитой от мисклика.
-        skipConfirm: Object.prototype.hasOwnProperty.call(payload, "damageType"),
-        source: payload.source || "combat",
-      },
-    )),
+    onDamage: (payload = {}) => {
+      // Подтверждённая атака/заклинание содержит damageType. Такой урон применяется
+      // один раз из итогового onRoll вместе с ячейкой, эффектами и журналом.
+      if (Object.prototype.hasOwnProperty.call(payload, "damageType")) return Promise.resolve({ deferred: true });
+      return enqueueMasterCombatMutation(() => patchCombatHp(
+        table,
+        payload.entryId,
+        -Math.abs(safeNumber(payload.delta, 0)),
+        "damage",
+        { damageType: "", skipConfirm: false, source: payload.source || "combat" },
+      ));
+    },
     onHeal: (payload = {}) => enqueueMasterCombatMutation(() => patchCombatHp(
       table,
       payload.entryId,
@@ -5795,8 +10257,17 @@ function bindCombatIfNeeded(table, canManage) {
       "heal",
       { skipConfirm: Boolean(payload.confirmed), source: payload.source || "combat" },
     )),
-    onConcentrationCheck: (payload = {}) => enqueueMasterCombatMutation(() => handleMasterConcentrationCheck(table, payload)),
-    onSpendTurnResource: (payload) => enqueueMasterCombatMutation(() => spendCombatTurnResource(table, payload)),
+    onConcentrationCheck: (payload = {}) => {
+      // Проверки, вызванные уроном подтверждённого действия, применяются после HP в
+      // общей транзакции onRoll. Ручная проверка остаётся отдельным действием.
+      if (payload.source && safeNumber(payload.damage, 0) > 0) return Promise.resolve({ deferred: true });
+      return enqueueMasterCombatMutation(() => handleMasterConcentrationCheck(table, payload));
+    },
+    onSpendTurnResource: (payload = {}) => {
+      // Для заклинания ресурс расходуется только после успешной проверки ячейки.
+      if (["spell", "attack", "multiattack"].includes(displayText(payload.actionType, "").toLowerCase())) return Promise.resolve({ deferred: true });
+      return enqueueMasterCombatMutation(() => spendCombatTurnResource(table, payload));
+    },
     onSaveCombatant: ({ entryId, patch }) => enqueueMasterCombatMutation(() => patchCombatEntry(table, entryId, patch)),
     onRemoveEntry: ({ entryId }) => enqueueMasterCombatMutation(() => removeCombatEntry(table, entryId)),
     onLogFilter: ({ filter }) => {
@@ -5810,15 +10281,319 @@ function bindCombatIfNeeded(table, canManage) {
       renderMasterRoom();
     },
   });
+  applyCombatDispositionPresentation(root, table.combat);
+}
+
+
+// ============================================================
+// ROUND 55 — MONSTER TURN RUNTIME
+// ============================================================
+// combat.js v21 умеет исполнять действия и отправлять расход ресурса, но именно
+// Master Room владеет инициативой. Поэтому автоматическая перезарядка, возврат
+// легендарных очков и окно действия логова должны жить здесь.
+
+function isMasterBestiaryMonster(entry = {}) {
+  return Boolean(
+    inferCombatEntityKind(entry) === "enemy"
+    && (
+      entry.bestiary_id
+      || entry.bestiary_compiled
+      || entry.bestiary_summary
+      || safeArray(entry.monster_resources).length
+    )
+  );
+}
+
+function normalizeMasterMonsterResource(raw = {}, index = 0) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const kind = displayText(source.kind || source.type, "unlimited");
+  const maxRaw = Number(source.max ?? source.total);
+  const max = Number.isFinite(maxRaw) ? Math.max(0, maxRaw) : null;
+  const currentRaw = Number(source.current ?? source.remaining);
+  const current = max === null
+    ? (Number.isFinite(currentRaw) ? Math.max(0, currentRaw) : null)
+    : Math.max(0, Math.min(max, Number.isFinite(currentRaw) ? currentRaw : max));
+  return {
+    ...cloneCombatProfileValue(source, {}),
+    id: displayText(source.id || source.resource_id, `monster-resource-${index + 1}`),
+    name: displayText(source.name || source.label, `Ресурс ${index + 1}`),
+    kind,
+    current,
+    max,
+    ready: source.ready !== undefined ? Boolean(source.ready) : kind === "recharge" ? current !== 0 : true,
+    recharge_min: Math.max(1, safeNumber(source.recharge_min, 6)),
+    recharge_max: Math.max(1, safeNumber(source.recharge_max, source.recharge_min || 6)),
+    recharge_roll: displayText(source.recharge_roll, "1d6"),
+    reset: displayText(source.reset, "none"),
+    action_id: displayText(source.action_id, ""),
+  };
+}
+
+function getMasterMonsterResources(entry = {}) {
+  const raw = safeArray(entry.monster_resources).length
+    ? safeArray(entry.monster_resources)
+    : safeArray(entry.bestiary_compiled?.resources || entry.bestiary_summary?.resources);
+  return raw.map(normalizeMasterMonsterResource);
+}
+
+function setMasterMonsterResources(entry = {}, resources = []) {
+  const normalized = safeArray(resources).map(normalizeMasterMonsterResource);
+  const byId = Object.fromEntries(normalized.map((resource) => [resource.id, resource]));
+  entry.monster_resources = cloneCombatProfileValue(normalized, []);
+  entry.monster_resources_by_id = cloneCombatProfileValue(byId, {});
+  entry.legendary_action_points = cloneCombatProfileValue(byId["legendary-action-points"] || null, null);
+  if (entry.bestiary_compiled && typeof entry.bestiary_compiled === "object") {
+    entry.bestiary_compiled.resources = cloneCombatProfileValue(normalized, []);
+  }
+  if (entry.bestiary_summary && typeof entry.bestiary_summary === "object") {
+    entry.bestiary_summary.resources = cloneCombatProfileValue(normalized, []);
+    if (entry.bestiary_summary.compiled && typeof entry.bestiary_summary.compiled === "object") {
+      entry.bestiary_summary.compiled.resources = cloneCombatProfileValue(normalized, []);
+    }
+  }
+  return normalized;
+}
+
+function appendMasterMonsterRuntimeLog(table, entry = {}, payload = {}) {
+  table.combat = normalizeCombat(table.combat, table);
+  const createdAt = new Date().toISOString();
+  const logEntry = {
+    id: makeId("log"),
+    event_type: displayText(payload.event_type, "system"),
+    entry_id: displayText(entry.entry_id, ""),
+    target_entry_id: "",
+    actor_name: displayText(entry.name, "Монстр"),
+    target_name: "",
+    reason: displayText(payload.reason || payload.title, "Ресурс монстра"),
+    summary: displayText(payload.summary, ""),
+    dice: displayText(payload.dice, ""),
+    modifier: 0,
+    roll_total: payload.total ?? null,
+    total: payload.total ?? null,
+    damage: 0,
+    damage_type: "",
+    outcome: displayText(payload.outcome, ""),
+    turn_resource: "none",
+    round: Math.max(1, safeNumber(table.combat.round, 1)),
+    scope: "public",
+    created_at: createdAt,
+  };
+  table.combat.log = [logEntry, ...safeArray(table.combat.log)].slice(0, 160);
+  emitMasterEvent({
+    type: logEntry.event_type === "roll" ? "roll" : "combat",
+    title: logEntry.reason,
+    description: logEntry.summary,
+    actor: logEntry.actor_name,
+    entry_id: logEntry.entry_id,
+    round: logEntry.round,
+    combat_type: payload.combat_type || "monster_resource",
+    outcome: logEntry.outcome,
+    scope: "public",
+  });
+  return logEntry;
+}
+
+function resetMasterMonsterRoundResources(table) {
+  safeArray(table?.combat?.entries).forEach((entry) => {
+    if (!isMasterBestiaryMonster(entry) || isDeadEnemyCombatEntry(entry)) return;
+    const resources = getMasterMonsterResources(entry);
+    let changed = false;
+    resources.forEach((resource, index) => {
+      if (resource.kind !== "lair_action" && resource.reset !== "round") return;
+      const max = resource.max === null ? 1 : Math.max(0, safeNumber(resource.max, 1));
+      resources[index] = { ...resource, current: max, ready: max > 0 };
+      changed = true;
+    });
+    if (changed) setMasterMonsterResources(entry, resources);
+  });
+}
+
+function beginMasterMonsterTurn(table, entry = {}, options = {}) {
+  if (!isMasterBestiaryMonster(entry) || isDeadEnemyCombatEntry(entry)) return { recharge_rolls: [], reset: [] };
+  const resources = getMasterMonsterResources(entry);
+  const rechargeRolls = [];
+  const reset = [];
+  let changed = false;
+
+  resources.forEach((resource, index) => {
+    if (resource.kind === "recharge") {
+      const unavailable = resource.ready === false || safeNumber(resource.current, 0) <= 0;
+      if (!unavailable) return;
+      const roll = rollDie(6);
+      const success = roll >= resource.recharge_min && roll <= resource.recharge_max;
+      const max = resource.max === null ? 1 : Math.max(1, safeNumber(resource.max, 1));
+      resources[index] = { ...resource, current: success ? max : 0, ready: success, last_recharge_roll: roll };
+      rechargeRolls.push({ resource: resources[index], roll, success });
+      changed = true;
+      return;
+    }
+
+    if (resource.reset === "turn_start" || resource.kind === "legendary_points" || resource.kind === "sequence") {
+      const max = resource.max === null ? 1 : Math.max(0, safeNumber(resource.max, 1));
+      if (safeNumber(resource.current, 0) !== max || resource.ready === false) {
+        resources[index] = { ...resource, current: max, ready: max > 0 };
+        reset.push(resources[index]);
+        changed = true;
+      }
+    }
+  });
+
+  if (changed) setMasterMonsterResources(entry, resources);
+  if (!options.silent) {
+    rechargeRolls.forEach(({ resource, roll, success }) => {
+      appendMasterMonsterRuntimeLog(table, entry, {
+        event_type: "roll",
+        reason: "Автоматическая перезарядка",
+        summary: `${resource.name}: d6 = ${roll}; нужно ${resource.recharge_min}${resource.recharge_max !== resource.recharge_min ? `–${resource.recharge_max}` : ""}. ${success ? "Способность снова готова." : "Способность остаётся недоступной."}`,
+        dice: "1d6",
+        total: roll,
+        outcome: success ? "восстановлено" : "не восстановлено",
+        combat_type: "recharge",
+      });
+    });
+    const legendary = reset.find((resource) => resource.kind === "legendary_points");
+    if (legendary) {
+      appendMasterMonsterRuntimeLog(table, entry, {
+        reason: "Легендарные действия восстановлены",
+        summary: `${legendary.name}: ${legendary.current}/${legendary.max}`,
+        outcome: "восстановлено",
+        combat_type: "legendary_reset",
+      });
+    }
+  }
+  return { recharge_rolls: rechargeRolls, reset };
+}
+
+function getMasterLairOwners(table, round = null) {
+  const currentRound = Math.max(1, safeNumber(round ?? table?.combat?.round, 1));
+  const runtime = table?.combat?.lair_runtime && typeof table.combat.lair_runtime === "object" ? table.combat.lair_runtime : {};
+  const usedByEntry = runtime.used_by_entry && typeof runtime.used_by_entry === "object" ? runtime.used_by_entry : {};
+  return safeArray(table?.combat?.entries).filter((entry) => {
+    if (!isMasterBestiaryMonster(entry) || isDeadEnemyCombatEntry(entry)) return false;
+    if (!safeArray(entry.lair_actions || entry.bestiary_summary?.lair_actions || entry.bestiary_compiled?.sections?.lair_actions).length) return false;
+    if (safeNumber(usedByEntry[entry.entry_id], 0) === currentRound) return false;
+    const resource = getMasterMonsterResources(entry).find((item) => item.kind === "lair_action" || item.id === "lair-action-turn");
+    return !resource || resource.current === null || safeNumber(resource.current, 0) > 0;
+  });
+}
+
+function enterMasterLairWindow(table, owners = [], resume = {}) {
+  const queue = safeArray(owners).map((entry) => displayText(entry.entry_id, "")).filter(Boolean);
+  if (!queue.length) return false;
+  const ownerId = queue.shift();
+  const entries = safeArray(table.combat.entries);
+  const ownerIndex = entries.findIndex((entry) => String(entry.entry_id) === String(ownerId));
+  if (ownerIndex < 0) return false;
+  const owner = entries[ownerIndex];
+  const runtime = table.combat.lair_runtime && typeof table.combat.lair_runtime === "object" ? table.combat.lair_runtime : {};
+  const usedByEntry = runtime.used_by_entry && typeof runtime.used_by_entry === "object" ? { ...runtime.used_by_entry } : {};
+  const round = Math.max(1, safeNumber(resume.round ?? table.combat.round, 1));
+  usedByEntry[ownerId] = round;
+  table.combat.lair_runtime = {
+    ...runtime,
+    used_by_entry: usedByEntry,
+    pending: {
+      owner_entry_id: ownerId,
+      owner_turn_resources: cloneCombatProfileValue(owner.turn_resources, {}),
+      owner_turn_flags: cloneCombatProfileValue(owner.turn_flags, {}),
+      remaining_owner_ids: queue,
+      resume_entry_id: displayText(resume.resume_entry_id, ""),
+      resume_index: Math.max(0, safeNumber(resume.resume_index, 0)),
+      resume_round_delta: Math.max(0, safeNumber(resume.resume_round_delta, 0)),
+      round,
+    },
+  };
+  table.combat.turn_index = ownerIndex;
+  owner.turn_resources = {
+    ...makeDefaultTurnResources(0),
+    action_available: false,
+    bonus_action_available: false,
+    reaction_available: false,
+    free_action_available: false,
+    object_interaction_available: false,
+    movement_total: 0,
+    movement_used: 0,
+    movement_remaining: 0,
+    lair_action_window: true,
+  };
+  owner.turn_flags = { ...owner.turn_flags, lair_action_window: true };
+  emitMasterEvent({
+    type: "combat",
+    title: "Инициатива 20 — действие логова",
+    description: `${owner.name || "Монстр"}: выбери действие логова в GM-инструментах или нажми «Завершить ход», чтобы пропустить окно.`,
+    actor: owner.name || "Монстр",
+    entry_id: owner.entry_id,
+    round,
+    combat_type: "lair_action",
+    scope: "public",
+  });
+  return true;
+}
+
+function shouldOpenMasterLairWindow(leavingEntry = {}, nextEntry = {}, wrapped = false) {
+  const leavingInitiative = safeNumber(leavingEntry?.initiative, -999);
+  const nextInitiative = safeNumber(nextEntry?.initiative, -999);
+  if (wrapped) return leavingInitiative > 20;
+  return leavingInitiative >= 20 && nextInitiative < 20;
+}
+
+function restoreMasterLairOwner(table, pending = {}) {
+  const owner = safeArray(table?.combat?.entries).find((entry) => String(entry.entry_id) === String(pending.owner_entry_id));
+  if (!owner) return;
+  owner.turn_resources = cloneCombatProfileValue(pending.owner_turn_resources, owner.turn_resources || {});
+  owner.turn_flags = cloneCombatProfileValue(pending.owner_turn_flags, {});
+}
+
+async function resumeAfterMasterLairWindow(table, payload = {}) {
+  const runtime = table.combat.lair_runtime && typeof table.combat.lair_runtime === "object" ? table.combat.lair_runtime : {};
+  const pending = runtime.pending && typeof runtime.pending === "object" ? runtime.pending : null;
+  if (!pending) return null;
+  restoreMasterLairOwner(table, pending);
+
+  const remainingOwners = safeArray(pending.remaining_owner_ids)
+    .map((id) => safeArray(table.combat.entries).find((entry) => String(entry.entry_id) === String(id)))
+    .filter(Boolean);
+  if (remainingOwners.length) {
+    const entered = enterMasterLairWindow(table, remainingOwners, pending);
+    if (entered) {
+      if (!payload.deferPersist) await persistMasterRoom();
+      if (!payload.suppressRender) renderMasterRoom();
+      return { ok: true, lair_window: true, round: table.combat.round };
+    }
+  }
+
+  table.combat.lair_runtime = { ...runtime, pending: null };
+  const roundDelta = Math.max(0, safeNumber(pending.resume_round_delta, 0));
+  if (roundDelta > 0) {
+    table.combat.round = Math.max(1, safeNumber(table.combat.round, 1) + roundDelta);
+    resetMasterMonsterRoundResources(table);
+    emitMasterEvent({ type: "combat", title: "Новый раунд", description: `Раунд ${table.combat.round}`, combat_type: "round" });
+  }
+  const entries = safeArray(table.combat.entries);
+  let resumeIndex = entries.findIndex((entry) => String(entry.entry_id) === String(pending.resume_entry_id));
+  if (resumeIndex < 0) resumeIndex = Math.max(0, Math.min(entries.length - 1, safeNumber(pending.resume_index, 0)));
+  table.combat.turn_index = resumeIndex;
+  const current = entries[resumeIndex] || null;
+  if (current) {
+    resetCombatEntryTurnResources(current);
+    beginMasterMonsterTurn(table, current);
+  }
+  emitMasterEvent({ type: "combat", title: "Следующий ход", description: current?.name || "", combat_type: "turn" });
+  if (!payload.deferPersist) await persistMasterRoom();
+  if (!payload.suppressRender) renderMasterRoom();
+  return { ok: true, turn_index: table.combat.turn_index, round: table.combat.round, resumed_from_lair: true };
 }
 
 async function advanceTurn(table, payload = {}) {
   table.combat = normalizeCombat(table.combat, table);
+  const resumed = await resumeAfterMasterLairWindow(table, payload);
+  if (resumed) return resumed;
+
   const entries = safeArray(table.combat.entries);
   if (!entries.length) {
-    await persistMasterRoom();
-    renderMasterRoom();
-    return;
+    if (!payload.deferPersist) await persistMasterRoom();
+    if (!payload.suppressRender) renderMasterRoom();
+    return { ok: false, reason: "no_entries" };
   }
 
   const count = entries.length;
@@ -5847,37 +10622,141 @@ async function advanceTurn(table, payload = {}) {
     table.combat.active = false;
     emitMasterEvent({ type: "combat", title: "Бой завершён", description: "Не осталось активных врагов/ходов", combat_type: "end" });
   } else {
+    const candidate = entries[nextIndex] || null;
+
+    // Если весь порядок инициативы выше 20, окно логова текущего раунда должно
+    // произойти перед переносом на следующий раунд, а не исчезнуть при wrap.
+    if (roundDelta > 0 && shouldOpenMasterLairWindow(leavingEntry, candidate, true)) {
+      const owners = getMasterLairOwners(table, table.combat.round);
+      if (owners.length && enterMasterLairWindow(table, owners, {
+        resume_entry_id: candidate?.entry_id || "",
+        resume_index: nextIndex,
+        resume_round_delta: roundDelta,
+        round: table.combat.round,
+      })) {
+        if (!payload.deferPersist) await persistMasterRoom();
+        if (!payload.suppressRender) renderMasterRoom();
+        return { ok: true, lair_window: true, round: table.combat.round };
+      }
+    }
+
     if (roundDelta > 0) {
       table.combat.round = Math.max(1, safeNumber(table.combat.round, 1) + roundDelta);
+      resetMasterMonsterRoundResources(table);
       emitMasterEvent({ type: "combat", title: "Новый раунд", description: `Раунд ${table.combat.round}`, combat_type: "round" });
     }
+
+    // Обычное пересечение инициативы 20. На новом раунде с первым участником
+    // ниже 20 окно открывается до его хода.
+    const crossesTwenty = roundDelta > 0
+      ? safeNumber(candidate?.initiative, -999) < 20
+      : shouldOpenMasterLairWindow(leavingEntry, candidate, false);
+    if (crossesTwenty) {
+      const owners = getMasterLairOwners(table, table.combat.round);
+      if (owners.length && enterMasterLairWindow(table, owners, {
+        resume_entry_id: candidate?.entry_id || "",
+        resume_index: nextIndex,
+        resume_round_delta: 0,
+        round: table.combat.round,
+      })) {
+        if (!payload.deferPersist) await persistMasterRoom();
+        if (!payload.suppressRender) renderMasterRoom();
+        return { ok: true, lair_window: true, round: table.combat.round };
+      }
+    }
+
     table.combat.turn_index = Math.max(0, Math.min(count - 1, nextIndex));
     const current = table.combat.entries[table.combat.turn_index];
-    if (current) resetCombatEntryTurnResources(current);
+    if (current) {
+      resetCombatEntryTurnResources(current);
+      beginMasterMonsterTurn(table, current);
+    }
     const skippedText = skipped.size ? `; пропущено: ${Array.from(skipped).length}` : "";
     emitMasterEvent({ type: "combat", title: "Следующий ход", description: `${current?.name || ""}${skippedText}`, combat_type: "turn" });
+  }
+
+  if (!payload.deferPersist) await persistMasterRoom();
+  if (!payload.suppressRender) renderMasterRoom();
+  return { ok: true, turn_index: table.combat.turn_index, round: table.combat.round };
+}
+
+async function setTurn(table, turnIndex) {
+  table.combat = normalizeCombat(table.combat, table);
+  const entries = safeArray(table.combat.entries);
+  if (!entries.length) return;
+  const previousIndex = Math.max(0, Math.min(entries.length - 1, safeNumber(table.combat.turn_index, 0)));
+  const nextIndex = Math.max(0, Math.min(entries.length - 1, safeNumber(turnIndex, 0)));
+
+  if (previousIndex !== nextIndex) {
+    tickMasterCombatEffectsForEntry(table, entries[previousIndex] || null);
+    table.combat.turn_index = nextIndex;
+    resetCombatEntryTurnResources(entries[nextIndex]);
+    beginMasterMonsterTurn(table, entries[nextIndex]);
+    emitMasterEvent({
+      type: "combat",
+      title: "Ход выбран вручную",
+      description: entries[nextIndex]?.name || "Участник",
+      combat_type: "turn",
+      scope: "public",
+    });
   }
 
   await persistMasterRoom();
   renderMasterRoom();
 }
 
-async function setTurn(table, turnIndex) {
-  table.combat = normalizeCombat(table.combat, table);
-  table.combat.turn_index = Math.max(0, Math.min(safeArray(table.combat.entries).length - 1, safeNumber(turnIndex, 0)));
-  await persistMasterRoom();
-  renderMasterRoom();
+function getMasterTurnResourceAvailability(entry = {}, resourceValue = "none", amountValue = 1) {
+  const resource = displayText(resourceValue, "none");
+  const amount = Math.max(0, safeNumber(amountValue, 1));
+  const turn = normalizeMasterTurnResources(entry, entry.speed);
+  if (!resource || resource === "none") return { ok: true, resource, turn };
+  if (resource === "movement") {
+    const remaining = Math.max(0, safeNumber(turn.movement_remaining, 0));
+    return { ok: remaining >= amount, resource, turn, remaining, required: amount };
+  }
+  const fieldMap = {
+    action: "action_available",
+    bonus_action: "bonus_action_available",
+    reaction: "reaction_available",
+    free_action: "free_action_available",
+    object_interaction: "object_interaction_available",
+  };
+  const field = fieldMap[resource];
+  if (!field) return { ok: true, resource, turn };
+  return { ok: Boolean(turn[field]), resource, turn, field };
 }
 
-async function spendCombatTurnResource(table, payload = {}) {
-  table.combat = normalizeCombat(table.combat, table);
+function getMasterTurnResourceLabel(resource = "none") {
+  return ({
+    action: "основное действие",
+    bonus_action: "бонусное действие",
+    reaction: "реакция",
+    free_action: "свободное действие",
+    object_interaction: "взаимодействие с предметом",
+    movement: "движение",
+  })[resource] || "ресурс хода";
+}
+
+async function spendCombatTurnResource(table, payload = {}, options = {}) {
+  // В атомарной транзакции addCombatRoll текущая запись уже нормализована.
+  // Повторная normalizeCombat создала бы новый объект и оставила бы caller со stale-reference.
+  if (!options.skipNormalize) table.combat = normalizeCombat(table.combat, table);
   const entry = table.combat.entries.find((item) => String(item.entry_id) === String(payload.entryId || payload.entry_id || ""));
-  if (!entry) return;
+  if (!entry) return { ok: false, reason: "entry_not_found" };
 
   const resource = displayText(payload.resource, "none");
   const amount = Math.max(0, safeNumber(payload.amount, 1));
-  const turn = normalizeMasterTurnResources(entry, entry.speed);
+  const availability = getMasterTurnResourceAvailability(entry, resource, amount);
+  if (!availability.ok) {
+    return {
+      ok: false,
+      reason: "resource_unavailable",
+      resource,
+      message: `${getMasterTurnResourceLabel(resource)} уже недоступно`,
+    };
+  }
 
+  const turn = availability.turn;
   if (resource === "movement") {
     const cost = amount || 0;
     turn.movement_used = Math.max(0, safeNumber(turn.movement_used, 0) + cost);
@@ -5895,12 +10774,128 @@ async function spendCombatTurnResource(table, payload = {}) {
   }
 
   entry.turn_resources = turn;
-  // Не спамим основной журнал отдельной строкой на каждый ресурс: сам бросок/действие
-  // уже пишет лог. Здесь только сохраняем state для последующего render.
-  await persistMasterRoom();
+  // Само действие пишет боевой лог. Здесь меняется только state ресурса.
+  if (!options.deferPersist) await persistMasterRoom();
+  if (!options.suppressRender && options.render) renderMasterRoom();
+  return { ok: true, resource, entry_id: entry.entry_id, turn };
 }
 
-async function moveCombatToken(table, payload = {}) {
+function getMovementThreats(combat, mover, destination) {
+  if (mover.turn_flags?.disengaged) return [];
+  const side = normalizeCombatDisposition(mover);
+  return combat.entries.flatMap((owner) => {
+    const ownerSide = normalizeCombatDisposition(owner);
+    if (ownerSide === side || ownerSide === "neutral" || side === "neutral" || owner.hp_current <= 0 ||
+        !normalizeMasterTurnResources(owner, owner.speed).reaction_available ||
+        getCombatConditionKeys(owner).some((key) => ["incapacitated", "unconscious", "paralyzed", "stunned", "petrified", "dead"].includes(key))) return [];
+    const option = findOpportunityAttack(combat, owner, mover, destination);
+    return option ? [{ owner, option }] : [];
+  });
+}
+
+function previewMovementThreats(combat, mover, start, direction, distance) {
+  const scene = combat.scene;
+  const step = getSceneGridSize(scene);
+  const delta = getMovementDelta(direction, step);
+  const names = new Set();
+  let from = start;
+  for (let remaining = distance; remaining > 0; remaining -= step) {
+    const to = snapScenePosition({ ...from, x: from.x + delta.x, y: from.y + delta.y, z: from.z + delta.z }, scene);
+    if (to.x === from.x && to.y === from.y && to.z === from.z) break;
+    if (findCombatSceneCollision(combat.entries, mover, to, scene)) break;
+    for (const { owner } of getMovementThreats(combat, { ...mover, scene_state: from }, to)) names.add(owner.name);
+    from = to;
+  }
+  return [...names];
+}
+
+function canDecideMovementReaction(table, queue) {
+  const ownerId = queue?.candidates?.[queue.cursor]?.owner_entry_id;
+  const owner = safeArray(table.combat?.entries).find((entry) => entry.entry_id === ownerId);
+  return canControlCombatEntry(table, owner, canManageTable(table));
+}
+
+async function resolveMovementReaction(table, choice) {
+  const queue = table.combat.reaction_queue;
+  if (queue?.status !== "waiting" || queue.id !== choice.queueId || queue.cursor !== choice.cursor) return;
+  const move = queue.pending_action;
+  const mover = getCurrentCombatEntry(table.combat);
+  if (!mover || mover.entry_id !== move.entryId) return;
+  if (choice.action === "reaction-cancel-move") {
+    if (!canControlCombatEntry(table, mover, canManageTable(table))) return;
+    table.combat.reaction_queue = null;
+    await persistMasterRoom();
+    renderMasterRoom();
+    return;
+  }
+  if (!canDecideMovementReaction(table, queue)) return;
+  const candidate = queue.candidates[queue.cursor];
+  const preview = buildMovementPreview(table, { ...move, distance: move.step });
+  const threat = preview?.ok && getMovementThreats(table.combat, mover, preview.to).find(({ owner }) => owner.entry_id === candidate.owner_entry_id);
+  queue.cursor += 1;
+  if (queue.cursor >= queue.candidates.length) queue.status = "resolved";
+  if (choice.action === "reaction-use" && threat) {
+    await addCombatRoll(table, rollOpportunityAttack(threat.owner, mover, threat.option));
+  } else {
+    emitMasterEvent({ type: "combat", combat_type: "reaction", title: "Реакция пропущена",
+      description: candidate.owner_name, actor: candidate.owner_name });
+  }
+  const current = getCurrentCombatEntry(table.combat);
+  if (!current || current.hp_current <= 0 || getMovementRuleState(current, table.combat.scene).hardStop) {
+    table.combat.reaction_queue = null;
+    await persistMasterRoom();
+    renderMasterRoom();
+    return;
+  }
+  if (queue.cursor < queue.candidates.length) {
+    await persistMasterRoom();
+    renderMasterRoom();
+    return;
+  }
+  table.combat.reaction_queue = null;
+  await moveCombatToken(table, move, { resolvedStep: true });
+}
+
+async function moveCombatToken(table, payload = {}, { resolvedStep = false } = {}) {
+  const combat = table.combat = normalizeCombat(table.combat, table);
+  const mover = getCurrentCombatEntry(combat);
+  const canManage = canManageTable(table);
+  if (combat.reaction_queue?.status === "waiting" || !mover ||
+      mover.entry_id !== payload.entryId || !canControlCombatEntry(table, mover, canManage)) return;
+  if (payload.freeMove && canManage) {
+    await applyCombatMovementStep(table, payload);
+  } else {
+    const step = getSceneGridSize(combat.scene);
+    const distance = snapMovementDistance(payload.distance, combat.scene);
+    for (let remaining = distance; remaining > 0; remaining -= step) {
+      const current = getCurrentCombatEntry(table.combat);
+      if (!current || current.hp_current <= 0) break;
+      const preview = buildMovementPreview(table, { ...payload, distance: step, freeMove: false });
+      if (!preview?.ok) {
+        if (preview) showToast(preview.message);
+        break;
+      }
+      const threats = resolvedStep ? [] : getMovementThreats(table.combat, current, preview.to);
+      resolvedStep = false;
+      if (threats.length) {
+        table.combat.reaction_queue = {
+          id: makeId("opportunity"), status: "waiting", cursor: 0, trigger: { type: "on_move" },
+          pending_action: { kind: "movement", entryId: current.entry_id, direction: payload.direction, distance: remaining, step },
+          candidates: threats.map(({ owner, option }) => ({
+            owner_entry_id: owner.entry_id, owner_name: owner.name,
+            reaction: { name: "Атака по возможности", description: option.attack.name },
+          })),
+        };
+        break;
+      }
+      await applyCombatMovementStep(table, { ...payload, distance: step, freeMove: false });
+    }
+  }
+  await persistMasterRoom();
+  renderMasterRoom();
+}
+
+async function applyCombatMovementStep(table, payload) {
   table.combat = normalizeCombat(table.combat, table);
   const scene = normalizeCombatScene(table.combat.scene, table);
   const entries = safeArray(table.combat.entries);
@@ -5957,8 +10952,7 @@ async function moveCombatToken(table, payload = {}) {
     scope: destination.visible_to_players ? "public" : "gm",
   });
 
-  await persistMasterRoom();
-  renderMasterRoom();
+
 }
 
 async function applyCombatMovementManeuver(table, payload = {}) {
@@ -5977,6 +10971,8 @@ async function applyCombatMovementManeuver(table, payload = {}) {
   let description = "";
 
   if (maneuver === "dash_action" || maneuver === "dash_bonus") {
+    const bonusMovement = getBonusMovementOptions(entry);
+    if (maneuver === "dash_bonus" && !bonusMovement.dash) return showToast("У существа нет особенности для Рывка бонусным действием");
     const resource = maneuver === "dash_bonus" ? "bonus_action" : "action";
     const spent = spendMovementActionResource(turn, resource);
     if (!spent.ok) return showToast(spent.message);
@@ -5988,6 +10984,8 @@ async function applyCombatMovementManeuver(table, payload = {}) {
     title = "Рывок";
     description = `${entry.name || "Участник"}: +${add} фт. движения (${resource === "bonus_action" ? "бонусное действие" : "основное действие"})`;
   } else if (maneuver === "disengage_action" || maneuver === "disengage_bonus") {
+    const bonusMovement = getBonusMovementOptions(entry);
+    if (maneuver === "disengage_bonus" && !bonusMovement.disengage) return showToast("У существа нет особенности для Отхода бонусным действием");
     const resource = maneuver === "disengage_bonus" ? "bonus_action" : "action";
     const spent = spendMovementActionResource(turn, resource);
     if (!spent.ok) return showToast(spent.message);
@@ -6046,17 +11044,235 @@ async function seedCombatScene(table) {
   renderMasterRoom();
 }
 
+function isMasterResolvedCombatAction(payload = {}) {
+  const actionType = displayText(payload.action_type || payload.event_type, "").toLowerCase();
+  return Boolean(
+    safeArray(payload.attack_results).length
+    || safeArray(payload.target_results).length
+    || (payload.confirmed && payload.skip_roll && ["attack", "spell"].includes(actionType))
+  );
+}
+
+function collectMasterResolvedActionResults(payload = {}) {
+  const source = safeArray(payload.attack_results).length
+    ? safeArray(payload.attack_results)
+    : safeArray(payload.target_results).length
+      ? safeArray(payload.target_results)
+      : [payload];
+  return source.map((item, index) => ({
+    ...item,
+    result_id: displayText(item?.result_id || item?.hit_id, `${displayText(payload.action_id, "action")}:${index}`),
+    target_entry_id: item?.target_entry_id || payload.target_entry_id || "",
+    target_name: item?.target_name || payload.target_name || "",
+    damage: Math.max(0, safeNumber(item?.damage, index === 0 ? payload.damage : 0)),
+    damage_type: displayText(item?.damage_type || payload.damage_type, ""),
+    concentration_check: item?.concentration_check || (index === 0 ? payload.concentration_check : null),
+  }));
+}
+
+function shouldApplyMasterResolvedDamage(result = {}, payload = {}) {
+  if (!result.target_entry_id || safeNumber(result.damage, 0) <= 0) return false;
+  const actionType = displayText(payload.action_type || payload.event_type, "").toLowerCase();
+  if (["attack", "spell"].includes(actionType) && result.hit === false) return false;
+  return true;
+}
+
+async function applyMasterResolvedActionMutations(table, payload = {}, current = {}) {
+  if (!isMasterResolvedCombatAction(payload)) return { applied: false, hp_results: [], concentration_results: [] };
+  const actionId = displayText(payload.action_id, makeId("action"));
+  const results = collectMasterResolvedActionResults({ ...payload, action_id: actionId });
+  const hpResults = [];
+  const concentrationResults = [];
+  const skippedIds = [];
+
+  for (const result of results) {
+    if (shouldApplyMasterResolvedDamage(result, payload)) {
+      const hpResult = await patchCombatHp(
+        table,
+        result.target_entry_id,
+        -Math.abs(safeNumber(result.damage, 0)),
+        "damage",
+        {
+          damageType: result.damage_type,
+          skipConfirm: true,
+          dedupe: false,
+          deferPersist: true,
+          suppressRender: true,
+          actionId,
+          resultId: result.result_id,
+          sourceName: current.name || payload.actor_name || "",
+          source: result.attack_name || payload.spell_name || payload.attack_name || "combat",
+        },
+      );
+      hpResults.push(hpResult);
+      if (hpResult?.requires_turn_advance && hpResult.entry_id) skippedIds.push(hpResult.entry_id);
+    }
+
+    if (result.concentration_check) {
+      const concentrationResult = await handleMasterConcentrationCheck(table, {
+        entryId: result.target_entry_id,
+        ...result.concentration_check,
+        source: result.attack_name || payload.spell_name || "damage",
+        damage: result.damage,
+        action_id: actionId,
+        result_id: result.result_id,
+        dedupe: false,
+        deferPersist: true,
+        suppressRender: true,
+      });
+      concentrationResults.push(concentrationResult);
+    }
+  }
+
+  if (skippedIds.length) {
+    await advanceTurn(table, {
+      skippedIds: Array.from(new Set(skippedIds)),
+      deferPersist: true,
+      suppressRender: true,
+    });
+  }
+
+  return { applied: true, action_id: actionId, hp_results: hpResults, concentration_results: concentrationResults };
+}
+
+function appendMasterRejectedCombatAction(table, payload = {}, current = {}, reason = "Действие отклонено") {
+  const createdAt = new Date().toISOString();
+  const actionId = displayText(payload.action_id, makeId("action"));
+  const logEntry = {
+    id: makeId("log"),
+    action_id: actionId,
+    event_type: displayText(payload.event_type || payload.action_type, "spell"),
+    entry_id: current.entry_id || payload.entry_id || "",
+    target_entry_id: payload.target_entry_id || "",
+    actor_name: payload.actor_name || current.name || "Участник",
+    target_name: payload.target_name || "",
+    reason,
+    summary: reason,
+    scope: payload.scope || "public",
+    turn_resource: "none",
+    round: Math.max(1, safeNumber(table?.combat?.round, 1)),
+    outcome: "отменено",
+    spell_id: displayText(payload.spell_id, ""),
+    spell_name: displayText(payload.spell_name, ""),
+    spell_level: Math.max(0, safeNumber(payload.spell_cast_level ?? payload.spell_level, 0)),
+    created_at: createdAt,
+  };
+  table.combat.log = [logEntry, ...safeArray(table.combat.log)].slice(0, 120);
+  emitMasterEvent({
+    type: logEntry.event_type === "spell" ? "spell" : "roll",
+    title: "Действие отклонено",
+    description: reason,
+    actor: logEntry.actor_name,
+    entry_id: logEntry.entry_id,
+    target_entry_id: logEntry.target_entry_id,
+    round: logEntry.round,
+    combat_type: logEntry.event_type,
+    outcome: "отменено",
+    scope: payload.scope || "public",
+  });
+  return logEntry;
+}
+
 async function addCombatRoll(table, payload = {}) {
   if (!payload?.skip_confirm && !payload?.confirmed) {
     const eventTypeForConfirm = displayText(payload.event_type || payload.type, "roll").toLowerCase();
     const hasImmediateHpPatch = ["damage", "heal"].includes(eventTypeForConfirm) && safeNumber(payload.damage, 0) > 0;
     if (!hasImmediateHpPatch && !confirmMasterAction(combatPayloadConfirmText(table, payload))) return;
   }
+
   table.combat = normalizeCombat(table.combat, table);
+  const actionId = displayText(payload.action_id, makeId("action"));
+  payload = { ...payload, action_id: actionId };
   const rawEventType = displayText(payload.event_type || payload.type, "roll");
   const current = table.combat.entries.find((entry) => String(entry.entry_id) === String(payload.entry_id || payload.actor_entry_id || "")) || table.combat.entries[table.combat.turn_index] || {};
   const target = table.combat.entries.find((entry) => String(entry.entry_id) === String(payload.target_entry_id || "")) || table.combat.entries.find((entry) => entry.entry_id !== current.entry_id) || {};
-  const spellRuntime = applyMasterSpellRuntimeState(table, payload, current, target);
+  const isSpell = displayText(payload.action_type || payload.event_type, "").toLowerCase() === "spell" || Boolean(payload.spell_name || payload.spell_id);
+
+  const isTransactionalAction = isSpell || isMasterResolvedCombatAction(payload);
+  // Подтверждённые атака и заклинание подтверждают ресурс хода в одной очереди с HP,
+  // ячейкой, эффектами и журналом. Частично применённое действие не допускается.
+  if (isTransactionalAction) {
+    const resource = displayText(payload.turn_resource, "none");
+    const amount = resource === "movement" ? Math.max(0, safeNumber(payload.movement_cost, 0)) : 1;
+    const availability = getMasterTurnResourceAvailability(current, resource, amount);
+    if (!availability.ok) {
+      const reason = `${current.name || "Участник"}: ${getMasterTurnResourceLabel(resource)} уже недоступно — действие не применено.`;
+      appendMasterRejectedCombatAction(table, payload, current, reason);
+      showToast(reason);
+      await persistMasterRoom();
+      renderMasterRoom();
+      return { ok: false, reason: "resource_unavailable" };
+    }
+  }
+
+  // Сначала только проверяем все стоимости. До подтверждения всех трёх слоёв
+  // (ход, выбранный пул ячеек, классовый ресурс) состояние боя не меняется.
+  const spellPlan = prepareMasterSpellRuntimeState(table, payload, current, target);
+  if (spellPlan.is_spell && !spellPlan.ok) {
+    const poolLabel = displayText(spellPlan.slot?.pool_label, "Ячейки заклинаний");
+    const reason = `${current.name || "Участник"}: нет доступной ячейки ${spellPlan.cast_level} круга в пуле «${poolLabel}» — заклинание не применено.`;
+    appendMasterRejectedCombatAction(table, payload, current, reason);
+    showToast(reason);
+    await persistMasterRoom();
+    renderMasterRoom();
+    return { ok: false, reason: spellPlan.reason || "spell_slot_unavailable" };
+  }
+
+  const classResourcePlan = inspectMasterClassResourceCost(current, payload);
+  if (!classResourcePlan.ok) {
+    const reason = classResourcePlan.reason === "class_resource_not_found"
+      ? `${current.name || "Участник"}: ресурс «${classResourcePlan.label || "Классовый ресурс"}» не найден — действие не применено.`
+      : `${current.name || "Участник"}: недостаточно ресурса «${classResourcePlan.label || "Классовый ресурс"}» (${classResourcePlan.remaining}/${classResourcePlan.total}, требуется ${classResourcePlan.cost}) — действие не применено.`;
+    appendMasterRejectedCombatAction(table, payload, current, reason);
+    showToast(reason);
+    await persistMasterRoom();
+    renderMasterRoom();
+    return { ok: false, reason: classResourcePlan.reason || "class_resource_unavailable" };
+  }
+
+  const costSnapshot = createMasterCombatCostSnapshot(current);
+  if (isTransactionalAction && payload.turn_resource && payload.turn_resource !== "none") {
+    const spendResult = await spendCombatTurnResource(table, {
+      entryId: current.entry_id,
+      resource: payload.turn_resource,
+      actionType: displayText(payload.action_type || payload.event_type, "combat"),
+      amount: payload.turn_resource === "movement" ? Math.max(0, safeNumber(payload.movement_cost, 0)) : 1,
+    }, { deferPersist: true, suppressRender: true, skipNormalize: true });
+    if (!spendResult.ok) {
+      restoreMasterCombatCostSnapshot(current, costSnapshot);
+      const reason = `${current.name || "Участник"}: ${spendResult.message || "ресурс хода недоступен"} — действие не применено.`;
+      appendMasterRejectedCombatAction(table, payload, current, reason);
+      showToast(reason);
+      await persistMasterRoom();
+      renderMasterRoom();
+      return { ok: false, reason: spendResult.reason || "resource_unavailable" };
+    }
+  }
+
+  const classResourceRuntime = spendMasterClassResourceCost(current, payload);
+  if (!classResourceRuntime.ok) {
+    restoreMasterCombatCostSnapshot(current, costSnapshot);
+    const reason = `${current.name || "Участник"}: ресурс «${classResourceRuntime.label || "Классовый ресурс"}» изменился до подтверждения — действие отменено без списаний.`;
+    appendMasterRejectedCombatAction(table, payload, current, reason);
+    showToast(reason);
+    await persistMasterRoom();
+    renderMasterRoom();
+    return { ok: false, reason: classResourceRuntime.reason || "class_resource_commit_failed" };
+  }
+
+  const spellRuntime = commitMasterSpellRuntimeState(table, payload, current, spellPlan);
+  if (spellRuntime.is_spell && !spellRuntime.ok) {
+    restoreMasterCombatCostSnapshot(current, costSnapshot);
+    const poolLabel = displayText(spellRuntime.slot?.pool_label, "Ячейки заклинаний");
+    const reason = `${current.name || "Участник"}: пул «${poolLabel}» изменился до подтверждения — действие отменено без списаний.`;
+    appendMasterRejectedCombatAction(table, payload, current, reason);
+    showToast(reason);
+    await persistMasterRoom();
+    renderMasterRoom();
+    return { ok: false, reason: spellRuntime.reason || "spell_slot_commit_failed" };
+  }
+
+  const mutationResult = await applyMasterResolvedActionMutations(table, payload, current);
   const journalEventType = spellRuntime.is_spell
     ? "spell"
     : payload.action_type === "attack"
@@ -6077,6 +11293,7 @@ async function addCombatRoll(table, payload = {}) {
     : `${result.rolls.join(" + ")}${result.modifier ? ` ${result.modifier > 0 ? "+" : "-"} ${Math.abs(result.modifier)}` : ""} = ${result.total}`;
   const lastRoll = {
     ...result,
+    action_id: actionId,
     actor_name: payload.actor_name || current.name || "Участник",
     target_name: payload.target_name || target.name || "",
     reason: payload.reason || (journalEventType === "spell" ? payload.spell_name || "Заклинание" : rawEventType === "note" ? "Заметка боя" : "Бросок"),
@@ -6084,20 +11301,31 @@ async function addCombatRoll(table, payload = {}) {
     created_at: createdAt,
   };
   table.combat.last_roll = lastRoll;
-  const slotText = spellRuntime.is_spell && spellRuntime.slot?.ok && spellRuntime.slot.level > 0
-    ? ` • ячейка ${spellRuntime.slot.level} круга: ${spellRuntime.slot.remaining}/${spellRuntime.slot.total}`
-    : spellRuntime.is_spell && spellRuntime.slot && !spellRuntime.slot.ok
-      ? ` • нет ячейки ${spellRuntime.slot.level} круга`
+
+  const slotText = spellRuntime.is_spell && spellRuntime.slot?.ok && spellRuntime.slot?.level > 0 && spellRuntime.slot.tracked
+    ? ` • ${displayText(spellRuntime.slot.pool_label, "Ячейки заклинаний")}: ${spellRuntime.slot.level} круг ${spellRuntime.slot.remaining}/${spellRuntime.slot.total}`
+    : spellRuntime.is_spell && spellRuntime.slot?.ok && spellRuntime.slot?.untracked
+      ? ` • ячейки ${spellRuntime.slot.level} круга не отслеживаются`
       : "";
   const concentrationText = spellRuntime.concentration ? " • концентрация" : "";
+  const classResourceText = classResourceRuntime?.tracked && classResourceRuntime?.cost > 0
+    ? ` • ${classResourceRuntime.label}: ${classResourceRuntime.remaining}/${classResourceRuntime.total}`
+    : classResourceRuntime?.untracked && classResourceRuntime?.cost > 0
+      ? ` • ${classResourceRuntime.label}: расход подтверждён GM, числовой пул не отслеживается`
+      : "";
+  const castLevel = Math.max(0, safeNumber(spellRuntime.cast_level ?? payload.spell_cast_level ?? payload.spell_level, 0));
+  const baseLevel = Math.max(0, safeNumber(spellRuntime.base_level ?? payload.spell_level, 0));
+  const effectIds = safeArray(spellRuntime.effects).map((effect) => effect?.id).filter(Boolean);
+
   table.combat.log = [{
     id: makeId("log"),
+    action_id: actionId,
     event_type: lastRoll.event_type,
     entry_id: current.entry_id || payload.entry_id || "",
     target_entry_id: target.entry_id || payload.target_entry_id || "",
     actor_name: lastRoll.actor_name,
     target_name: lastRoll.target_name,
-    reason: `${lastRoll.reason}${slotText}${concentrationText}`,
+    reason: `${lastRoll.reason}${slotText}${classResourceText}${concentrationText}`,
     dice: result.dice,
     total: result.total,
     summary,
@@ -6111,16 +11339,29 @@ async function addCombatRoll(table, payload = {}) {
     outcome: displayText(payload.outcome, ""),
     spell_id: displayText(payload.spell_id, ""),
     spell_name: displayText(payload.spell_name, ""),
-    spell_level: Math.max(0, safeNumber(payload.spell_level, 0)),
+    spell_base_level: baseLevel,
+    spell_level: castLevel,
+    spell_cast_level: castLevel,
+    spell_slot_pool_id: displayText(spellRuntime.slot?.pool_id || payload.spell_slot_pool_id, ""),
+    spell_slot_pool_type: displayText(spellRuntime.slot?.pool_type || payload.spell_slot_pool_type, ""),
+    spell_slot_pool_label: displayText(spellRuntime.slot?.pool_label || payload.spell_slot_pool_label, ""),
     spell_slot_remaining: spellRuntime.slot?.remaining ?? null,
+    class_resource_id: displayText(classResourceRuntime?.resource_id || payload.class_resource_id, ""),
+    class_resource_key: displayText(classResourceRuntime?.resource_key || payload.class_resource_key, ""),
+    class_resource_label: displayText(classResourceRuntime?.label || payload.class_resource_label, ""),
+    class_resource_cost: Math.max(0, safeNumber(classResourceRuntime?.cost ?? payload.class_resource_cost, 0)),
+    class_resource_remaining: classResourceRuntime?.remaining ?? null,
     concentration: Boolean(spellRuntime.concentration),
-    effect_id: spellRuntime.effect?.id || null,
+    effect_id: effectIds[0] || null,
+    effect_ids: effectIds,
+    hp_mutations: safeArray(mutationResult.hp_results).filter((item) => item?.ok).length,
     created_at: lastRoll.created_at,
   }, ...safeArray(table.combat.log)].slice(0, 120);
+
   emitMasterEvent({
     type: rawEventType === "note" && !spellRuntime.is_spell ? "note" : journalEventType === "spell" ? "spell" : "roll",
     title: lastRoll.reason,
-    description: `${lastRoll.actor_name}${result.total === null ? "" : `: ${result.total}`}${slotText}${concentrationText}`,
+    description: `${lastRoll.actor_name}${result.total === null ? "" : `: ${result.total}`}${slotText}${classResourceText}${concentrationText}`,
     actor: lastRoll.actor_name,
     target_name: lastRoll.target_name,
     entry_id: current.entry_id || payload.entry_id || "",
@@ -6133,13 +11374,27 @@ async function addCombatRoll(table, payload = {}) {
     damage: safeNumber(payload.damage, 0),
     damage_type: displayText(payload.damage_type, ""),
     outcome: displayText(payload.outcome, ""),
-    spell_level: Math.max(0, safeNumber(payload.spell_level, 0)),
+    spell_base_level: baseLevel,
+    spell_level: castLevel,
+    spell_cast_level: castLevel,
+    spell_slot_pool_id: displayText(spellRuntime.slot?.pool_id || payload.spell_slot_pool_id, ""),
+    spell_slot_pool_type: displayText(spellRuntime.slot?.pool_type || payload.spell_slot_pool_type, ""),
+    spell_slot_pool_label: displayText(spellRuntime.slot?.pool_label || payload.spell_slot_pool_label, ""),
     spell_slot_remaining: spellRuntime.slot?.remaining ?? null,
+    class_resource_id: displayText(classResourceRuntime?.resource_id || payload.class_resource_id, ""),
+    class_resource_key: displayText(classResourceRuntime?.resource_key || payload.class_resource_key, ""),
+    class_resource_label: displayText(classResourceRuntime?.label || payload.class_resource_label, ""),
+    class_resource_cost: Math.max(0, safeNumber(classResourceRuntime?.cost ?? payload.class_resource_cost, 0)),
+    class_resource_remaining: classResourceRuntime?.remaining ?? null,
     concentration: Boolean(spellRuntime.concentration),
+    effect_ids: effectIds,
+    action_id: actionId,
     scope: payload.scope || "public",
   });
+
   await persistMasterRoom();
   renderMasterRoom();
+  return { ok: true, action_id: actionId, mutation_result: mutationResult, spell_runtime: spellRuntime, class_resource_runtime: classResourceRuntime };
 }
 
 
@@ -6236,6 +11491,8 @@ function appendMasterCombatHpLog(table, payload = {}) {
   const summary = `${payload.name || "Цель"}${statusMark}: ${parts.join(" • ")} • HP ${payload.hp_current}/${payload.hp_max}${payload.temp_hp > 0 ? ` • временные ${payload.temp_hp}` : ""}${payload.damage_type ? ` • ${payload.damage_type}` : ""}`;
   const logEntry = {
     id: makeId("log"),
+    action_id: payload.action_id || "",
+    result_id: payload.result_id || "",
     event_type: type,
     entry_id: payload.entry_id || "",
     target_entry_id: payload.entry_id || "",
@@ -6262,6 +11519,7 @@ function appendMasterCombatHpLog(table, payload = {}) {
     type,
     title,
     description: summary,
+    actor: payload.source_name || "",
     target_name: payload.name || "",
     target_entry_id: payload.entry_id || "",
     round: logEntry.round,
@@ -6269,6 +11527,8 @@ function appendMasterCombatHpLog(table, payload = {}) {
     damage: logEntry.damage,
     healing: logEntry.healing,
     damage_type: payload.damage_type || "",
+    action_id: payload.action_id || "",
+    result_id: payload.result_id || "",
     scope: payload.scope || "public",
   });
   return logEntry;
@@ -6283,10 +11543,20 @@ async function patchCombatHp(table, entryId, delta, type = "damage", options = {
   const requested = Math.max(0, Math.abs(safeNumber(delta, 0)));
   if (requested <= 0) return { ok: false, reason: "zero" };
 
-  const dedupeKey = [mode, entry.entry_id, requested, displayText(options.damageType, "").toLowerCase()].join("|");
-  if (isRecentMasterCombatMutation(MASTER_COMBAT_HP_RECENT, dedupeKey)) {
-    console.warn("Master Room: duplicate HP mutation ignored", dedupeKey);
-    return { ok: false, reason: "duplicate" };
+  // Временная дедупликация нужна только ручным кнопкам GM. Результаты серии
+  // атак имеют разные result_id и должны применяться даже при одинаковом уроне.
+  if (options.dedupe !== false) {
+    const dedupeKey = displayText(options.dedupeKey || options.mutationId, "") || [
+      mode,
+      entry.entry_id,
+      requested,
+      displayText(options.damageType, "").toLowerCase(),
+      displayText(options.source, "").toLowerCase(),
+    ].join("|");
+    if (isRecentMasterCombatMutation(MASTER_COMBAT_HP_RECENT, dedupeKey)) {
+      console.warn("Master Room: duplicate HP mutation ignored", dedupeKey);
+      return { ok: false, reason: "duplicate" };
+    }
   }
 
   const signedDelta = mode === "heal" ? requested : -requested;
@@ -6317,9 +11587,17 @@ async function patchCombatHp(table, entryId, delta, type = "damage", options = {
 
   entry.hp_max = hpMax;
   setMasterCombatTerminalConditions(entry);
+  if (["down", "dead"].includes(entry.status) && entry.concentration) {
+    // Недееспособное существо сразу теряет концентрацию; отдельный спасбросок
+    // уже не нужен, даже если combat.js успел подготовить его до применения HP.
+    removeMasterConcentration(table, entry.entry_id, `${entry.name || "Участник"} потерял концентрацию из-за недееспособности.`);
+  }
+  if (entry.status === "down") resetCombatEntryTurnResources(entry);
   syncMasterCombatHpMirrors(table, entry);
   const result = {
     ok: true,
+    action_id: displayText(options.actionId, ""),
+    result_id: displayText(options.resultId, ""),
     type: mode,
     entry_id: entry.entry_id,
     name: entry.name || "Цель",
@@ -6344,12 +11622,16 @@ async function patchCombatHp(table, entryId, delta, type = "damage", options = {
     && isDeadEnemyCombatEntry(entry)
     && String(current?.entry_id || "") === String(entry.entry_id || "");
   if (becameDeadCurrentEnemy) {
+    if (options.deferPersist) {
+      result.requires_turn_advance = true;
+      return result;
+    }
     await advanceTurn(table, { skippedIds: [entry.entry_id] });
     return result;
   }
 
-  await persistMasterRoom();
-  renderMasterRoom();
+  if (!options.deferPersist) await persistMasterRoom();
+  if (!options.suppressRender) renderMasterRoom();
   return result;
 }
 
@@ -6361,6 +11643,8 @@ function appendMasterConcentrationLog(table, entry = {}, payload = {}, broken = 
   const summary = `${entry.name || "Участник"}: ${total} против Сл ${dc} — ${broken ? "концентрация сорвана" : "концентрация сохранена"}${spellName ? ` (${spellName})` : ""}`;
   const logEntry = {
     id: makeId("log"),
+    action_id: payload.action_id || "",
+    result_id: payload.result_id || "",
     event_type: "check",
     combat_type: "concentration",
     entry_id: entry.entry_id || "",
@@ -6375,7 +11659,8 @@ function appendMasterConcentrationLog(table, entry = {}, payload = {}, broken = 
     outcome: broken ? "провал" : "успех",
     damage: Math.max(0, safeNumber(payload.damage, 0)),
     scope: "public",
-    turn_resource: "reaction",
+    // Проверка концентрации прерывает действие, но не тратит ресурс реакции.
+    turn_resource: "none",
     round: Math.max(1, safeNumber(table.combat.round, 1)),
     created_at: createdAt,
   };
@@ -6391,6 +11676,8 @@ function appendMasterConcentrationLog(table, entry = {}, payload = {}, broken = 
     total,
     combat_type: "check",
     outcome: logEntry.outcome,
+    action_id: payload.action_id || "",
+    result_id: payload.result_id || "",
     scope: "public",
   });
   return logEntry;
@@ -6402,9 +11689,18 @@ async function handleMasterConcentrationCheck(table, payload = {}) {
   const entry = table.combat.entries.find((item) => String(item.entry_id || "") === String(entryId || ""));
   if (!entry) return { ok: false, reason: "entry_not_found" };
 
-  const dedupeKey = [entry.entry_id, safeNumber(payload.dc, 10), safeNumber(payload.total, 0), Boolean(payload.success), safeNumber(payload.damage, 0)].join("|");
-  if (isRecentMasterCombatMutation(MASTER_COMBAT_CONCENTRATION_RECENT, dedupeKey)) {
-    return { ok: false, reason: "duplicate" };
+  if (payload.dedupe !== false) {
+    const dedupeKey = displayText(payload.dedupeKey || payload.result_id, "") || [
+      entry.entry_id,
+      safeNumber(payload.dc, 10),
+      safeNumber(payload.total, 0),
+      Boolean(payload.success),
+      safeNumber(payload.damage, 0),
+      displayText(payload.source, ""),
+    ].join("|");
+    if (isRecentMasterCombatMutation(MASTER_COMBAT_CONCENTRATION_RECENT, dedupeKey)) {
+      return { ok: false, reason: "duplicate" };
+    }
   }
 
   const active = entry.concentration && typeof entry.concentration === "object" ? entry.concentration : null;
@@ -6414,6 +11710,8 @@ async function handleMasterConcentrationCheck(table, payload = {}) {
     : safeNumber(payload.total, 0) >= Math.max(10, safeNumber(payload.dc, 10));
   const spellName = displayText(active.spell_name || active.name, "Заклинание");
   entry.last_concentration_check = {
+    action_id: payload.action_id || "",
+    result_id: payload.result_id || "",
     dc: Math.max(10, safeNumber(payload.dc, 10)),
     total: safeNumber(payload.total, 0),
     success,
@@ -6425,8 +11723,8 @@ async function handleMasterConcentrationCheck(table, payload = {}) {
     removeMasterConcentration(table, entry.entry_id, `${entry.name || "Участник"} не удержал ${spellName}.`);
   }
   appendMasterConcentrationLog(table, entry, payload, !success, spellName);
-  await persistMasterRoom();
-  renderMasterRoom();
+  if (!payload.deferPersist) await persistMasterRoom();
+  if (!payload.suppressRender) renderMasterRoom();
   return { ok: true, success, broken: !success, spell_name: spellName };
 }
 
@@ -6446,6 +11744,11 @@ async function patchCombatEntry(table, entryId, patch = {}) {
   const arrayFields = [
     "spell_slots", "spells", "attacks", "features", "buffs", "debuffs", "conditions",
     "resistances", "vulnerabilities", "immunities", "inventory", "items", "equipped_items",
+    "spell_slot_pools", "spellcasting_profiles", "class_progression", "hit_dice", "class_resources",
+    // Round 55: combat.js v21 сохраняет расход recharge/зарядов/легендарных
+    // очков через onSaveCombatant. Без этих полей патч раньше молча отбрасывался.
+    "monster_resources", "actions", "bonus_actions", "reactions", "legendary_actions",
+    "mythic_actions", "lair_actions", "multiattacks",
   ];
   arrayFields.forEach((field) => {
     if (!Object.prototype.hasOwnProperty.call(patch, field)) return;
@@ -6455,7 +11758,7 @@ async function patchCombatEntry(table, entryId, patch = {}) {
         ? sanitizeMasterCombatSpellCollection(patch[field])
         : safeArray(cloneCombatProfileValue(patch[field], []));
   });
-  const objectFields = ["spellcasting", "combat_profile", "turn_resources", "turn_flags", "scene_state", "sheet", "concentration"];
+  const objectFields = ["spellcasting", "combat_profile", "turn_resources", "turn_flags", "scene_state", "sheet", "concentration", "pact_magic", "class_resources_by_class", "monster_resources_by_id", "legendary_action_points", "bestiary_compiled", "bestiary_summary"];
   objectFields.forEach((field) => {
     if (!Object.prototype.hasOwnProperty.call(patch, field)) return;
     entry[field] = patch[field] === null ? null : cloneCombatProfileValue(patch[field], entry[field] || {});
@@ -6465,6 +11768,9 @@ async function patchCombatEntry(table, entryId, patch = {}) {
   entry.temp_hp = Math.max(0, safeNumber(entry.temp_hp, 0));
   entry.speed = Math.max(0, safeNumber(entry.speed, 0));
   entry.status = deriveMasterCombatStatus(entry);
+  if (Object.prototype.hasOwnProperty.call(patch, "monster_resources")) {
+    setMasterMonsterResources(entry, entry.monster_resources);
+  }
   syncMasterSpellSlotsIntoSheet(entry);
   await persistMasterRoom();
   renderMasterRoom();
@@ -6485,6 +11791,8 @@ async function addEnemy(table) {
   table.combat.entries.push({
     entry_id: makeId("enemy"),
     type: "enemy",
+    entity_kind: "enemy",
+    disposition: "hostile",
     name: trimText(name),
     initiative: rollDie(20),
     hp_current: 18,
@@ -6494,7 +11802,6 @@ async function addEnemy(table) {
     status: "",
     conditions: [],
     source_kind: "manual",
-    entity_kind: "enemy",
     items: [],
     buffs: [],
     scene_state: normalizeCombatSceneToken({ type: "enemy" }, safeArray(table.combat.entries).length, "enemy"),
@@ -6508,18 +11815,43 @@ async function addEnemy(table) {
 
 async function startCombat(table) {
   const currentMember = getCurrentMember(table);
-  if (currentMember) applyLssSnapshotToMember(currentMember);
-  safeArray(table?.members).forEach((member) => {
-    if (member === currentMember || member?.source_kind === "lss") {
-      const resolved = member === currentMember ? getLssSnapshot() : null;
-      if (resolved) applyLssSnapshotToMember(member, resolved);
-    }
-  });
+  const localSnapshot = currentMember ? getLssSnapshot() : null;
+  if (currentMember && localSnapshot && canAutoSyncMasterLssMember(currentMember, localSnapshot)) {
+    applyLssSnapshotToMember(currentMember, localSnapshot);
+  }
+  const profileAudit = getMasterPartyProfileDiagnostics(table);
+  if (profileAudit.duplicate_groups.length) {
+    const duplicates = profileAudit.duplicate_groups.map((group) => group.names.join(" = ")).join("\n");
+    if (!confirmMasterAction(`В партии найдены одинаковые снимки LSS:
+
+${duplicates}
+
+Продолжить тест? Ресурсы всё равно будут изолированы по участникам, но это может быть ошибкой привязки.`)) return;
+  }
+  if (profileAudit.unbound.length) {
+    const names = profileAudit.unbound.map((member) => displayText(member.selected_character_name || member.nickname, "Персонаж")).join(", ");
+    if (!confirmMasterAction(`У участников нет закреплённого compiled-снимка: ${names}.
+
+Начать бой с legacy/raw профилями?`)) return;
+  }
+  const blockedMembers = safeArray(table?.members).filter((member) => member?.lss_readiness?.status === "blocked");
+  if (blockedMembers.length) {
+    const summary = blockedMembers.map((member) => {
+      const keys = safeArray(member.lss_readiness?.blocking_keys).slice(0, 5).join(", ");
+      return `${displayText(member.selected_character_name || member.nickname, "Персонаж")}${keys ? `: ${keys}` : ""}`;
+    }).join("\n");
+    if (!confirmMasterAction(`В партии есть заблокированные профили LSS:\n\n${summary}\n\nНачать бой всё равно? Формулы будут переданы из compiled-профиля, но спорные источники останутся помечены для GM.`)) return;
+  }
   table.combat = normalizeCombat({}, table);
   table.combat.active = true;
   table.combat.entries = safeArray(table.members).map((member, index) => ({
     entry_id: `member:${member.id}`,
     membership_id: member.id,
+    profile_binding_id: displayText(member.profile_binding_id, ""),
+    profile_character_id: displayText(member.profile_character_id, ""),
+    profile_fingerprint: displayText(member.profile_fingerprint, ""),
+    profile_revision: displayText(member.profile_revision, ""),
+    profile_owner_user_id: displayText(member.profile_owner_user_id, ""),
     type: "member",
     name: member.selected_character_name || member.nickname,
     player_name: member.nickname,
@@ -6531,38 +11863,72 @@ async function startCombat(table) {
     speed: safeNumber(member.speed, 30),
     temp_hp: safeNumber(member.temp_hp, 0),
     status: "",
-    conditions: safeArray(member.conditions),
+    conditions: safeArray(cloneCombatProfileValue(member.conditions, [])),
     source_kind: "lss",
     entity_kind: "character",
     level: safeNumber(member.level, 1),
     class_name: displayText(member.class_name, ""),
+    subclass: displayText(member.subclass, ""),
     race: displayText(member.race, ""),
+    subrace: displayText(member.subrace, ""),
+    background: displayText(member.background, ""),
     proficiency_bonus: safeNumber(member.proficiency_bonus, 2),
     abilities: cloneCombatProfileValue(member.abilities, {}),
     saves: cloneCombatProfileValue(member.saves, {}),
     skills: cloneCombatProfileValue(member.skills, {}),
-    attacks: safeArray(member.attacks),
-    spells: sanitizeMasterCombatSpellCollection(member.spells),
+    attacks: safeArray(cloneCombatProfileValue(member.attacks, [])),
+    spells: sanitizeMasterCombatSpellCollection(cloneCombatProfileValue(member.spells, [])),
     spell_slots: normalizeMasterRuntimeSpellSlots(member.spell_slots),
+    spell_slot_pools: safeArray(cloneCombatProfileValue(member.spell_slot_pools, [])),
+    pact_magic: cloneCombatProfileValue(member.pact_magic, null),
+    spellcasting_profiles: safeArray(cloneCombatProfileValue(member.spellcasting_profiles || member.spellcasting?.classes, [])),
+    class_progression: safeArray(cloneCombatProfileValue(member.class_progression || member.combat_profile?.class_progression, [])),
+    hit_dice: safeArray(cloneCombatProfileValue(member.hit_dice || member.combat_profile?.hit_dice, [])),
     spells_meta: cloneCombatProfileValue(member.spells_meta, {}),
     spellcasting: cloneCombatProfileValue(member.spellcasting, {}),
     combat_profile: cloneCombatProfileValue(member.combat_profile, {}),
-    features: safeArray(member.features),
+    attacks_per_action: Math.max(1, safeNumber(member.attacks_per_action ?? member.combat_profile?.attacks_per_action, 1)),
+    class_resources: safeArray(cloneCombatProfileValue(member.class_resources || member.combat_profile?.resources, [])),
+    class_resources_by_class: cloneCombatProfileValue(member.class_resources_by_class || member.combat_profile?.resources_by_class, {}),
+    source_effects: cloneCombatProfileValue(member.source_effects || member.combat_profile?.source_effects, {}),
+    item_actions: safeArray(cloneCombatProfileValue(member.item_actions || member.combat_profile?.item_actions, [])),
+    item_passives: safeArray(cloneCombatProfileValue(member.item_passives || member.combat_profile?.item_passives, [])),
+    lss_compiled: cloneCombatProfileValue(member.lss_compiled, {}),
+    lss_readiness: cloneCombatProfileValue(member.lss_readiness || member.combat_profile?.readiness, {}),
+    lss_bridge_mode: displayText(member.lss_bridge_mode, member.lss_compiled ? "compiled" : "legacy"),
+    features: safeArray(cloneCombatProfileValue(member.features, [])),
     sheet: cloneCombatProfileValue(member.sheet, {}),
-    items: safeArray(member.inventory),
-    inventory: safeArray(member.inventory),
-    equipped_items: safeArray(member.equipped_items),
-    buffs: safeArray(member.buffs),
-    debuffs: safeArray(member.debuffs),
-    resistances: safeArray(member.resistances),
-    vulnerabilities: safeArray(member.vulnerabilities),
-    immunities: safeArray(member.immunities),
+    items: safeArray(cloneCombatProfileValue(member.inventory, [])),
+    inventory: safeArray(cloneCombatProfileValue(member.inventory, [])),
+    equipped_items: safeArray(cloneCombatProfileValue(member.equipped_items, [])),
+    buffs: safeArray(cloneCombatProfileValue(member.buffs, [])),
+    debuffs: safeArray(cloneCombatProfileValue(member.debuffs, [])),
+    resistances: safeArray(cloneCombatProfileValue(member.resistances, [])),
+    vulnerabilities: safeArray(cloneCombatProfileValue(member.vulnerabilities, [])),
+    immunities: safeArray(cloneCombatProfileValue(member.immunities, [])),
     scene_state: normalizeCombatSceneToken(member, index, "member"),
     turn_resources: makeDefaultTurnResources(safeNumber(member.speed, 30)),
   })).sort((a, b) => safeNumber(b.initiative, 0) - safeNumber(a.initiative, 0));
   table.combat.round = 1;
   table.combat.turn_index = 0;
-  if (table.combat.entries[0]) resetCombatEntryTurnResources(table.combat.entries[0]);
+  table.combat.lair_runtime = { used_by_entry: {}, pending: null };
+  resetMasterMonsterRoundResources(table);
+  if (table.combat.entries[0]) {
+    resetCombatEntryTurnResources(table.combat.entries[0]);
+    beginMasterMonsterTurn(table, table.combat.entries[0]);
+  }
+  // Если вся инициатива начинается ниже 20, действие логова идёт раньше
+  // первого обычного хода. При инициативах 20+ окно откроется при пересечении.
+  const first = table.combat.entries[0] || null;
+  if (first && safeNumber(first.initiative, -999) < 20) {
+    const owners = getMasterLairOwners(table, 1);
+    enterMasterLairWindow(table, owners, {
+      resume_entry_id: first.entry_id,
+      resume_index: 0,
+      resume_round_delta: 0,
+      round: 1,
+    });
+  }
   emitMasterEvent({ type: "combat", title: "Бой начат", description: `${table.combat.entries.length} участников`, combat_type: "turn" });
   await persistMasterRoom();
   renderMasterRoom();
@@ -6668,6 +12034,7 @@ function bindMasterRoomActions() {
     btn.dataset.boundMasterRuntime = "1";
     btn.addEventListener("click", () => {
       MASTER_ROOM_STATE.activeTab = btn.dataset.masterRuntimeTab || "table";
+      if (MASTER_ROOM_STATE.activeTab !== "combat") MASTER_ROOM_STATE.ui.gameBoardOpen = false;
       writeUiState();
       renderMasterRoom();
     });
@@ -6678,8 +12045,25 @@ function bindMasterRoomActions() {
     btn.dataset.boundMasterShortcut = "1";
     btn.addEventListener("click", () => {
       MASTER_ROOM_STATE.activeTab = btn.dataset.masterRuntimeTabShortcut || "table";
+      if (MASTER_ROOM_STATE.activeTab !== "combat") MASTER_ROOM_STATE.ui.gameBoardOpen = false;
       writeUiState();
       renderMasterRoom();
+    });
+  });
+
+  root.querySelectorAll("[data-master-runtime-delete-table]").forEach((btn) => {
+    if (btn.dataset.boundDeleteMasterTable === "1") return;
+    btn.dataset.boundDeleteMasterTable = "1";
+    btn.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const tableId = btn.dataset.masterRuntimeDeleteTable || "";
+      const table = MASTER_ROOM_STATE.tables.find((item) => String(item.id) === String(tableId));
+      if (!table) return showToast("Стол не найден");
+      if (!canManageTable(table)) return showToast("Удалить стол может только GM или владелец");
+      const warning = `Удалить стол «${table.title || "Без названия"}»?\n\nБудут удалены локальная сцена, участники, бой, журнал и заметки этого стола. Отменить действие нельзя.`;
+      if (!confirmMasterAction(warning)) return;
+      await deleteMasterTable(tableId);
     });
   });
 
@@ -6742,6 +12126,8 @@ function bindMasterRoomActions() {
       }
       writeUiState();
       renderMasterRoom();
+      const selection = root.querySelector('[data-battle-disclosure="selection"]');
+      if (selection) selection.open = true;
     });
   });
 
@@ -6872,12 +12258,122 @@ function bindMasterRoomActions() {
     btn.addEventListener("blur", () => clearMovementPreviewDom(root));
   });
 
+  const combatSetupDetails = root.querySelector("[data-master-runtime-combat-setup]");
+  if (combatSetupDetails && combatSetupDetails.dataset.boundCombatSetup !== "1") {
+    combatSetupDetails.dataset.boundCombatSetup = "1";
+    combatSetupDetails.addEventListener("toggle", () => {
+      MASTER_ROOM_STATE.ui.combatSetupOpen = Boolean(combatSetupDetails.open);
+      writeUiState();
+    });
+  }
+
+  bindGameBoardEditor(root);
+
+  const visionRadius = root.querySelector("[data-master-runtime-vision-radius]");
+  visionRadius?.addEventListener("change", async () => {
+    const table = getActiveTable();
+    if (!table || !canManageTable(table)) return;
+    if (!visionRadius.checkValidity() || !Number.isFinite(visionRadius.valueAsNumber)) {
+      visionRadius.value = table.combat.scene.vision_radius_ft;
+      return;
+    }
+    const scene = normalizeCombatScene({ ...table.combat.scene, vision_radius_ft: visionRadius.valueAsNumber }, table);
+    table.combat.scene = scene;
+    table.scene_state = scene;
+    await persistMasterRoom();
+    renderMasterRoom();
+  });
+
+  root.querySelectorAll("[data-master-runtime-vision-observer]").forEach((select) => {
+    if (select.dataset.boundVisionObserver === "1") return;
+    select.dataset.boundVisionObserver = "1";
+    select.addEventListener("change", () => {
+      MASTER_ROOM_STATE.ui.gameBoardVisionMode = "token";
+      MASTER_ROOM_STATE.ui.gameBoardVisionObserverId = select.value || "";
+      writeUiState();
+      renderMasterRoom();
+    });
+  });
+
   root.querySelectorAll("[data-master-runtime-action]").forEach((btn) => {
     if (btn.dataset.boundMasterAction === "1") return;
     btn.dataset.boundMasterAction = "1";
     btn.addEventListener("click", async () => {
       const action = btn.dataset.masterRuntimeAction || "";
       const table = getActiveTable();
+      if (action === "set-game-board-vision-mode") {
+        MASTER_ROOM_STATE.ui.gameBoardVisionMode = btn.dataset.visionMode === "token" ? "token" : "gm";
+        if (MASTER_ROOM_STATE.ui.gameBoardVisionMode === "token" && !MASTER_ROOM_STATE.ui.gameBoardVisionObserverId) {
+          MASTER_ROOM_STATE.ui.gameBoardVisionObserverId = getGameBoardVisionObserver(table?.combat || {}, canManageTable(table))?.entry_id || "";
+        }
+        writeUiState();
+        renderMasterRoom();
+        return;
+      }
+      if (action === "set-game-board-tool") {
+        MASTER_ROOM_STATE.ui.gameBoardTool = btn.dataset.boardTool || "select";
+        MASTER_ROOM_STATE.ui.gameBoardDraft = null;
+        renderMasterRoom();
+        return;
+      }
+      if (action === "clear-game-board-draft") {
+        MASTER_ROOM_STATE.ui.gameBoardDraft = null;
+        renderMasterRoom();
+        return;
+      }
+      if (action === "remove-scene-object" && table) {
+        table.combat = normalizeCombat(table.combat, table);
+        const scene = normalizeCombatScene(table.combat.scene, table);
+        removeSceneObjectById(scene, btn.dataset.sceneObjectType || "", btn.dataset.sceneObjectId || "");
+        table.combat.scene = scene;
+        table.scene_state = scene;
+        await persistMasterRoom();
+        renderMasterRoom();
+        return;
+      }
+      if (action === "clear-scene-geometry" && table) {
+        if (!confirmMasterAction("Удалить все стены, укрытия, источники света и зоны тьмы с текущей сцены?")) return;
+        table.combat = normalizeCombat(table.combat, table);
+        table.combat.scene = normalizeCombatScene({ ...table.combat.scene, walls: [], obstacles: [], light_sources: [], zones: [] }, table);
+        table.scene_state = table.combat.scene;
+        MASTER_ROOM_STATE.ui.gameBoardDraft = null;
+        await persistMasterRoom();
+        renderMasterRoom();
+        return;
+      }
+      if (action === "open-game-board") {
+        MASTER_ROOM_STATE.activeTab = "combat";
+        MASTER_ROOM_STATE.ui.combatSetupOpen = false;
+        MASTER_ROOM_STATE.ui.gameBoardOpen = true;
+        MASTER_ROOM_STATE.ui.gameBoardDraft = null;
+        if (!MASTER_ROOM_STATE.ui.gameBoardVisionObserverId && table) {
+          MASTER_ROOM_STATE.ui.gameBoardVisionObserverId = getGameBoardVisionObserver(table.combat || {}, canManageTable(table))?.entry_id || "";
+        }
+        writeUiState();
+        renderMasterRoom();
+        return;
+      }
+      if (action === "close-game-board") {
+        MASTER_ROOM_STATE.ui.gameBoardOpen = false;
+        MASTER_ROOM_STATE.ui.gameBoardDraft = null;
+        writeUiState();
+        renderMasterRoom();
+        return;
+      }
+      if (action === "open-combat-setup") {
+        MASTER_ROOM_STATE.activeTab = "combat";
+        MASTER_ROOM_STATE.ui.gameBoardOpen = false;
+        MASTER_ROOM_STATE.ui.combatSetupOpen = true;
+        writeUiState();
+        renderMasterRoomStable("#masterRuntimeEnemySearch");
+        return;
+      }
+      if (action === "open-table") {
+        MASTER_ROOM_STATE.activeTab = "table";
+        writeUiState();
+        renderMasterRoom();
+        return;
+      }
       if (action === "open-journal") {
         MASTER_ROOM_STATE.activeTab = "journal";
         writeUiState();
@@ -6892,6 +12388,7 @@ function bindMasterRoomActions() {
         MASTER_ROOM_STATE.activeTableId = MASTER_ROOM_LOBBY_ID;
         MASTER_ROOM_STATE.activeTab = "table";
         MASTER_ROOM_STATE.ui.diceDrawerOpen = false;
+        MASTER_ROOM_STATE.ui.gameBoardOpen = false;
         writeUiState();
         renderMasterRoom();
         return;
@@ -6947,16 +12444,39 @@ function bindMasterRoomActions() {
           scene_description: trimText(root.querySelector("#masterRuntimeCreateDescription")?.value || ""),
         });
       }
+      if (action === "create-shared-table") {
+        const title = trimText(root.querySelector("#masterRuntimeSharedTitle")?.value || "");
+        if (!title) return showToast("Введи название общего стола");
+        btn.disabled = true;
+        const created = await apiWrite("/gm/tables", { title, shared_battle: true }, ["POST"]);
+        btn.disabled = false;
+        if (!created?.table) return showToast("Не получилось создать общий стол");
+        openSharedTable(created.table);
+        return;
+      }
       if (action === "join-table") {
         const token = trimText(root.querySelector("#masterRuntimeJoinToken")?.value || MASTER_ROOM_STATE.joinToken || "").toUpperCase();
         if (!token) return showToast("Введи код стола");
-        let found = MASTER_ROOM_STATE.tables.find((item) => String(item.token).toUpperCase() === token);
-        if (!found) {
-          found = normalizeTable({ title: `Стол ${token}`, token, members: [memberFromCurrentUser()] });
-          MASTER_ROOM_STATE.tables.unshift(found);
-        } else {
-          ensureCurrentUserInTable(found);
+        const found = MASTER_ROOM_STATE.tables.find((item) => String(item.token).toUpperCase() === token);
+        if (found?.sharedCombatId) {
+          selectMasterTable(found.id);
+          return;
         }
+        if (!found) {
+          if (!getToken()) return showToast("Войди в аккаунт, чтобы присоединиться к общему столу");
+          btn.disabled = true;
+          const response = await fetch("/gm/tables/join", {
+            method: "POST", headers: getHeaders(true), body: JSON.stringify({ token }),
+          }).catch(() => null);
+          btn.disabled = false;
+          const joined = await response?.json().catch(() => null);
+          if (!response?.ok || !joined?.table) {
+            return showToast(typeof joined?.detail === "string" ? joined.detail : "Не получилось войти в общий стол");
+          }
+          openSharedTable(joined.table);
+          return;
+        }
+        ensureCurrentUserInTable(found);
         MASTER_ROOM_STATE.activeTableId = found.id;
         await persistMasterRoom();
         renderMasterRoom();
@@ -6985,7 +12505,17 @@ function bindMasterRoomActions() {
       if (action === "sync-member-lss" && table) {
         const member = safeArray(table.members).find((item) => String(item.id) === String(btn.dataset.memberId));
         if (!member) return;
-        applyLssSnapshotToMember(member);
+        const localSnapshot = getLssSnapshot();
+        const fingerprint = buildMasterProfileFingerprint(localSnapshot);
+        const duplicates = safeArray(table.members).filter((item) => String(item.id) !== String(member.id) && String(item.profile_fingerprint || "") === String(fingerprint));
+        if (duplicates.length) {
+          const names = duplicates.map((item) => displayText(item.selected_character_name || item.nickname, "Персонаж")).join(", ");
+          if (!confirmMasterAction(`Этот же снимок LSS уже закреплён за: ${names}.
+
+Связать его ещё и с ${displayText(member.selected_character_name || member.nickname, "участником")}? Для теста это разрешено, но аудит партии пометит дубликат.`)) return;
+        }
+        applyLssSnapshotToMember(member, localSnapshot);
+        emitMasterEvent({ type: "party", title: "Профиль LSS закреплён", description: `${member.selected_character_name || member.nickname} • ${member.profile_fingerprint}`, scope: "gm" });
         await persistMasterRoom();
         renderMasterRoom();
       }
@@ -7093,12 +12623,12 @@ function bindMasterRoomActions() {
         }
         if (!confirmMovementPreview(preview)) return;
         clearMovementPreviewDom(root);
-        await moveCombatToken(table, {
+        await enqueueMasterCombatMutation(() => moveCombatToken(table, {
           entryId: btn.dataset.entryId || "",
           direction: btn.dataset.moveDir || "e",
           distance,
           freeMove,
-        });
+        }));
         return;
       }
       if (action === "seed-combat-scene" && table) {
@@ -7147,7 +12677,12 @@ function bindMasterRoomActions() {
         renderMasterRoom();
         return;
       }
-      if (action === "start-combat" && table) await startCombat(table);
+      if (action === "start-combat" && table) {
+        MASTER_ROOM_STATE.ui.combatSetupOpen = false;
+        writeUiState();
+        await startCombat(table);
+        return;
+      }
       if (action === "open-combat" && table) {
         MASTER_ROOM_STATE.activeTab = "combat";
         await startCombat(table);
@@ -7181,10 +12716,18 @@ function bindMasterRoomActions() {
         const scene = normalizeCombatScene(table.combat.scene, table);
         const desired = normalizeCombatSceneToken(enemy, table.combat.entries.length, enemy.type);
         enemy.scene_state = findNearestFreeScenePosition(table.combat.entries, enemy, desired, scene);
+        const currentEntryIdBeforeSort = table.combat.entries[table.combat.turn_index]?.entry_id || "";
         table.combat.entries.push(enemy);
         table.combat.entries.sort((a, b) => safeNumber(b.initiative, 0) - safeNumber(a.initiative, 0));
+        if (currentEntryIdBeforeSort) {
+          const currentIndexAfterSort = table.combat.entries.findIndex((item) => String(item.entry_id) === String(currentEntryIdBeforeSort));
+          if (currentIndexAfterSort >= 0) table.combat.turn_index = currentIndexAfterSort;
+        }
+        setMasterMonsterResources(enemy, getMasterMonsterResources(enemy));
         table.combat.active = true;
         MASTER_ROOM_STATE.ui.selectedBestiaryMonsterId = getBestiaryEntryId(entry);
+        MASTER_ROOM_STATE.ui.combatSetupOpen = false;
+        writeUiState();
         emitMasterEvent({ type: "combat", title: "Монстр из Бестиария", description: `${enemy.name}: КД ${enemy.ac}, HP ${enemy.hp_max}, скорость ${enemy.speed} фт.`, combat_type: "spawn" });
         await persistMasterRoom();
         renderMasterRoom();
@@ -7209,6 +12752,8 @@ function bindMasterRoomActions() {
 
 function applyLssSnapshotToCombatEntry(entry, lss = getLssSnapshot()) {
   if (!entry || !lss) return entry;
+  const memberId = String(entry.membership_id || String(entry.entry_id || "").replace(/^member:/, "") || "unbound");
+  const isolated = isolateMasterLssSnapshotForMember(lss, memberId);
   const preserve = {
     hp_current: entry.hp_current,
     hp_max: entry.hp_max,
@@ -7217,35 +12762,57 @@ function applyLssSnapshotToCombatEntry(entry, lss = getLssSnapshot()) {
     turn_resources: cloneCombatProfileValue(entry.turn_resources, {}),
     turn_flags: cloneCombatProfileValue(entry.turn_flags, {}),
     status: entry.status,
-    conditions: safeArray(entry.conditions),
+    conditions: safeArray(cloneCombatProfileValue(entry.conditions, [])),
   };
-  entry.name = lss.name || entry.name;
-  entry.class_name = lss.class_name || entry.class_name;
-  entry.race = lss.race || entry.race;
-  entry.level = lss.level || entry.level;
-  entry.portrait_url = lss.portrait_url || entry.portrait_url;
-  entry.ac = lss.ac;
-  entry.speed = lss.speed;
-  entry.initiative = lss.initiative;
-  entry.proficiency_bonus = lss.proficiency_bonus;
-  entry.abilities = cloneCombatProfileValue(lss.abilities, {});
-  entry.saves = cloneCombatProfileValue(lss.saves, {});
-  entry.skills = cloneCombatProfileValue(lss.skills, {});
-  entry.attacks = safeArray(lss.attacks);
-  entry.spells = sanitizeMasterCombatSpellCollection(lss.spells);
-  entry.spell_slots = normalizeMasterRuntimeSpellSlots(lss.spell_slots);
-  entry.spells_meta = cloneCombatProfileValue(lss.spells_meta, {});
-  entry.spellcasting = cloneCombatProfileValue(lss.spellcasting, {});
-  entry.combat_profile = cloneCombatProfileValue(lss.combat_profile, {});
-  entry.features = safeArray(lss.features);
-  entry.inventory = safeArray(lss.inventory);
-  entry.equipped_items = safeArray(lss.equipped_items);
-  entry.buffs = safeArray(lss.buffs);
-  entry.debuffs = safeArray(lss.debuffs);
-  entry.resistances = safeArray(lss.resistances);
-  entry.vulnerabilities = safeArray(lss.vulnerabilities);
-  entry.immunities = safeArray(lss.immunities);
-  entry.sheet = cloneCombatProfileValue(lss.sheet, {});
+  entry.profile_binding_id = isolated.profile_binding_id;
+  entry.profile_character_id = isolated.profile_character_id;
+  entry.profile_fingerprint = isolated.profile_fingerprint;
+  entry.profile_revision = isolated.profile_revision;
+  entry.profile_owner_user_id = isolated.profile_owner_user_id;
+  entry.name = isolated.name || entry.name;
+  entry.class_name = isolated.class_name || entry.class_name;
+  entry.subclass = isolated.subclass || entry.subclass;
+  entry.race = isolated.race || entry.race;
+  entry.subrace = isolated.subrace || entry.subrace;
+  entry.background = isolated.background || entry.background;
+  entry.level = isolated.level || entry.level;
+  entry.portrait_url = isolated.portrait_url || entry.portrait_url;
+  entry.ac = isolated.ac;
+  entry.speed = isolated.speed;
+  entry.initiative = isolated.initiative;
+  entry.proficiency_bonus = isolated.proficiency_bonus;
+  entry.abilities = cloneCombatProfileValue(isolated.abilities, {});
+  entry.saves = cloneCombatProfileValue(isolated.saves, {});
+  entry.skills = cloneCombatProfileValue(isolated.skills, {});
+  entry.attacks = safeArray(cloneCombatProfileValue(isolated.attacks, []));
+  entry.spells = sanitizeMasterCombatSpellCollection(cloneCombatProfileValue(isolated.spells, []));
+  entry.spell_slots = normalizeMasterRuntimeSpellSlots(cloneCombatProfileValue(isolated.spell_slots, []));
+  entry.spell_slot_pools = safeArray(cloneCombatProfileValue(isolated.spell_slot_pools, []));
+  entry.pact_magic = cloneCombatProfileValue(isolated.pact_magic, null);
+  entry.spellcasting_profiles = safeArray(cloneCombatProfileValue(isolated.spellcasting_profiles, []));
+  entry.class_progression = safeArray(cloneCombatProfileValue(isolated.class_progression, []));
+  entry.hit_dice = safeArray(cloneCombatProfileValue(isolated.hit_dice, []));
+  entry.spells_meta = cloneCombatProfileValue(isolated.spells_meta, {});
+  entry.spellcasting = cloneCombatProfileValue(isolated.spellcasting, {});
+  entry.combat_profile = cloneCombatProfileValue(isolated.combat_profile, {});
+  entry.attacks_per_action = Math.max(1, safeNumber(isolated.attacks_per_action, 1));
+  entry.class_resources = safeArray(cloneCombatProfileValue(isolated.class_resources, []));
+  entry.class_resources_by_class = cloneCombatProfileValue(isolated.class_resources_by_class, {});
+  entry.source_effects = cloneCombatProfileValue(isolated.source_effects, {});
+  entry.item_actions = safeArray(cloneCombatProfileValue(isolated.item_actions, []));
+  entry.item_passives = safeArray(cloneCombatProfileValue(isolated.item_passives, []));
+  entry.lss_compiled = cloneCombatProfileValue(isolated.lss_compiled, {});
+  entry.lss_readiness = cloneCombatProfileValue(isolated.lss_readiness, {});
+  entry.lss_bridge_mode = displayText(isolated.lss_bridge_mode, "legacy");
+  entry.features = safeArray(cloneCombatProfileValue(isolated.features, []));
+  entry.inventory = safeArray(cloneCombatProfileValue(isolated.inventory, []));
+  entry.equipped_items = safeArray(cloneCombatProfileValue(isolated.equipped_items, []));
+  entry.buffs = safeArray(cloneCombatProfileValue(isolated.buffs, []));
+  entry.debuffs = safeArray(cloneCombatProfileValue(isolated.debuffs, []));
+  entry.resistances = safeArray(cloneCombatProfileValue(isolated.resistances, []));
+  entry.vulnerabilities = safeArray(cloneCombatProfileValue(isolated.vulnerabilities, []));
+  entry.immunities = safeArray(cloneCombatProfileValue(isolated.immunities, []));
+  entry.sheet = cloneCombatProfileValue(isolated.sheet, {});
   Object.assign(entry, preserve);
   return entry;
 }
@@ -7253,16 +12820,15 @@ function applyLssSnapshotToCombatEntry(entry, lss = getLssSnapshot()) {
 async function syncActiveMasterRoomLssRuntime(options = {}) {
   const table = getActiveTable();
   if (!table) return;
+  const member = getCurrentMember(table);
+  if (!member) return;
   const lss = getLssSnapshot();
   if (!lss?.name && !safeArray(lss?.spells).length) return;
-  const member = getCurrentMember(table);
-  if (member) applyLssSnapshotToMember(member, lss);
+  if (!canAutoSyncMasterLssMember(member, lss)) return;
+  applyLssSnapshotToMember(member, lss);
   table.combat = normalizeCombat(table.combat, table);
-  safeArray(table.combat.entries).forEach((entry) => {
-    const belongsToMember = member && String(entry.membership_id || "") === String(member.id || "");
-    const isCurrentLss = String(entry.source_kind || "").toLowerCase() === "lss" && (!member || belongsToMember || String(entry.name || "") === String(member.selected_character_name || lss.name || ""));
-    if (belongsToMember || isCurrentLss) applyLssSnapshotToCombatEntry(entry, lss);
-  });
+  const ownEntry = safeArray(table.combat.entries).find((entry) => String(entry.membership_id || "") === String(member.id || ""));
+  if (ownEntry) applyLssSnapshotToCombatEntry(ownEntry, lss);
   if (options.persist !== false) await persistMasterRoom();
   if (options.render !== false) renderMasterRoomStable();
 }
@@ -7286,6 +12852,9 @@ export async function initMasterRoom() {
 }
 
 window.masterRoomModule = {
+  version: MASTER_ROOM_VERSION,
+  compileBestiaryCombatContract: (entry) => buildBestiaryCombatSummary(entry),
+  auditPartyProfileIsolation: () => getMasterPartyProfileDiagnostics(getActiveTable()),
   loadMasterRoom,
   renderMasterRoom,
   saveMasterRoom,

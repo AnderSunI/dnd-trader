@@ -6540,3 +6540,963 @@ body.cabinet-tab-masterroom #cabinetModal:not(.cabinet-rail-collapsed) .cabinet-
       grid-template-columns: repeat(auto-fit, minmax(48px, 1fr)) !important;
     }
 }
+
+/* ============================================================================
+   Master Room — context layout polish round1
+   ---------------------------------------------------------------------------
+   Зачем этот слой:
+   - убирает "ездящие" sticky-панели Master Room;
+   - делает правую колонку контекстной: не таскаем журнал/кубы/GM-кнопки
+     на вкладки, где они логически лишние;
+   - оставляет функционал в DOM: кнопки не удаляются, только меняется место/видимость;
+   - не трогает LSS, предметы, торговлю и backend.
+
+   Что дальше можно вынести/доработать:
+   - кубы лучше перевести в JS-drawer/меню, а не держать как постоянный rail;
+   - словарь hover/focus-подсказок механик лучше сделать общим модулем
+     для Master Room + LSS + Бестиария;
+   - после проверки можно удалить старые конфликтующие sticky-правила выше.
+   ============================================================================ */
+
+/* 1) Шапка стола: быстрые действия и "в кабинет" больше не выглядят как
+      две огромные полосы. Они остаются кнопками, но становятся компактным
+      служебным блоком справа. */
+#cabinet-masterroom .master-runtime-hero {
+  align-items: center !important;
+}
+
+#cabinet-masterroom .master-runtime-hero-actions {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  justify-content: flex-end !important;
+  align-items: center !important;
+  gap: 8px !important;
+  min-width: 0 !important;
+  width: auto !important;
+}
+
+#cabinet-masterroom .master-runtime-hero-actions .btn,
+#cabinet-masterroom .master-runtime-quick-toggle,
+#cabinet-masterroom .master-runtime-exit-btn {
+  width: auto !important;
+  min-width: 0 !important;
+  min-height: 36px !important;
+  height: auto !important;
+  padding: 8px 12px !important;
+  border-radius: 13px !important;
+  line-height: 1.15 !important;
+}
+
+#cabinet-masterroom .master-runtime-quick-toggle {
+  background:
+    radial-gradient(circle at 50% 0%, rgba(134, 203, 211, 0.20), transparent 58%),
+    linear-gradient(180deg, rgba(14, 29, 37, 0.96), rgba(6, 13, 18, 0.99)) !important;
+  border-color: rgba(134, 203, 211, 0.24) !important;
+}
+
+/* 2) Никаких липких/ездящих панелей. Sticky оставался в нескольких round-слоях,
+      поэтому перебиваем все известные варианты локально в Master Room. */
+#cabinet-masterroom .master-runtime-rail,
+#cabinet-masterroom .master-runtime-combat-setup,
+#cabinet-masterroom .master-runtime-combat-setup-round32 {
+  position: static !important;
+  top: auto !important;
+  align-self: start !important;
+}
+
+/* 3) Правая колонка — только там, где она реально помогает. На вкладках
+      "Стол/Партия/Персонажи/Доступы/Торговцы/Выдача/Журнал" она дублирует
+      смысл вкладок и забирает место, поэтому скрываем её CSS-слоем.
+      DOM остаётся, функционал не удалён. */
+#cabinet-masterroom .master-runtime-shell[data-master-stage="table"] .master-runtime-layout,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="party"] .master-runtime-layout,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="characters"] .master-runtime-layout,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="access"] .master-runtime-layout,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="traders"] .master-runtime-layout,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="grants"] .master-runtime-layout,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="journal"] .master-runtime-layout {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+#cabinet-masterroom .master-runtime-shell[data-master-stage="table"] .master-runtime-rail,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="party"] .master-runtime-rail,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="characters"] .master-runtime-rail,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="access"] .master-runtime-rail,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="traders"] .master-runtime-rail,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="grants"] .master-runtime-rail,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="journal"] .master-runtime-rail {
+  display: none !important;
+}
+
+/* 4) Внутренние stage-сетки на небоевых вкладках: контекстные подсказки/логика
+      уходят ниже основного блока, а не висят отдельной навязчивой правой плашкой. */
+#cabinet-masterroom .master-runtime-shell[data-master-stage="access"] .master-runtime-stage-access,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="traders"] .master-runtime-stage-traders,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="grants"] .master-runtime-stage-grants {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+#cabinet-masterroom .master-runtime-shell[data-master-stage="access"] .master-runtime-stage-access > *,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="traders"] .master-runtime-stage-traders > *,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="grants"] .master-runtime-stage-grants > * {
+  min-width: 0 !important;
+}
+
+/* 5) Бой остаётся боевым экраном: справа можно оставить короткий rail, но сама
+      "Подготовка боя" больше не липнет к скроллу и не спорит с журналом. */
+#cabinet-masterroom .master-runtime-shell[data-master-stage="combat"] .master-runtime-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 300px) !important;
+  gap: 12px !important;
+}
+
+#cabinet-masterroom .master-runtime-shell[data-master-stage="combat"] .master-runtime-stage-combat,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="combat"] .master-runtime-stage-combat-round32 {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+#cabinet-masterroom .master-runtime-shell[data-master-stage="combat"] .master-runtime-combat-setup,
+#cabinet-masterroom .master-runtime-shell[data-master-stage="combat"] .master-runtime-combat-setup-round32 {
+  width: 100% !important;
+  max-width: none !important;
+  margin-top: 0 !important;
+}
+
+/* 6) Кубы превращаем в меню-подобный блок: по умолчанию скрыты, появляются
+      вместе с раскрытыми быстрыми действиями. Полноценный drawer лучше сделать
+      отдельным JS-pass, но этот CSS-pass уже убирает постоянную правую "свалку". */
+#cabinet-masterroom .master-runtime-quick-panel:not(.open) .master-runtime-quick-grid {
+  display: none !important;
+}
+
+#cabinet-masterroom .master-runtime-quick-panel:not(.open) + .master-runtime-panel {
+  display: none !important;
+}
+
+#cabinet-masterroom .master-runtime-quick-panel.open + .master-runtime-panel {
+  display: block !important;
+}
+
+#cabinet-masterroom .master-runtime-quick-panel:not(.open) {
+  padding-bottom: 10px !important;
+}
+
+#cabinet-masterroom .master-runtime-quick-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+}
+
+#cabinet-masterroom .master-runtime-quick-grid .btn,
+#cabinet-masterroom .master-runtime-dice-grid .btn {
+  min-height: 38px !important;
+  padding: 8px 10px !important;
+  border-radius: 12px !important;
+}
+
+#cabinet-masterroom .master-runtime-last-roll {
+  min-height: 56px !important;
+  padding: 10px !important;
+  border-radius: 14px !important;
+}
+
+/* 7) Навигация табов: сохраняем большой игровой вид, но уменьшаем ощущение
+      "второй шапки" и делаем табы чуть плотнее на 1080p. */
+#cabinet-masterroom .master-runtime-tabs {
+  gap: 6px !important;
+  padding: 8px !important;
+  border-radius: 18px !important;
+}
+
+#cabinet-masterroom .master-runtime-tab {
+  min-height: 58px !important;
+  padding: 8px 7px !important;
+  border-radius: 16px !important;
+}
+
+#cabinet-masterroom .master-runtime-tab small {
+  opacity: 0.76 !important;
+}
+
+/* 8) Stage-панели: чуть меньше пустого воздуха, больше ощущения игрового экрана.
+      Это не ломает блоки, только уплотняет вертикальный ритм. */
+#cabinet-masterroom .master-runtime-shell {
+  gap: 10px !important;
+}
+
+#cabinet-masterroom .master-runtime-stage {
+  gap: 12px !important;
+}
+
+#cabinet-masterroom .master-runtime-panel,
+#cabinet-masterroom .master-runtime-lobby-card,
+#cabinet-masterroom .master-runtime-drawer {
+  padding: 14px !important;
+}
+
+#cabinet-masterroom .master-runtime-panel-head,
+#cabinet-masterroom .master-runtime-section-head {
+  margin-bottom: 10px !important;
+}
+
+/* 9) Заготовка под будущие механические подсказки. Пока JS не расставляет
+      data-mech-tip, правило ничего не меняет. Когда добавим словарь терминов,
+      эти элементы сразу получат понятный affordance. */
+#cabinet-masterroom [data-mech-tip] {
+  cursor: help;
+  text-decoration: underline dotted rgba(134, 203, 211, 0.52);
+  text-underline-offset: 3px;
+}
+
+#cabinet-masterroom [data-mech-tip]:focus-visible {
+  outline: 2px solid rgba(134, 203, 211, 0.55);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+@media (max-width: 1500px) {
+  #cabinet-masterroom .master-runtime-shell[data-master-stage="combat"] .master-runtime-layout {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  #cabinet-masterroom .master-runtime-shell[data-master-stage="combat"] .master-runtime-rail {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)) !important;
+    gap: 10px !important;
+  }
+}
+
+@media (max-width: 1180px) {
+  #cabinet-masterroom .master-runtime-hero-actions {
+    justify-content: flex-start !important;
+  }
+
+  #cabinet-masterroom .master-runtime-shell[data-master-stage="combat"] .master-runtime-rail {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+
+/* Active encounter */
+#cabinet-masterroom .combat-ref:has(> .combat-board-turn) {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+}
+
+#cabinet-masterroom .combat-ref > .master-runtime-game-board {
+  gap: 6px;
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-game-board-toolbar {
+  position: static;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-game-board-toolbar h3 {
+  font-size: clamp(16px, 2vw, 22px);
+  overflow-wrap: anywhere;
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-game-board-layout {
+  display: block;
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-game-board-map-panel {
+  padding: 4px;
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-game-board-map-panel .master-runtime-scene-map.full {
+  min-height: 0;
+  height: clamp(180px, 42dvh, 590px);
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-game-board-inspector,
+#cabinet-masterroom .combat-board-drawers,
+#cabinet-masterroom .combat-board-turn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-game-board-inspector {
+  position: static;
+  max-height: none;
+  overflow: visible;
+  margin-top: 6px;
+}
+
+#cabinet-masterroom .combat-ref [data-battle-disclosure] {
+  min-width: 0;
+}
+
+#cabinet-masterroom .combat-ref [data-battle-disclosure][open] {
+  flex: 1 1 100%;
+}
+
+#cabinet-masterroom .combat-ref [data-battle-disclosure] > summary {
+  cursor: pointer;
+  padding: 6px 10px;
+  border: 1px solid rgba(151, 206, 219, .3);
+  border-radius: 8px;
+  color: #c9e6ed;
+  background: #10232d;
+}
+
+#cabinet-masterroom .combat-board-turn {
+  padding: 8px 10px;
+  border: 1px solid rgba(201, 168, 96, .4);
+  border-radius: 10px;
+  background: #101d25;
+  justify-content: space-between;
+}
+
+#cabinet-masterroom .combat-board-turn-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#cabinet-masterroom .combat-board-turn .combat-ref-end-turn {
+  width: auto;
+  min-height: 40px;
+}
+
+@media (max-width: 640px) {
+  #cabinetModal:has(#cabinet-masterroom .combat-board-turn) .cabinet-layout {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  #cabinetModal:has(#cabinet-masterroom .combat-board-turn) .cabinet-sidebar {
+    display: none !important;
+  }
+
+  #cabinet-masterroom .combat-ref .master-runtime-game-board-init-card {
+    min-width: 112px;
+  }
+
+  #cabinet-masterroom .combat-ref .master-runtime-game-board-map-panel .master-runtime-scene-map.full {
+    height: clamp(190px, 37dvh, 360px);
+  }
+}
+
+#cabinet-masterroom .combat-board-drawers > .master-runtime-game-board-inspector {
+  display: contents;
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-game-board-actions {
+  flex: 0 1 auto;
+  width: auto;
+  gap: 6px;
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-game-board-actions .btn {
+  flex: 0 0 auto;
+  width: auto !important;
+  min-height: 34px;
+  padding: 5px 9px;
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-game-board-init-card {
+  min-height: 0;
+  padding: 4px 8px;
+}
+
+#cabinet-masterroom .combat-ref .master-runtime-scene-map-meta > strong {
+  display: none;
+}
+
+#cabinet-masterroom .combat-board-turn-copy {
+  flex: 1 1 260px;
+}
+
+#cabinet-masterroom .combat-board-turn .combat-ref-turn-resources {
+  display: flex !important;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0 0;
+}
+
+#cabinet-masterroom .combat-board-turn .combat-ref-turn-resource {
+  display: inline-flex !important;
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 0;
+  align-items: center;
+  padding: 2px 6px;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+#cabinet-masterroom .master-runtime-map-target-feedback {
+  position: absolute;
+  z-index: 7;
+  pointer-events: none;
+  transform: translate(var(--target-feedback-offset, 0), var(--target-feedback-rise, 12px));
+  width: max-content;
+  max-width: min(45%, 280px);
+  padding: 5px 8px;
+  border: 1px solid #6aa9ab;
+  border-radius: 6px;
+  background: #0c2028;
+  color: #def5f4;
+  font-size: .75rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+#cabinet-masterroom .master-runtime-map-target-feedback[data-blocked="1"] {
+  border-color: #db8b79;
+  color: #ffd1c2;
+}
+
+#cabinet-masterroom .master-runtime-scene-map.has-route-preview .master-runtime-map-target-feedback {
+  visibility: hidden;
+}
+
+/* Shared combat */
+#cabinet-masterroom .shared-combat {
+  --shared-surface: #111b22;
+  --shared-border: #33434c;
+  --shared-muted: #a4b3bb;
+  --shared-accent: #e8c783;
+  display: grid;
+  gap: 12px;
+}
+
+#cabinet-masterroom .shared-combat-header,
+#cabinet-masterroom .shared-combat-map,
+#cabinet-masterroom .shared-combat-sidebar > .master-runtime-panel {
+  min-width: 0;
+  background: var(--shared-surface);
+  border: 1px solid var(--shared-border);
+  border-radius: 12px;
+}
+
+#cabinet-masterroom .shared-initiative-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: baseline;
+  margin: 10px 0 7px;
+  color: var(--shared-muted);
+}
+
+#cabinet-masterroom .shared-initiative-heading strong {
+  color: var(--shared-accent);
+}
+
+#cabinet-masterroom .shared-initiative {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 3px 3px 8px;
+  overflow-x: auto;
+  list-style: none;
+  scrollbar-color: #5a707b transparent;
+}
+
+#cabinet-masterroom .shared-initiative > li {
+  flex: 0 0 132px;
+  min-width: 0;
+}
+
+#cabinet-masterroom .shared-initiative-card,
+#cabinet-masterroom .shared-initiative-hidden {
+  display: flex;
+  width: 100%;
+  min-height: 52px;
+  align-items: center;
+  gap: 7px;
+  padding: 6px;
+  border: 1px solid var(--shared-border);
+  border-radius: 8px;
+  background: #19262e;
+  color: #e5eef0;
+  text-align: left;
+}
+
+#cabinet-masterroom button.shared-initiative-card {
+  cursor: pointer;
+  font: inherit;
+}
+
+#cabinet-masterroom .shared-initiative-card:focus-visible,
+#cabinet-masterroom .shared-initiative-card[aria-pressed="true"] {
+  outline: 1px solid #87cbd0;
+  outline-offset: 1px;
+}
+
+#cabinet-masterroom [data-shared-phase="past"] .shared-initiative-card,
+#cabinet-masterroom [data-shared-phase="out"] .shared-initiative-card {
+  background: #131d23;
+  color: var(--shared-muted);
+}
+
+#cabinet-masterroom [data-shared-next="true"] .shared-initiative-card {
+  border-color: #689ea4;
+}
+
+#cabinet-masterroom [data-shared-phase="current"] .shared-initiative-card {
+  background: #30291f;
+  border-color: var(--shared-accent);
+  color: #fff3da;
+}
+
+#cabinet-masterroom .shared-initiative-label {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+#cabinet-masterroom .shared-initiative-label strong {
+  overflow: hidden;
+  font-size: .82rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#cabinet-masterroom .shared-initiative-label small {
+  color: var(--shared-muted);
+  font-size: .67rem;
+  line-height: 1.15;
+}
+
+#cabinet-masterroom .shared-initiative-portrait-img,
+#cabinet-masterroom .shared-initiative-portrait-fallback,
+#cabinet-masterroom .shared-actor-portrait-img,
+#cabinet-masterroom .shared-actor-portrait-fallback {
+  display: grid;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid #59727c;
+  border-radius: 50%;
+  background: #243941;
+  color: #edf4ee;
+  font: 600 .9rem Georgia, serif;
+  object-fit: cover;
+}
+
+#cabinet-masterroom .shared-actor-portrait-img,
+#cabinet-masterroom .shared-actor-portrait-fallback {
+  flex-basis: 38px;
+  width: 38px;
+  height: 38px;
+}
+
+#cabinet-masterroom .shared-initiative > .shared-initiative-hidden {
+  flex-basis: 155px;
+  min-height: 52px;
+  color: var(--shared-muted);
+  font-size: .78rem;
+}
+
+#cabinet-masterroom .shared-combat-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  align-items: start;
+  gap: 12px;
+  min-width: 0;
+}
+
+#cabinet-masterroom .shared-combat-map {
+  overflow: hidden;
+  padding: 8px;
+}
+
+#cabinet-masterroom .shared-combat-map .master-runtime-scene-map {
+  max-width: 100%;
+}
+
+#cabinet-masterroom .shared-combat-sidebar {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+#cabinet-masterroom .shared-combat-actor {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+#cabinet-masterroom .shared-combat-actor strong,
+#cabinet-masterroom .shared-combat-actor small {
+  display: block;
+}
+
+#cabinet-masterroom .shared-combat-actor strong {
+  color: #f0dfb8;
+  font-size: 1.1rem;
+}
+
+#cabinet-masterroom .shared-combat-actor small {
+  color: var(--shared-muted);
+  font-size: .75rem;
+}
+
+#cabinet-masterroom .shared-resource-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+  gap: 5px;
+  margin: 8px 0 0;
+}
+
+#cabinet-masterroom .shared-resource-grid > div {
+  padding: 6px 7px;
+  border: 1px solid var(--shared-border);
+  border-radius: 6px;
+  background: #15252c;
+  overflow-wrap: anywhere;
+}
+
+#cabinet-masterroom .shared-resource-grid [data-available="false"] {
+  background: #151d21;
+  color: var(--shared-muted);
+}
+
+#cabinet-masterroom .shared-resource-grid dt {
+  color: var(--shared-muted);
+  font-size: .7rem;
+}
+
+#cabinet-masterroom .shared-resource-grid dd {
+  margin: 1px 0 0;
+  font-size: .82rem;
+}
+
+#cabinet-masterroom .shared-combat-actions > .master-runtime-actions-row,
+#cabinet-masterroom .shared-combat-actions > [aria-label="Атака оружием"] {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--shared-border);
+}
+
+#cabinet-masterroom .shared-combat-actions .master-runtime-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: end;
+}
+
+#cabinet-masterroom .shared-combat-actions label {
+  display: grid;
+  flex: 1 1 105px;
+  min-width: 0;
+  gap: 3px;
+  color: var(--shared-muted);
+  font-size: .75rem;
+}
+
+#cabinet-masterroom .shared-combat-actions select,
+#cabinet-masterroom .shared-combat-actions input {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+#cabinet-masterroom .shared-combat-actions button {
+  white-space: normal;
+}
+
+#cabinet-masterroom .shared-combat-end-turn {
+  width: 100%;
+  margin-top: 8px;
+}
+
+#cabinet-masterroom .shared-combat-finish {
+  margin-top: 7px;
+  color: var(--shared-muted);
+}
+
+#cabinet-masterroom .shared-combat-inspector p {
+  margin: 6px 0;
+}
+
+#cabinet-masterroom .shared-combat-inspector ol {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--shared-muted);
+  font-size: .8rem;
+}
+
+#cabinet-masterroom .shared-combat-inspector li + li {
+  margin-top: 3px;
+}
+
+@media (max-width: 980px) {
+  #cabinet-masterroom .shared-combat-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #cabinet-masterroom .shared-combat-map {
+    min-height: 0;
+  }
+}
+
+#cabinet-masterroom .shared-combat-map .master-runtime-scene-map {
+  min-height: 0;
+  max-height: none;
+  height: auto;
+  aspect-ratio: var(--shared-map-ratio, 3 / 2);
+}
+
+#cabinet-masterroom .shared-initiative-label strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.05;
+}
+
+#cabinet-masterroom .shared-combat-actions .shared-combat-end-turn {
+  background: #e8c783;
+  border-color: #e8c783;
+  color: #201911;
+  font-weight: 700;
+}
+
+#cabinet-masterroom .shared-combat-actions .shared-combat-end-turn:hover {
+  background: #f5dcaa;
+  border-color: #f5dcaa;
+}
+
+#cabinet-masterroom .shared-combat-map .master-runtime-scene-map.has-grid::after {
+  background-size: var(--shared-cell-x) var(--shared-cell-y);
+  opacity: .48;
+}
+
+#cabinet-masterroom .shared-initiative-label strong {
+  white-space: nowrap;
+  font-size: .79rem;
+}
+
+/* Master controls for the shared table */
+#cabinet-masterroom .shared-combat-directions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+#cabinet-masterroom [data-shared-role="gm"] .shared-combat-actor {
+  align-items: flex-start;
+}
+
+#cabinet-masterroom [data-shared-role="gm"] .shared-combat-end-turn {
+  width: auto;
+  margin: 0;
+  flex: 0 0 auto;
+  padding-inline: 12px;
+}
+
+#cabinet-masterroom [data-shared-role="gm"] button.btn:not(.shared-combat-end-turn) {
+  background: #1d3139;
+  border-color: #42606a;
+  color: #e4edef;
+  box-shadow: none;
+}
+
+#cabinet-masterroom [data-shared-role="gm"] button.btn:not(.shared-combat-end-turn):hover:not(:disabled) {
+  background: #29434b;
+  border-color: #72929a;
+}
+
+#cabinet-masterroom [data-shared-role="gm"] [data-shared-command="basic-attack"],
+#cabinet-masterroom [data-shared-role="gm"] [data-shared-command="attack"],
+#cabinet-masterroom [data-shared-role="gm"] [data-shared-command="start"] {
+  border-color: #76a3a6;
+}
+
+#cabinet-masterroom [data-shared-role="gm"] .shared-combat-directions button {
+  min-width: 30px;
+  min-height: 34px;
+  padding: 3px 8px;
+  font-size: 1.1rem;
+}
+
+#cabinet-masterroom [data-shared-role="gm"] .shared-combat-move {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  font-size: .82rem;
+}
+
+#cabinet-masterroom .shared-gm-maneuvers {
+  grid-column: 1 / -1;
+}
+
+#cabinet-masterroom .shared-gm-settings summary,
+#cabinet-masterroom .shared-gm-maneuvers summary,
+#cabinet-masterroom .shared-gm-log summary {
+  cursor: pointer;
+  color: var(--shared-muted);
+  font-size: .82rem;
+  padding: 5px 0;
+}
+
+#cabinet-masterroom .shared-gm-maneuvers[open] .master-runtime-actions-row,
+#cabinet-masterroom .shared-gm-settings[open] .master-runtime-actions-row {
+  margin-top: 6px;
+}
+
+#cabinet-masterroom .shared-gm-log {
+  padding: 0 7px 5px;
+  min-width: 0;
+}
+
+#cabinet-masterroom .shared-gm-log summary {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#cabinet-masterroom .shared-gm-log summary span {
+  margin-left: 8px;
+  font-weight: normal;
+}
+
+#cabinet-masterroom .shared-gm-log[open] summary span {
+  display: none;
+}
+
+#cabinet-masterroom .shared-gm-log ol {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+  font-size: .8rem;
+  color: var(--shared-muted);
+}
+
+#cabinet-masterroom .shared-gm-log li + li {
+  margin-top: 3px;
+}
+
+#cabinet-masterroom .shared-gm-inspector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--shared-border);
+  border-radius: 6px;
+  font-size: .82rem;
+}
+
+#cabinet-masterroom .shared-gm-inspector strong,
+#cabinet-masterroom .shared-gm-inspector small {
+  display: block;
+}
+
+#cabinet-masterroom .shared-gm-inspector small,
+#cabinet-masterroom .shared-gm-inspector dt {
+  color: var(--shared-muted);
+  font-size: .7rem;
+}
+
+#cabinet-masterroom .shared-gm-inspector dl {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+}
+
+#cabinet-masterroom .shared-gm-inspector dd {
+  margin: 0;
+}
+
+#cabinet-masterroom .shared-combat-map .master-runtime-map-token.shared-map-target {
+  z-index: 6;
+  outline: 2px solid var(--shared-accent);
+  outline-offset: 3px;
+  opacity: 1;
+}
+
+#cabinet-masterroom .shared-combat-map .master-runtime-map-token:focus-visible {
+  outline: 2px solid #91dfe4;
+  outline-offset: 3px;
+}
+
+#cabinet-masterroom .shared-map-selection {
+  padding: 6px 8px 0;
+  color: var(--shared-accent);
+  font-size: .82rem;
+}
+
+#cabinet-masterroom .shared-map-steps {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+#cabinet-masterroom .shared-map-step {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: min(var(--shared-cell-x), 72px);
+  height: min(var(--shared-cell-y), 72px);
+  transform: translate(-50%, -50%);
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+#cabinet-masterroom .shared-map-step span {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid #91dfe4;
+  background: #20494f;
+  box-shadow: 0 0 0 3px #142b30;
+}
+
+#cabinet-masterroom .shared-map-step:not(:disabled):hover,
+#cabinet-masterroom .shared-map-step:focus-visible {
+  background: #7fd0d125;
+  outline: 1px solid #91dfe4;
+}
+
+#cabinet-masterroom .shared-map-step:disabled {
+  opacity: .35;
+  cursor: wait;
+}
+
+#cabinet-masterroom .shared-map-move-hint {
+  margin: 5px 8px 0;
+  color: var(--shared-muted);
+  font-size: .78rem;
+}
+
+#cabinet-masterroom .shared-route-controls:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px 0;
+  font-size: .82rem;
+}
+
+#cabinet-masterroom .shared-map-route {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+#cabinet-masterroom .shared-map-route polyline {
+  stroke: #91dfe4;
+  stroke-width: 3px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
