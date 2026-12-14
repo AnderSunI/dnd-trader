@@ -7032,3 +7032,17 @@ body,
   }
 }
 
+
+
+#cabinet-project .project-ref-hero-main {
+  display: block;
+}
+
+#cabinet-project .project-ref-roadmap-disclosure > summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+#cabinet-project .project-ref-roadmap-disclosure[open] > summary {
+  margin-bottom: 12px;
+}

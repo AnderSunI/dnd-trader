@@ -284,10 +284,6 @@ function renderRichText(value, fallback = "—") {
   return (doc.content || []).map(renderNode).join("") || `<p>${escapeHtml(fallback)}</p>`;
 }
 
-function getPlainTextLength(value) {
-  return docToPlainText(value).trim().length;
-}
-
 // ------------------------------------------------------------
 // 📥 LOAD
 // ------------------------------------------------------------
@@ -550,69 +546,15 @@ function queueAutosave() {
 // ------------------------------------------------------------
 // 🧱 RENDER HELPERS
 // ------------------------------------------------------------
-function getNotesSummary() {
-  const notesLength = getPlainTextLength(PLAYER_NOTES_STATE.notesRaw);
-  const gmLength = getPlainTextLength(PLAYER_NOTES_STATE.gmOverlayRaw);
-  const noteLines = docToPlainText(PLAYER_NOTES_STATE.notesRaw)
-    .split(/\n+/)
-    .map((line) => line.trim())
-    .filter(Boolean).length;
-  const hasGmMessage = Boolean(trimText(PLAYER_NOTES_STATE.gmOverlayText || PLAYER_NOTES_STATE.gmOverlayRaw));
-
-  return {
-    notesLength,
-    gmLength,
-    noteLines,
-    hasGmMessage,
-    role: PLAYER_NOTES_STATE.role,
-    source: PLAYER_NOTES_STATE.source,
-    lastSaved: formatTime(PLAYER_NOTES_STATE.lastSavedAt),
-  };
-}
-
 function getSaveStateLabel() {
   if (PLAYER_NOTES_STATE.isSaving) return "Сохранение...";
-  if (PLAYER_NOTES_STATE.lastSavedAt) return `Сохранено ${formatTime(PLAYER_NOTES_STATE.lastSavedAt)}`;
+  if (PLAYER_NOTES_STATE.lastSavedAt) {
+    const time = formatTime(PLAYER_NOTES_STATE.lastSavedAt);
+    return PLAYER_NOTES_STATE.source === "local" ? `Сохранено в браузере · ${time}` : `Сохранено ${time}`;
+  }
   if (PLAYER_NOTES_STATE.source === "local") return "Локальная копия";
   if (PLAYER_NOTES_STATE.source === "api") return "Синхронизировано";
   return "Черновик";
-}
-
-function renderNotesMetric(label, value, hint = "") {
-  return `
-    <div class="notes-ref-metric">
-      <span>${escapeHtml(label)}</span>
-      <strong>${escapeHtml(String(value))}</strong>
-      ${hint ? `<small>${escapeHtml(hint)}</small>` : ""}
-    </div>
-  `;
-}
-
-function renderNotesHero() {
-  const summary = getNotesSummary();
-  const roleLabel = PLAYER_NOTES_STATE.role === "gm" ? "GM-доступ" : "Игрок";
-  const syncLabel = getSaveStateLabel();
-
-  return `
-    <section class="cabinet-block notes-ref-hero notes-ref-hero-round106">
-      <div class="notes-ref-hero-main">
-        <div class="notes-ref-kicker">Журнал игрока</div>
-        <h3>Заметки кампании</h3>
-        <p>Планы, подозрения, NPC, улики и рабочие пункты партии. Личный текст отдельно, сообщение мастера отдельно.</p>
-        <div class="notes-ref-hero-meta">
-          <span>Источник: ${escapeHtml(summary.source)}</span>
-          <span>Роль: ${escapeHtml(roleLabel)}</span>
-          <span>${escapeHtml(syncLabel)}</span>
-        </div>
-      </div>
-      <div class="notes-ref-hero-grid">
-        ${renderNotesMetric("Символов", summary.notesLength, "личные")}
-        ${renderNotesMetric("Строк", summary.noteLines, "пункты")}
-        ${renderNotesMetric("GM", summary.gmLength, summary.hasGmMessage ? "есть" : "пусто")}
-        ${renderNotesMetric("Режим", roleLabel, "доступ")}
-      </div>
-    </section>
-  `;
 }
 
 function renderEditorToolbar() {
@@ -624,11 +566,6 @@ function renderEditorToolbar() {
         </button>
         <button id="reloadPlayerNotesBtn" class="btn">Обновить</button>
         <button id="clearPlayerNotesBtn" class="btn btn-danger">Очистить</button>
-        ${
-          PLAYER_NOTES_STATE.role === "gm"
-            ? `<button id="clearGmOverlayBtn" class="btn btn-danger">Очистить GM</button>`
-            : ""
-        }
       </div>
       <div class="notes-ref-template-actions" aria-label="Быстрые шаблоны заметок">
         ${NOTES_QUICK_TEMPLATES.map((template) => `
@@ -652,16 +589,15 @@ function renderPlayerEditorPanel() {
     <section class="cabinet-block notes-ref-panel notes-ref-editor-panel notes-ref-editor-panel-round106">
       <div class="notes-ref-panel-head">
         <div>
-          <div class="notes-ref-kicker">Личный блок</div>
-          <h4>Заметки игрока</h4>
-          <p class="muted">Автосохранение после ввода. Шаблоны ниже — чтобы быстро фиксировать квесты, NPC и улики.</p>
+          <h3 id="playerNotesHeading">Заметки игрока</h3>
+          <p class="muted">Сохраняются автоматически</p>
         </div>
-        <span class="notes-ref-status-pill">${escapeHtml(getSaveStateLabel())}</span>
+        <span class="notes-ref-status-pill" role="status">${escapeHtml(getSaveStateLabel())}</span>
       </div>
 
       <div class="notes-ref-editor-shell">
         <textarea
-          id="playerNotesTextarea"
+          id="playerNotesTextarea" aria-labelledby="playerNotesHeading"
           rows="14"
           placeholder="Планы, подозрения, контакты, улики, маршруты, договорённости, обещания NPC..."
         >${escapeHtml(PLAYER_NOTES_STATE.notesText || PLAYER_NOTES_STATE.notesRaw || "")}</textarea>
@@ -680,28 +616,22 @@ function renderGmOverlayPanel() {
     <section class="cabinet-block notes-ref-panel notes-ref-gm-panel ${hasContent ? "has-gm-message" : "is-empty"}">
       <div class="notes-ref-panel-head">
         <div>
-          <div class="notes-ref-kicker">Сообщение мастера</div>
-          <h4>Заметка от ГМа</h4>
-          <p class="muted">
-            ${editable
-              ? "Этот блок видят и игрок, и ГМ. Редактировать может только ГМ."
-              : "Этот блок содержит сообщение, подсказку или рамку от мастера."
-            }
-          </p>
+          <h4 id="gmOverlayHeading">Сообщение мастера</h4>
+          ${editable ? '<p class="muted">Видно игроку</p>' : ''}
         </div>
-        <span class="notes-ref-status-pill ${hasContent ? "is-active" : ""}">
-          ${hasContent ? "Есть сообщение" : "Пусто"}
-        </span>
       </div>
 
       ${
         editable
           ? `
             <textarea
-              id="gmOverlayTextarea"
+              id="gmOverlayTextarea" aria-labelledby="gmOverlayHeading"
               rows="10"
               placeholder="Сообщение от ГМа: подсказка, предупреждение, секретный контекст, рамка сцены..."
             >${escapeHtml(PLAYER_NOTES_STATE.gmOverlayText || PLAYER_NOTES_STATE.gmOverlayRaw || "")}</textarea>
+            <div class="notes-ref-overlay-actions">
+              <button id="clearGmOverlayBtn" class="btn btn-danger" type="button">Очистить сообщение</button>
+            </div>
           `
           : hasContent
             ? `
@@ -711,8 +641,7 @@ function renderGmOverlayPanel() {
             `
             : `
               <div class="notes-ref-empty-mini">
-                <strong>ГМ пока ничего не оставил.</strong>
-                <span>Когда появится подсказка или сообщение мастера, оно будет здесь.</span>
+                <span>Сообщений пока нет.</span>
               </div>
             `
       }
@@ -766,24 +695,6 @@ function renderGmPreviewBlock() {
   );
 }
 
-function renderNotesEmptyHint() {
-  const hasNotes = Boolean(trimText(PLAYER_NOTES_STATE.notesText || PLAYER_NOTES_STATE.notesRaw));
-  if (hasNotes) return "";
-
-  return `
-    <aside class="cabinet-block notes-ref-panel notes-ref-empty-hint notes-ref-empty-hint-round106">
-      <div class="notes-ref-kicker">Быстрый старт</div>
-      <h4>С чего начать?</h4>
-      <ul>
-        <li>Квест / слух / обещание</li>
-        <li>NPC: кто, где, что хочет</li>
-        <li>Улики, предметы, места</li>
-        <li>Что проверить перед сессией</li>
-      </ul>
-    </aside>
-  `;
-}
-
 // ------------------------------------------------------------
 // 🧱 MAIN RENDER
 // ------------------------------------------------------------
@@ -791,10 +702,13 @@ export function renderNotes() {
   const container = getEl("cabinet-playernotes");
   if (!container) return;
 
+  const active = document.activeElement;
+  const editor = active?.matches("#playerNotesTextarea, #gmOverlayTextarea") && container.contains(active)
+    ? { id: active.id, start: active.selectionStart, end: active.selectionEnd, scrollTop: active.scrollTop }
+    : null;
+
   container.innerHTML = `
     <div class="notes-ref-shell notes-ref-shell-round106" data-notes-role="${escapeHtml(PLAYER_NOTES_STATE.role)}">
-      ${renderNotesHero()}
-
       <div class="notes-ref-layout notes-ref-layout-round106">
         <main class="notes-ref-main-column">
           ${renderPlayerEditorPanel()}
@@ -803,14 +717,19 @@ export function renderNotes() {
 
         <aside class="notes-ref-side-column">
           ${renderGmOverlayPanel()}
-          ${renderNotesEmptyHint()}
-          ${renderGmPreviewBlock()}
+          ${PLAYER_NOTES_STATE.role === "gm" ? renderGmPreviewBlock() : ""}
         </aside>
       </div>
     </div>
   `;
 
   bindNotesActions();
+  if (editor) {
+    const field = getEl(editor.id);
+    field?.focus({ preventScroll: true });
+    field?.setSelectionRange(editor.start, editor.end);
+    if (field) field.scrollTop = editor.scrollTop;
+  }
 }
 
 // ------------------------------------------------------------

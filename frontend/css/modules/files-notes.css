@@ -773,10 +773,10 @@
 #cabinet-files .files-ref-hero,
 #cabinet-files .files-ref-hero-round105 {
   display: grid !important;
-  grid-template-columns: minmax(320px, 1fr) auto minmax(320px, 0.58fr) !important;
+  grid-template-columns: minmax(0, 1fr) auto !important;
   gap: 12px !important;
   align-items: center !important;
-  min-height: 88px !important;
+  min-height: 54px !important;
   padding: 12px 14px !important;
   border-radius: 16px !important;
   background: var(--files-r105-panel-bg) !important;
@@ -1338,7 +1338,7 @@
 @media (max-width: 1460px) {
   #cabinet-files .files-ref-hero,
   #cabinet-files .files-ref-hero-round105 {
-    grid-template-columns: minmax(280px, 1fr) auto !important;
+    grid-template-columns: minmax(0, 1fr) auto !important;
   }
 
   #cabinet-files .files-ref-summary-grid {
@@ -1809,4 +1809,59 @@
   #cabinet-playernotes .notes-ref-panel-head {
     grid-template-columns: 1fr !important;
   }
+
+  #cabinet-playernotes #playerNotesTextarea {
+    min-height: 12rem !important;
+  }
+}
+
+
+#cabinet-playernotes #playerNotesHeading,
+#cabinet-gmnotes #gmPrivateNotesHeading {
+  margin: 0 0 4px;
+  font-size: clamp(1.25rem, 2vw, 1.65rem);
+}
+
+#cabinet-playernotes .notes-ref-overlay-actions {
+  margin-top: 8px;
+}
+
+#cabinet-playernotes .notes-ref-editor-shell:focus-within,
+#cabinet-playernotes #gmOverlayTextarea:focus-visible {
+  outline: 2px solid #78bcc2 !important;
+  outline-offset: -2px;
+}
+
+#cabinet-gmnotes .gm-notes-editor {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  max-width: 62rem;
+  box-sizing: border-box;
+}
+
+#cabinet-gmnotes .gm-notes-header,
+#cabinet-gmnotes .gm-notes-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#cabinet-gmnotes .gm-notes-header p {
+  margin: 0;
+}
+
+#cabinet-gmnotes .gm-notes-actions {
+  justify-content: flex-start;
+}
+
+#cabinet-gmnotes #gmPrivateNotesTextarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: clamp(14rem, 40vh, 30rem);
+  resize: vertical;
+  padding: 12px;
+  line-height: 1.5;
 }

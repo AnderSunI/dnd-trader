@@ -873,15 +873,6 @@ function getQuestGoals(item) {
     .slice(0, 4);
 }
 
-function renderQuestMetric(label, value, tone = "default") {
-  return `
-    <div class="quest-ref-metric quest-ref-metric-${escapeHtml(tone)}">
-      <span>${escapeHtml(label)}</span>
-      <strong>${escapeHtml(String(value))}</strong>
-    </div>
-  `;
-}
-
 function renderQuestArtwork(item, variant = "card") {
   const title = safeText(item?.title, "Задание");
   const type = safeText(item?.type, "quest");
@@ -901,51 +892,9 @@ function renderQuestArtwork(item, variant = "card") {
 // ------------------------------------------------------------
 // 🎨 RENDER HELPERS
 // ------------------------------------------------------------
-function renderSummaryBar(items) {
-  const summary = getSummary(items);
-  const heroQuest = getSelectedQuest(items) || getHeroQuest(items);
-  const heroProgress = getQuestProgress(heroQuest || {});
-  const heroTitle = heroQuest?.title || "Задания и летопись";
-  const heroDescription = heroQuest?.description || "Задания, ачивки, чекпоинты и хроника партии внутри кабинета.";
-
-  return `
-    <section class="quest-ref-hero quest-ref-hero-v39 cabinet-block" data-cabinet-always-open="1">
-      <div class="quest-ref-hero-main">
-        <div class="quest-ref-kicker">Журнал заданий</div>
-        <h2>Задания</h2>
-        <p>${escapeHtml(heroDescription)}</p>
-        <div class="quest-ref-hero-meta quest-ref-hero-meta-v39">
-          <span class="quest-ref-pill quest-ref-pill-source">Источник: ${escapeHtml(QUESTS_STATE.source)}</span>
-          <span class="quest-ref-pill quest-ref-pill-role">Роль: ${escapeHtml(QUESTS_STATE.role)}</span>
-          ${isGm()
-            ? `<button class="btn btn-primary quest-ref-create-main" type="button" id="questsHeroCreateBtn">＋ Создать</button>`
-            : `<span class="quest-ref-pill quest-ref-pill-locked">Создание: GM-only</span>`}
-        </div>
-      </div>
-
-      <div class="quest-ref-metrics quest-ref-metrics-v39" aria-label="Сводка заданий">
-        ${renderQuestMetric("Всего", summary.total, "default")}
-        ${renderQuestMetric("Активные", summary.active, "active")}
-        ${renderQuestMetric("Завершено", summary.completed, "success")}
-        ${renderQuestMetric("Провалено", summary.failed, "danger")}
-        ${renderQuestMetric("Скрыто", summary.hidden, "muted")}
-      </div>
-
-      <aside class="quest-ref-hero-card quest-ref-active-card quest-ref-active-card-v39">
-        <div class="quest-ref-card-kicker">Активная запись</div>
-        <h3>${escapeHtml(heroTitle)}</h3>
-        <div class="quest-ref-progress-line">
-          <span style="width:${escapeHtml(String(heroProgress.percent))}%"></span>
-        </div>
-        <div class="quest-ref-progress-meta">
-          <span>${escapeHtml(heroQuest ? typeLabel(heroQuest.type) : "Нет записей")}</span>
-          <strong>${escapeHtml(heroProgress.label)}</strong>
-        </div>
-      </aside>
-    </section>
-  `;
+function renderSummaryBar() {
+  return `<header class="cabinet-block quest-journal-heading" data-cabinet-always-open="1"><h2>Задания</h2></header>`;
 }
-
 
 function renderFilters() {
   const summary = getSummary(QUESTS_STATE.items);
@@ -960,14 +909,10 @@ function renderFilters() {
   return `
     <section class="quest-ref-toolbar quest-ref-toolbar-v39 cabinet-block" data-cabinet-always-open="1">
       <div class="quest-ref-toolbar-head quest-ref-toolbar-head-v39">
-        <div>
-          <div class="quest-ref-kicker">Поиск и фильтры</div>
-          <h3>Журнал заданий</h3>
-        </div>
         <div class="quest-ref-toolbar-actions">
           ${isGm()
             ? `<button class="btn btn-primary" type="button" id="questsToggleFormBtn">${QUESTS_STATE.ui.formOpen ? "Скрыть форму" : "＋ Новая запись"}</button>`
-            : `<span class="quest-ref-gm-note">Создание только для ГМа</span>`}
+            : ""}
           <button class="btn" type="button" id="questsRefreshBtn">Обновить</button>
         </div>
       </div>
@@ -989,24 +934,14 @@ function renderFilters() {
           </select>
         </label>
 
-        <label class="filter-group quest-ref-filter-field">
-          <span>Статус</span>
-          <select id="questsStatusFilter">
-            <option value="all" ${QUESTS_STATE.filters.status === "all" ? "selected" : ""}>Все</option>
-            <option value="active" ${QUESTS_STATE.filters.status === "active" ? "selected" : ""}>Активно</option>
-            <option value="completed" ${QUESTS_STATE.filters.status === "completed" ? "selected" : ""}>Завершено</option>
-            <option value="failed" ${QUESTS_STATE.filters.status === "failed" ? "selected" : ""}>Провалено</option>
-            <option value="hidden" ${QUESTS_STATE.filters.status === "hidden" ? "selected" : ""}>Скрыто</option>
-          </select>
-        </label>
       </div>
 
-      <div class="quest-ref-status-tabs quest-ref-status-tabs-v39" role="tablist" aria-label="Статусы заданий">
+      <div class="quest-ref-status-tabs quest-ref-status-tabs-v39" role="group" aria-label="Статусы заданий">
         ${statusTabs.map(([key, label, count, icon]) => `
           <button
             type="button"
             class="quest-ref-status-tab ${QUESTS_STATE.filters.status === key ? "active" : ""}"
-            data-quest-status-filter="${escapeHtml(key)}"
+            data-quest-status-filter="${escapeHtml(key)}" aria-pressed="${QUESTS_STATE.filters.status === key}"
           >
             <span>${escapeHtml(icon)}</span>
             <strong>${escapeHtml(label)}</strong>
@@ -1159,7 +1094,8 @@ function renderQuestCard(item) {
         <div class="quest-ref-card-topline">
           <div class="quest-ref-card-titleblock">
             <div class="quest-ref-card-kicker">${escapeHtml(typeLabel(item.type))}</div>
-            <h3>${escapeHtml(item.title)}</h3>
+            <h3><button class="quest-card-open" type="button" data-quest-open="${escapeHtml(item.id)}"
+              aria-current="${selected ? "true" : "false"}">${escapeHtml(item.title)}</button></h3>
           </div>
           <span class="quest-ref-status quest-ref-status-${escapeHtml(tone)}">${escapeHtml(statusLabel(item.status))}</span>
         </div>
@@ -1209,7 +1145,7 @@ function renderQuestDetailPanel(item) {
   const tone = statusTone(item.status);
 
   return `
-    <aside class="quest-ref-detail quest-ref-detail-v39 cabinet-block quest-ref-detail-${escapeHtml(tone)}" data-cabinet-always-open="1" data-cabinet-no-disclosure="1">
+    <aside class="quest-ref-detail quest-ref-detail-v39 cabinet-block quest-ref-detail-${escapeHtml(tone)}" tabindex="-1" data-cabinet-always-open="1" data-cabinet-no-disclosure="1">
       ${renderQuestArtwork(item, "detail")}
 
       <div class="quest-ref-detail-hero">
@@ -1313,7 +1249,7 @@ export function renderQuests() {
 
   container.innerHTML = `
     <div class="quest-ref-shell quest-ref-shell-reference quest-ref-v39 quest-ref-v41 quest-ref-round94" data-quest-source="${escapeHtml(QUESTS_STATE.source)}" data-quest-role="${escapeHtml(QUESTS_STATE.role)}">
-      ${renderSummaryBar(QUESTS_STATE.items)}
+      ${renderSummaryBar()}
       ${renderFilters()}
       ${renderForm()}
       <div class="quest-ref-workspace" data-cabinet-always-open="1" data-cabinet-no-disclosure="1">
@@ -1334,10 +1270,8 @@ export function renderQuests() {
 function bindQuestActions() {
   const searchInput = getEl("questsSearchInput");
   const typeFilter = getEl("questsTypeFilter");
-  const statusFilter = getEl("questsStatusFilter");
   const refreshBtn = getEl("questsRefreshBtn");
   const toggleFormBtn = getEl("questsToggleFormBtn");
-  const heroCreateBtn = getEl("questsHeroCreateBtn");
   const emptyCreateBtn = getEl("questsEmptyCreateBtn");
   const saveBtn = getEl("questFormSaveBtn");
   const cancelBtn = getEl("questFormCancelBtn");
@@ -1347,7 +1281,11 @@ function bindQuestActions() {
     searchInput.dataset.boundQuestSearch = "1";
     searchInput.addEventListener("input", () => {
       QUESTS_STATE.filters.search = searchInput.value || "";
+      const [start, end] = [searchInput.selectionStart, searchInput.selectionEnd];
       renderQuests();
+      const next = getEl("questsSearchInput");
+      next?.focus({ preventScroll: true });
+      next?.setSelectionRange(start, end);
     });
   }
 
@@ -1355,14 +1293,6 @@ function bindQuestActions() {
     typeFilter.dataset.boundQuestType = "1";
     typeFilter.addEventListener("change", () => {
       QUESTS_STATE.filters.type = typeFilter.value || "all";
-      renderQuests();
-    });
-  }
-
-  if (statusFilter && statusFilter.dataset.boundQuestStatus !== "1") {
-    statusFilter.dataset.boundQuestStatus = "1";
-    statusFilter.addEventListener("change", () => {
-      QUESTS_STATE.filters.status = statusFilter.value || "all";
       renderQuests();
     });
   }
@@ -1387,7 +1317,7 @@ function bindQuestActions() {
     });
   }
 
-  [heroCreateBtn, emptyCreateBtn].forEach((btn) => {
+  [emptyCreateBtn].forEach((btn) => {
     if (!btn || btn.dataset.boundQuestCreateShortcut === "1") return;
     btn.dataset.boundQuestCreateShortcut = "1";
     btn.addEventListener("click", () => {
@@ -1406,13 +1336,27 @@ function bindQuestActions() {
     });
   });
 
+  const openQuest = (id) => {
+    selectQuestEntry(id);
+    renderQuests();
+    if (window.matchMedia("(max-width: 760px)").matches) {
+      const detail = document.querySelector("#cabinet-quests .quest-ref-detail[tabindex]");
+      detail?.focus({ preventScroll: true });
+      detail?.scrollIntoView({ block: "nearest" });
+    } else {
+      document.querySelector('#cabinet-quests [data-quest-open][aria-current="true"]')?.focus({ preventScroll: true });
+    }
+  };
+  document.querySelectorAll("[data-quest-open]").forEach((button) => {
+    button.addEventListener("click", () => openQuest(button.dataset.questOpen));
+  });
+
   document.querySelectorAll("[data-quest-select]").forEach((node) => {
     if (node.dataset.boundQuestSelect === "1") return;
     node.dataset.boundQuestSelect = "1";
     node.addEventListener("click", (event) => {
       if (event.target.closest("button, input, select, textarea, a, label")) return;
-      selectQuestEntry(node.dataset.questSelect);
-      renderQuests();
+      openQuest(node.dataset.questSelect);
     });
   });
 

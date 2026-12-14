@@ -4100,3 +4100,20 @@ body.cabinet-tab-map .cabinet-sidebar {
     display: none !important;
   }
 }
+
+
+#cabinet-map .map-location-card-main { scroll-margin-block: 12px; }
+@media (min-width: 1181px) {
+  #cabinet-map:not(.map-fullscreen-mode) .map-reference-layout-round96:not(.map-reference-fullscreen) {
+    grid-template-columns: minmax(0, 1fr) clamp(270px, 24%, 340px) !important;
+  }
+  #cabinet-map:not(.map-fullscreen-mode) .map-reference-head {
+    grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr) auto !important;
+  }
+}
+@media (max-width: 760px) {
+  #cabinet-map:not(.map-fullscreen-mode) .map-stage-outer:not(:fullscreen) {
+    min-height: 300px !important;
+    height: clamp(300px, 50dvh, 500px) !important;
+  }
+}

@@ -50,10 +50,10 @@
 
 #cabinet-support .support-hero {
   display: grid !important;
-  grid-template-columns: minmax(0, 1fr) minmax(360px, 0.55fr) !important;
+  grid-template-columns: minmax(0, 1fr) !important;
   gap: 14px !important;
   align-items: center !important;
-  min-height: 112px !important;
+  min-height: 0 !important;
   padding: 14px 16px !important;
   border-radius: 18px !important;
   background: var(--support-bg) !important;
@@ -155,6 +155,7 @@
 
 #cabinet-support .support-main {
   display: grid !important;
+  grid-template-columns: minmax(0, 1fr) !important;
   gap: 10px !important;
   min-width: 0 !important;
 }
@@ -177,6 +178,7 @@
 #cabinet-support .support-panel-head,
 #cabinet-support .support-detail-head {
   display: flex !important;
+  flex-wrap: wrap !important;
   align-items: flex-start !important;
   justify-content: space-between !important;
   gap: 12px !important;
@@ -602,10 +604,9 @@
   background: rgba(3, 9, 13, 0.46) !important;
 }
 
-@media (max-width: 1380px) {
-  #cabinet-support .support-hero,
+@media (max-width: 1180px) {
   #cabinet-support .support-layout {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: minmax(0, 1fr) !important;
   }
 
   #cabinet-support .support-detail-panel {
@@ -640,4 +641,18 @@
   #cabinet-support .support-ticket-row em {
     justify-self: start !important;
   }
+}
+
+
+#cabinet-support .support-report summary {
+  cursor: pointer;
+}
+
+#cabinet-support .support-report .support-field,
+#cabinet-support .support-report .btn {
+  margin-top: 8px;
+}
+
+#cabinet-support .support-detail-panel {
+  scroll-margin-block-start: 12px;
 }

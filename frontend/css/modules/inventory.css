@@ -1221,3 +1221,19 @@ body.cabinet-tab-inventory #cabinet-inventory {
     font-size: 1.85rem;
   }
 }
+
+
+@media (max-width: 720px) {
+  #cabinet-inventory .inventory-ref-quickbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #cabinet-inventory .inventory-ref-quickbar select {
+    min-width: 0;
+    width: 100%;
+  }
+
+  #cabinet-inventory .inventory-ref-toolbar-actions {
+    flex-wrap: wrap;
+  }
+}

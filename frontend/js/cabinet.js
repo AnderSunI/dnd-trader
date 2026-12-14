@@ -961,8 +961,17 @@ function hideAllCabinetSections() {
 
 function setActiveCabinetButton(tabName) {
   document.querySelectorAll("[data-cabinet-tab]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.cabinetTab === tabName);
+    const active = btn.dataset.cabinetTab === tabName;
+    btn.classList.toggle("active", active);
+    if (btn.classList.contains("cabinet-rail-btn")) btn.setAttribute("aria-current", active ? "page" : "false");
   });
+  const menu = getEl("cabinetMobileTabs");
+  if (menu) {
+    menu.setAttribute("aria-expanded", "false");
+    getEl("cabinetTabButtons").classList.remove("cabinet-mobile-tabs-open");
+    const selected = getEl("cabinetTabList")?.querySelector('[aria-current="page"] .cabinet-rail-btn-text');
+    menu.querySelector("[data-cabinet-mobile-label]").textContent = selected?.textContent || "Разделы кабинета";
+  }
 }
 
 function splitCabinetTabLabel(label) {
@@ -1295,11 +1304,27 @@ function renderCabinetTabs() {
     >
       <span>${CABINET_STATE.railCollapsed ? "›" : "‹"}</span>
     </button>
-    <div class="cabinet-tab-buttons-list">
+    <button class="btn cabinet-mobile-tabs" type="button" id="cabinetMobileTabs"
+      aria-expanded="false" aria-controls="cabinetTabList">
+      <span data-cabinet-mobile-label>${escapeHtml(tabs.find((tab) => tab.key === CABINET_STATE.activeTab)?.text || "Разделы кабинета")}</span>
+      <span aria-hidden="true">⌄</span>
+    </button>
+    <div class="cabinet-tab-buttons-list" id="cabinetTabList">
       ${tabButtonsHtml}
     </div>
   `;
 
+  const mobileTabs = getEl("cabinetMobileTabs");
+  mobileTabs.addEventListener("click", () => {
+    const open = root.classList.toggle("cabinet-mobile-tabs-open");
+    mobileTabs.setAttribute("aria-expanded", String(open));
+  });
+  root.querySelector("#cabinetTabList").addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !root.classList.contains("cabinet-mobile-tabs-open")) return;
+    event.preventDefault();
+    mobileTabs.click();
+    mobileTabs.focus();
+  });
   bindCabinetHeaderActions();
 }
 
@@ -1649,16 +1674,6 @@ function getFilteredSupportTickets() {
   });
 }
 
-function getSupportSummary() {
-  const tickets = SUPPORT_STATE.tickets;
-  return {
-    total: tickets.length,
-    open: tickets.filter((ticket) => !["closed", "verified"].includes(ticket.status)).length,
-    critical: tickets.filter((ticket) => ticket.priority === "critical").length,
-    screenshots: tickets.reduce((sum, ticket) => sum + (ticket.attachments?.length || 0), 0),
-  };
-}
-
 function renderSupportOptions(options, selected) {
   return options.map(([value, label]) => `
     <option value="${escapeHtml(value)}" ${selected === value ? "selected" : ""}>${escapeHtml(label)}</option>
@@ -1713,7 +1728,7 @@ function renderSupportTicketDetails(ticket) {
   }
 
   return `
-    <aside class="cabinet-block support-detail-panel">
+    <aside class="cabinet-block support-detail-panel" tabindex="-1">
       <div class="support-detail-head">
         <div>
           <div class="support-kicker">Тикет</div>
@@ -1785,7 +1800,10 @@ function renderSupportTracker() {
   ensureSupportErrorCapture();
   if (!SUPPORT_STATE.loaded) loadSupportTickets();
 
-  const summary = getSupportSummary();
+  const draft = getSupportDraftFromForm();
+  const reportOpen = container.querySelector(".support-report")?.open;
+  const search = getEl("supportSearchInput");
+  const searchCaret = search && document.activeElement === search ? search.selectionStart : null;
   const filtered = getFilteredSupportTickets();
   const selected = SUPPORT_STATE.tickets.find((ticket) => ticket.id === SUPPORT_STATE.selectedTicketId) || filtered[0] || null;
 
@@ -1797,22 +1815,8 @@ function renderSupportTracker() {
     <section class="support-shell">
       <div class="cabinet-block support-hero">
         <div class="support-hero-copy">
-          <div class="support-kicker">Support / Bugtracker</div>
-          <h2>Поддержка и отчёты о проблемах</h2>
-          <p>
-            Полный саппорт-центр для проекта: что сломано, что ожидалось, шаги воспроизведения,
-            скриншот, приоритет, модуль и автоматический отчёт окружения.
-          </p>
-          <div class="support-beta-notice" role="note" aria-label="Статус модуля поддержки">
-            <strong>Бета</strong>
-            <span>Пока это локальный QA-инструмент: тикеты сохраняются в браузере и не отправляются разработчику/на сервер автоматически.</span>
-          </div>
-        </div>
-        <div class="support-summary-grid">
-          <div><span>Всего</span><strong>${escapeHtml(String(summary.total))}</strong></div>
-          <div><span>Открыто</span><strong>${escapeHtml(String(summary.open))}</strong></div>
-          <div><span>Критично</span><strong>${escapeHtml(String(summary.critical))}</strong></div>
-          <div><span>Скрины</span><strong>${escapeHtml(String(summary.screenshots))}</strong></div>
+          <h2>Поддержка</h2>
+          <p>Отчёты сохраняются в этом браузере. Чтобы поделиться отчётом, экспортируй его.</p>
         </div>
       </div>
 
@@ -1821,65 +1825,64 @@ function renderSupportTracker() {
           <section class="cabinet-block support-create-panel">
             <div class="support-panel-head">
               <div>
-                <div class="support-kicker">Новый тикет</div>
                 <h3>Сообщить о проблеме</h3>
-                <p class="muted">Заполни коротко, но воспроизводимо: модуль, что случилось, как повторить, что должно было быть.</p>
               </div>
-              <button class="btn" type="button" id="supportCaptureContextBtn">📋 Снять отчёт</button>
             </div>
 
             <div class="support-form-grid">
               <label class="support-field support-full-span">
                 <span>Название</span>
-                <input id="supportTitleInput" type="text" placeholder="Например: карта не открывается в fullscreen">
+                <input id="supportTitleInput" type="text" placeholder="Например, карта не открывается" value="${escapeHtml(draft.title)}">
               </label>
 
               <label class="support-field">
                 <span>Модуль</span>
                 <select id="supportModuleSelect">
-                  ${renderSupportOptions(SUPPORT_MODULE_OPTIONS, CABINET_STATE.activeTab === "support" ? "other" : CABINET_STATE.activeTab)}
+                  ${renderSupportOptions(SUPPORT_MODULE_OPTIONS, draft.module)}
                 </select>
               </label>
 
               <label class="support-field">
                 <span>Тип</span>
                 <select id="supportTypeSelect">
-                  ${renderSupportOptions(SUPPORT_TYPE_OPTIONS, "bug")}
+                  ${renderSupportOptions(SUPPORT_TYPE_OPTIONS, draft.type)}
                 </select>
               </label>
 
               <label class="support-field">
                 <span>Приоритет</span>
                 <select id="supportPrioritySelect">
-                  ${renderSupportOptions(SUPPORT_PRIORITY_OPTIONS, "medium")}
+                  ${renderSupportOptions(SUPPORT_PRIORITY_OPTIONS, draft.priority)}
                 </select>
               </label>
 
               <label class="support-field support-full-span">
                 <span>Что сломано / что произошло</span>
-                <textarea id="supportActualInput" rows="4" placeholder="Опиши фактическое поведение. Можно вставить ошибку из консоли."></textarea>
+                <textarea id="supportActualInput" rows="4" placeholder="Опиши фактическое поведение. Можно вставить ошибку из консоли.">${escapeHtml(draft.actual)}</textarea>
               </label>
 
               <label class="support-field support-full-span">
                 <span>Как должно быть</span>
-                <textarea id="supportExpectedInput" rows="3" placeholder="Опиши ожидаемое поведение."></textarea>
+                <textarea id="supportExpectedInput" rows="3" placeholder="Опиши ожидаемое поведение.">${escapeHtml(draft.expected)}</textarea>
               </label>
 
               <label class="support-field support-full-span">
                 <span>Шаги воспроизведения</span>
-                <textarea id="supportStepsInput" rows="4" placeholder="1. Открыть...\n2. Нажать...\n3. Получить..."></textarea>
+                <textarea id="supportStepsInput" rows="4" placeholder="1. Открыть...\n2. Нажать...\n3. Получить...">${escapeHtml(draft.steps)}</textarea>
               </label>
 
-              <label class="support-field support-full-span">
-                <span>Системный отчёт</span>
-                <textarea id="supportContextInput" rows="5" placeholder="Нажми «Снять отчёт», чтобы заполнить автоматически."></textarea>
-              </label>
+              <details class="support-report support-full-span" ${reportOpen || draft.context ? "open" : ""}>
+                <summary>Системный отчёт</summary>
+                <label class="support-field">
+                  <textarea id="supportContextInput" aria-label="Системный отчёт" rows="4" placeholder="Можно заполнить автоматически.">${escapeHtml(draft.context)}</textarea>
+                </label>
+                <button class="btn" type="button" id="supportCaptureContextBtn">Снять отчёт</button>
+              </details>
             </div>
 
             <div class="support-upload-strip">
               <div>
                 <strong>Скриншот / вложение</strong>
-                <span>Можно приложить скрин проблемы. Для MVP хранится локально в браузере.</span>
               </div>
               <label class="btn support-file-button">
                 📎 Приложить файл
@@ -1892,19 +1895,17 @@ function renderSupportTracker() {
             </div>
 
             <div class="support-create-actions">
-              <button class="btn btn-primary" type="button" id="supportCreateTicketBtn">Создать тикет</button>
+              <button class="btn btn-primary" type="button" id="supportCreateTicketBtn">Сохранить отчёт</button>
               <button class="btn" type="button" id="supportClearFormBtn">Очистить форму</button>
-              <button class="btn" type="button" id="supportExportAllBtn">Экспорт всех тикетов</button>
             </div>
           </section>
 
           <section class="cabinet-block support-list-panel">
             <div class="support-panel-head">
               <div>
-                <div class="support-kicker">Очередь</div>
-                <h3>Тикеты</h3>
+                <h3>Сохранённые отчёты</h3>
               </div>
-              <span class="meta-item">${escapeHtml(String(filtered.length))} показано</span>
+              <button class="btn" type="button" id="supportExportAllBtn">Экспорт всех отчётов</button>
             </div>
 
             <div class="support-filter-grid">
@@ -1938,7 +1939,7 @@ function renderSupportTracker() {
             <div class="support-ticket-list">
               ${filtered.length
                 ? filtered.map(renderSupportTicketRow).join("")
-                : `<div class="support-empty-list">Тикетов пока нет. Создай первый отчёт о проблеме.</div>`}
+                : `<div class="support-empty-list">${SUPPORT_STATE.tickets.length ? "По этим фильтрам ничего не найдено." : "Сохранённых отчётов пока нет."}</div>`}
             </div>
           </section>
         </main>
@@ -1949,6 +1950,11 @@ function renderSupportTracker() {
   `;
 
   bindSupportActions();
+  if (searchCaret !== null) {
+    const field = getEl("supportSearchInput");
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(searchCaret, searchCaret);
+  }
 }
 
 function supportDownloadJson(filename, payload) {
@@ -2036,6 +2042,11 @@ function bindSupportActions() {
     btn.addEventListener("click", () => {
       SUPPORT_STATE.selectedTicketId = btn.dataset.supportTicketId || "";
       renderSupportTracker();
+      if (window.matchMedia("(max-width: 1180px)").matches) {
+        const panel = document.querySelector("#cabinet-support .support-detail-panel");
+        panel?.focus({ preventScroll: true });
+        panel?.scrollIntoView({ block: "start" });
+      }
     });
   });
 
@@ -2106,28 +2117,24 @@ function renderProjectSupportTab() {
       icon: "⚖️",
       title: "Торговцы",
       text: "Репутация, цены, ассортимент, корзина и живые NPC-лавки.",
-      status: "Работает",
       tab: "trader",
     },
     {
       icon: "🎒",
       title: "Инвентарь",
       text: "Предметы, экипировка, кастомные находки и быстрые действия.",
-      status: "В работе",
       tab: "inventory",
     },
     {
       icon: "📖",
       title: "LSS",
       text: "Лист персонажа, ресурсы, кубы, портрет и игровые блоки.",
-      status: "В работе",
       tab: "lss",
     },
     {
       icon: "🛡️",
       title: "Master Room",
       text: "Столы, партия, доступы, выдача, бой и журнал мастера.",
-      status: "Активная сборка",
       tab: "masterroom",
     },
   ];
@@ -2152,27 +2159,13 @@ function renderProjectSupportTab() {
     <section class="project-ref-shell" data-cabinet-anchor-section="О проекте">
       <div class="project-ref-hero">
         <div class="project-ref-hero-main">
-          <div class="project-ref-emblem" aria-hidden="true">✦</div>
           <div class="project-ref-hero-copy">
-            <div class="project-ref-kicker">D&D Trader</div>
-            <h2>Игровая экосистема для торговли, партии и мастерского стола</h2>
-            <p>
-              Тёмный fantasy web-инструмент для D&D/BG3-подобного опыта: торговцы, инвентарь,
-              LSS, карта, задания, энциклопедия, заметки, история и Master Room.
-            </p>
-            <div class="project-ref-chip-row">
-              <span class="project-ref-chip">🛡 Основано на доверии</span>
-              <span class="project-ref-chip">🎲 Игроками для игроков</span>
-              <span class="project-ref-chip">⚒ Живой проект в разработке</span>
-            </div>
+            <h2>О D&D Trader</h2>
+            <p>Кабинет партии для D&D. Здесь можно вести персонажа и снаряжение, а в Master Room — собрать стол и провести бой.</p>
           </div>
         </div>
         <aside class="project-ref-support-card">
-          <div class="project-ref-support-kicker">Поддержать развитие</div>
           <h3>Boosty проекта</h3>
-          <p>
-            Подписка и фидбек помогают быстрее доводить интерфейс, данные, боевой модуль и инструменты ГМа.
-          </p>
           <div class="project-ref-action-row">
             <a
               class="btn btn-primary project-ref-action-primary"
@@ -2182,9 +2175,6 @@ function renderProjectSupportTab() {
             >
               💛 Открыть Boosty
             </a>
-            <button type="button" class="btn btn-secondary project-ref-action-soft" data-cabinet-tab="masterroom">
-              🛡 Master Room
-            </button>
           </div>
         </aside>
       </div>
@@ -2194,7 +2184,6 @@ function renderProjectSupportTab() {
           <article class="project-ref-module-card">
             <div class="project-ref-module-icon">${escapeHtml(module.icon)}</div>
             <div>
-              <div class="project-ref-module-status">${escapeHtml(module.status)}</div>
               <h3>${escapeHtml(module.title)}</h3>
               <p>${escapeHtml(module.text)}</p>
               <button type="button" class="project-ref-link" data-cabinet-tab="${escapeHtml(module.tab)}">
@@ -2205,7 +2194,9 @@ function renderProjectSupportTab() {
         `).join("")}
       </div>
 
-      <div class="project-ref-roadmap" data-cabinet-anchor-section="Дорожная карта">
+      <details class="project-ref-panel project-ref-roadmap-disclosure" data-cabinet-anchor-section="Дорожная карта">
+      <summary>Дорожная карта</summary>
+      <div class="project-ref-roadmap">
         <section class="project-ref-panel project-ref-roadmap-panel">
           <div class="project-ref-section-head">
             <div>
@@ -2262,20 +2253,10 @@ function renderProjectSupportTab() {
         </section>
       </div>
 
-      <div class="project-ref-footer-panel" data-cabinet-anchor-section="Связь и поддержка">
-        <div class="project-ref-footer-art" aria-hidden="true"></div>
-        <div class="project-ref-footer-copy">
-          <div class="project-ref-kicker">Спасибо, что тестируешь</div>
-          <h3>D&D Trader — живой инструмент, который собирается прямо по реальным сценариям игры.</h3>
-          <p>
-            Баг-репорты, скрины, идеи по UX и поддержка проекта помогают быстрее привести модули к единому виду:
-            меньше перегруза, больше понятности, стабильнее механики.
-          </p>
-        </div>
-        <div class="project-ref-footer-actions">
-          <a class="btn btn-primary" href="https://boosty.to/dnd_trader_undersuni" target="_blank" rel="noreferrer">💛 Поддержать</a>
-          <button type="button" class="btn btn-secondary" data-cabinet-tab="history">📜 История</button>
-        </div>
+      </details>
+      <div class="project-ref-footer-actions" data-cabinet-anchor-section="Связь и поддержка">
+        <button type="button" class="btn btn-secondary" data-cabinet-tab="support">Поддержка</button>
+        <button type="button" class="btn btn-secondary" data-cabinet-tab="history">История</button>
       </div>
     </section>
   `;
@@ -3177,18 +3158,6 @@ function renderInventoryCategoryTabs(items) {
   `;
 }
 
-function getInventoryRaritySummary(items) {
-  const counts = (Array.isArray(items) ? items : []).reduce((acc, item) => {
-    const key = normalizeRarityValue(item?.rarity || "common");
-    acc[key] = (acc[key] || 0) + Math.max(1, safeNumber(item?.quantity, 1));
-    return acc;
-  }, {});
-  const important = ["legendary", "artifact", "very rare", "rare", "uncommon"]
-    .map((key) => [key, counts[key] || 0])
-    .filter(([, value]) => value > 0);
-  return important.length ? important : [["common", counts.common || 0]];
-}
-
 function renderInventoryMetric(label, value, note = "") {
   return `
     <div class="inventory-ref-metric">
@@ -3200,32 +3169,15 @@ function renderInventoryMetric(label, value, note = "") {
 }
 
 function renderInventorySummary(items) {
-  const equippedEntries = getEquippedEntries();
-  const magicalCount = (Array.isArray(items) ? items : []).filter((item) => Boolean(item?.is_magical)).length;
-  const customCount = (Array.isArray(items) ? items : []).filter((item) => Boolean(item?.is_custom)).length;
   const totalCount = getInventoryCount(items);
   const totalWeight = getInventoryTotalWeight(items);
   const totalValue = getInventoryTotalValueCp(items);
   const user = getCurrentUser() || window.__appUser || {};
   const moneyLabel = user?.money_label || window.__appMoneyLabel || window.__playerMoneyLabel || "—";
-  const categoryCount = getInventoryCategories(items).length || 0;
-  const raritySummary = getInventoryRaritySummary(items)
-    .map(([key, count]) => `${rarityLabel(key)}: ${count}`)
-    .join(" • ");
-
   return `
     <section class="cabinet-block inventory-ref-hero inventory-ref-hero-compact">
       <div class="inventory-ref-hero-main">
-        <div class="inventory-ref-kicker">Сумка персонажа</div>
         <h2>Инвентарь</h2>
-        <p>Снаряжение, предметы, кастомные находки и быстрые слоты. Карточки — для чтения, таблица — для больших списков.</p>
-        <div class="inventory-ref-hero-tags">
-          <span>Категорий: ${escapeHtml(String(categoryCount))}</span>
-          <span>Магических: ${escapeHtml(String(magicalCount))}</span>
-          <span>Custom: ${escapeHtml(String(customCount))}</span>
-          <span>Надето: ${escapeHtml(String(equippedEntries.length))}</span>
-          <span>${escapeHtml(raritySummary || "Редкости не определены")}</span>
-        </div>
       </div>
 
       <div class="inventory-ref-resource-bar">
@@ -3245,10 +3197,7 @@ function renderInventoryToolbar() {
   return `
     <section class="cabinet-block inventory-ref-toolbar inventory-ref-toolbar-compact">
       <div class="inventory-ref-toolbar-top">
-        <div>
-          <div class="inventory-ref-kicker">Навигация по вещам</div>
-          <h3>Сумка и категории</h3>
-        </div>
+        <h3>Предметы</h3>
         <div class="inventory-ref-toolbar-actions">
           <button class="btn" type="button" id="cabinetRefreshInventoryBtn">Обновить</button>
           <button class="btn" type="button" id="cabinetToggleInventoryFiltersBtn">${CABINET_INVENTORY_STATE.filtersVisible ? "Скрыть фильтры" : "Фильтры"}</button>
@@ -3812,7 +3761,7 @@ function renderCabinetInventoryGrid(items) {
 
 function renderCabinetInventoryTable(items) {
   return `
-    <div class="inventory-ref-table-wrap">
+    <div class="inventory-ref-table-wrap" tabindex="0" role="region" aria-label="Таблица инвентаря">
       <table class="items-table inventory-ref-table">
         <thead>
           <tr>
@@ -4363,23 +4312,6 @@ function getFilteredFiles() {
   return filtered;
 }
 
-function getFilesSummary() {
-  const byCategory = FILES_STATE.items.reduce((acc, file) => {
-    const key = file.category || "other";
-    acc[key] = (acc[key] || 0) + 1;
-    return acc;
-  }, {});
-  const totalSize = FILES_STATE.items.reduce((sum, file) => sum + Math.max(0, Number(file.size || 0)), 0);
-  return {
-    total: FILES_STATE.items.length,
-    totalSize,
-    maps: byCategory.map || 0,
-    documents: byCategory.document || 0,
-    images: byCategory.image || 0,
-    pinned: FILES_STATE.items.filter((file) => file.is_pinned).length,
-  };
-}
-
 async function loadFiles() {
   let data = await apiGet("/player/profile");
   let source = "api";
@@ -4583,28 +4515,19 @@ async function moveCabinetFile(fromIndex, toIndex) {
 }
 
 function renderFilesHero() {
-  const summary = getFilesSummary();
   return `
     <section class="cabinet-block files-ref-hero files-ref-hero-round105">
       <div class="files-ref-hero-main">
-        <div class="files-ref-kicker">Архив партии</div>
         <h3>Файлы кампании</h3>
-        <p>Карты, handouts, изображения, документы и материалы стола. Local-first: если API недоступен, архив остаётся в браузере.</p>
       </div>
 
       <div class="files-ref-hero-actions">
         <button class="btn btn-primary" type="button" id="cabinetFilesUploadBtn">＋ Загрузить</button>
         <button class="btn" type="button" id="cabinetFilesRefreshBtn">Обновить</button>
-        <button class="btn" type="button" id="cabinetFilesToggleUploadBtn">${FILES_STATE.ui.uploadOpen ? "Скрыть" : "Загрузка"}</button>
+        <button class="btn" type="button" id="cabinetFilesToggleUploadBtn" aria-expanded="${FILES_STATE.ui.uploadOpen}">${FILES_STATE.ui.uploadOpen ? "Скрыть область загрузки" : "Показать область загрузки"}</button>
         <input type="file" id="cabinetFileInput" multiple hidden />
       </div>
 
-      <div class="files-ref-summary-grid">
-        <div class="files-ref-summary-card"><span>Всего</span><strong>${escapeHtml(String(summary.total))}</strong></div>
-        <div class="files-ref-summary-card"><span>Объём</span><strong>${escapeHtml(formatBytes(summary.totalSize))}</strong></div>
-        <div class="files-ref-summary-card"><span>Карты</span><strong>${escapeHtml(String(summary.maps))}</strong></div>
-        <div class="files-ref-summary-card"><span>Закреплено</span><strong>${escapeHtml(String(summary.pinned))}</strong></div>
-      </div>
     </section>
   `;
 }
@@ -4616,13 +4539,10 @@ function renderFilesDropzone() {
     <section class="cabinet-block files-ref-upload files-ref-upload-round105" id="cabinetFilesDropzone">
       <div class="files-ref-upload-icon">⇪</div>
       <div class="files-ref-upload-copy">
-        <h4>Загрузка в архив</h4>
+        <h4>Перетащи файлы сюда</h4>
         <p class="muted">Нажми «Загрузить» или перетащи файлы сюда. Категория определится автоматически, её можно изменить справа.</p>
       </div>
-      <div class="files-ref-upload-meta">
-        <span>Источник: <strong>${escapeHtml(FILES_STATE.source)}</strong></span>
-        <span>Сохранение: <strong>${escapeHtml(formatTime(FILES_STATE.lastSavedAt))}</strong></span>
-      </div>
+      ${FILES_STATE.source === "local" ? '<p class="muted">Файлы сохраняются в этом браузере.</p>' : ""}
     </section>
   `;
 }
@@ -5322,28 +5242,27 @@ function renderGmNotes() {
   }
 
   container.innerHTML = `
-    <div class="cabinet-block">
-      <h3>Заметки ГМа</h3>
-
-      <div class="muted" style="margin-bottom:10px;">
-        Это <strong>приватный GM-only блок</strong>. Игрок эти заметки не видит.
-        В отличие от вкладки <strong>«Заметки»</strong>, здесь можно хранить скрытые факты,
-        планы сцен, последствия, секреты, крючки и служебные пометки.
-      </div>
-
-      <div class="muted" style="margin-bottom:10px;">
-        Источник: <strong>${escapeHtml(GM_NOTES_STATE.source)}</strong>
-        • Последнее сохранение: <strong>${escapeHtml(formatTime(GM_NOTES_STATE.lastSavedAt))}</strong>
-      </div>
+    <section class="cabinet-block gm-notes-editor">
+      <header class="gm-notes-header">
+        <div>
+          <h3 id="gmPrivateNotesHeading">Личные заметки мастера</h3>
+          <p class="muted">Видно только мастеру. Черновик сохраняется в браузере.</p>
+        </div>
+        <span class="notes-ref-status-pill" role="status">${escapeHtml(
+          GM_NOTES_STATE.lastSavedAt
+            ? `Сохранено ${formatTime(GM_NOTES_STATE.lastSavedAt)}${GM_NOTES_STATE.source === "local" ? " в браузере" : ""}`
+            : "Черновик"
+        )}</span>
+      </header>
 
       <textarea
         id="gmPrivateNotesTextarea"
-        rows="18"
-        style="width:100%;"
-        placeholder="Сюда ГМ может писать скрытые заметки, которые не должны видеть игроки"
+        aria-labelledby="gmPrivateNotesHeading"
+        rows="12"
+        placeholder="Планы сцен, секреты и подсказки для себя…"
       >${escapeHtml(GM_NOTES_STATE.text || "")}</textarea>
 
-      <div class="modal-actions" style="margin-top:12px; gap:8px; flex-wrap:wrap;">
+      <div class="gm-notes-actions">
         <button id="saveGmNotesBtn" class="btn btn-success" ${GM_NOTES_STATE.isSaving ? "disabled" : ""}>
           ${GM_NOTES_STATE.isSaving ? "Сохраняю..." : "Сохранить"}
         </button>
@@ -5351,7 +5270,7 @@ function renderGmNotes() {
         <button id="reloadGmNotesBtn" class="btn">Обновить</button>
         <button id="clearGmNotesBtn" class="btn btn-danger">Очистить</button>
       </div>
-    </div>
+    </section>
   `;
 
   bindGmNotesActions();

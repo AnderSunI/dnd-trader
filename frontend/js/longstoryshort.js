@@ -1919,6 +1919,26 @@ function buildBlankProfileFromCharacter(character = {}) {
 }
 
 
+const DRACONIC_ANCESTRIES = {
+  black: "Чёрный", blue: "Синий", brass: "Латунный", bronze: "Бронзовый", copper: "Медный",
+  gold: "Золотой", green: "Зелёный", red: "Красный", silver: "Серебряный", white: "Белый",
+};
+
+function showDraconicAncestry(race, variant) {
+  return ["dragonborn", "драконорожденный", "драконорождённый", "драконорождённая", "драконорожденная"]
+    .includes(String(race || "").trim().toLowerCase()) &&
+    !/ftd|chromatic|metallic|gem|цветн|металлическ|самоцвет|2024/i.test(variant || "");
+}
+
+function renderDraconicAncestryField(id, race = "", variant = "", selected = "") {
+  return `<div class="filter-group" ${showDraconicAncestry(race, variant) ? "" : 'style="display:none"'}>
+    <label for="${id}">Драконье наследие (2014)</label><select id="${id}">
+      <option value="">Не выбрано</option>
+      ${Object.entries(DRACONIC_ANCESTRIES).map(([key, label]) =>
+        `<option value="${key}" ${key === selected ? "selected" : ""}>${label}</option>`).join("")}
+    </select></div>`;
+}
+
 function buildStarterProfileFromForm(formData = {}) {
   const name = sanitizePlainText(formData.name || "", { max: 60, allowNumbers: false }) || "Новый персонаж";
   const charClass = sanitizePlainText(formData.charClass || "", { max: 40 });
@@ -1943,6 +1963,9 @@ function buildStarterProfileFromForm(formData = {}) {
   setLssValue(profile, "info.charClass", charClass, "charClass");
   setLssValue(profile, "info.charSubclass", sanitizePlainText(formData.charSubclass || "", { max: 60 }), "charSubclass");
   setLssValue(profile, "info.subrace", subrace, "subrace");
+  if (showDraconicAncestry(race, subrace) && Object.hasOwn(DRACONIC_ANCESTRIES, formData.draconicAncestry)) {
+    setLssValue(profile, "info.draconicAncestry", formData.draconicAncestry, "draconicAncestry");
+  }
   setLssValue(profile, "info.race", race, "race");
   setLssValue(profile, "info.background", background, "background");
   setLssValue(profile, "info.alignment", normalizeAlignment(sanitizePlainText(formData.alignment || "", { max: 50 })), "alignment");
@@ -2045,7 +2068,7 @@ function normalizeLssProfileForSave(profile) {
 
   Object.entries(SKILL_BASE_STATS).forEach(([skillKey, baseStat]) => {
     const prev = next.skills[skillKey] && typeof next.skills[skillKey] === "object" ? next.skills[skillKey] : {};
-    next.skills[skillKey] = { ...prev, baseStat: prev.baseStat || baseStat, name: prev.name || skillKey, isProf: toNumber(prev.isProf, 0) > 0 ? 1 : 0 };
+    next.skills[skillKey] = { ...prev, baseStat: prev.baseStat || baseStat, name: prev.name || skillKey, isProf: Math.min(2, Math.max(0, toNumber(prev.isProf?.value ?? prev.isProf, 0))) };
   });
 
   next.updatedAt = new Date().toISOString();
@@ -7610,6 +7633,10 @@ function applyBasicFormToProfile(formData) {
   setLssValue(profile, "info.charClass", safeText(formData.charClass, unwrapValue(getNested(profile, "info.charClass", ""))), "charClass");
   setLssValue(profile, "info.charSubclass", safeText(formData.charSubclass, unwrapValue(getNested(profile, "info.charSubclass", ""))), "charSubclass");
   setLssValue(profile, "info.subrace", safeText(formData.subrace, unwrapValue(getNested(profile, "info.subrace", ""))), "subrace");
+  if (Object.hasOwn(formData, "draconicAncestry")) {
+    const ancestry = Object.hasOwn(DRACONIC_ANCESTRIES, formData.draconicAncestry) ? formData.draconicAncestry : "";
+    setLssValue(profile, "info.draconicAncestry", ancestry, "draconicAncestry");
+  }
   setLssValue(profile, "info.level", Math.max(1, toNumber(formData.level, unwrapValue(getNested(profile, "info.level", 1)))), "level");
   setLssValue(profile, "info.background", safeText(formData.background, unwrapValue(getNested(profile, "info.background", ""))), "background");
   setLssValue(profile, "info.race", safeText(formData.race, unwrapValue(getNested(profile, "info.race", ""))), "race");
@@ -7672,7 +7699,7 @@ function applyBasicFormToProfile(formData) {
 
   profile.skills = profile.skills || {};
   Object.entries(SKILL_BASE_STATS).forEach(([skillKey, baseStat]) => {
-    profile.skills[skillKey] = { ...(profile.skills[skillKey] || {}), baseStat, name: skillKey, isProf: formData.skills?.[skillKey] ? 1 : 0, source: formData.skills?.[skillKey] ? (profile.skills[skillKey]?.source || "manual") : profile.skills[skillKey]?.source };
+    profile.skills[skillKey] = { ...(profile.skills[skillKey] || {}), baseStat, name: skillKey, isProf: formData.skills?.[skillKey] ? (profile.skills[skillKey]?.isProf === 2 ? 2 : 1) : 0, source: formData.skills?.[skillKey] ? (profile.skills[skillKey]?.source || "manual") : profile.skills[skillKey]?.source };
   });
 
   profile.coins = profile.coins || {};
@@ -7711,6 +7738,7 @@ function collectEditFormData() {
     "charSubclass",
     "hunterPrey",
     "subrace",
+    "draconicAncestry",
     "level",
     "background",
     "race",
@@ -7852,8 +7880,7 @@ function renderTopToolbar() {
       <div class="lss-ref-brand">
         <div class="lss-ref-mark">✦</div>
         <div>
-          <div class="lss-ref-title">LSS</div>
-          <div class="lss-ref-subtitle">Long Story Short</div>
+          <div class="lss-ref-title">Лист персонажа</div>
         </div>
       </div>
 
@@ -7875,11 +7902,13 @@ function renderTopToolbar() {
         <button class="btn btn-secondary" type="button" id="lssToggleEditBtn">${LSS_STATE.editPanelOpen ? "Скрыть конструктор" : hasProfile ? "🛠 Конструктор" : "✨ Создать"}</button>
         <button class="btn btn-secondary" type="button" id="lssDiceToggleBtn" ${hasProfile ? "" : "disabled"}>${LSS_STATE.dicePanelOpen ? "Скрыть кубы" : "🎲 Кубы"}</button>
         ${hasProfile ? `<button class="btn btn-success" type="button" id="lssSaveNowBtn">💾 Сохранить лист</button>` : ""}
-        ${hasProfile ? `<button class="btn btn-secondary" type="button" id="lssSaveAsNewBtn">＋ Новая копия</button>` : ""}
-        ${hasProfile ? `<button class="btn btn-danger" type="button" id="lssClearDataBtn">Очистить</button>` : ""}
+        <details class="lss-ref-sheet-options">
+          <summary>Ещё</summary>
+          ${hasProfile ? `<button class="btn btn-secondary" type="button" id="lssSaveAsNewBtn">Новая копия</button>
+            <button class="btn btn-danger" type="button" id="lssClearDataBtn">Очистить</button>` : ""}
+          <div class="lss-ref-source-pill" title="${escapeHtml(LSS_STATE.constructorRulesSource || "")}">Источник: ${escapeHtml(sourceLabel)} • ${escapeHtml(rulesLabel)}</div>
+        </details>
       </div>
-
-      <div class="lss-ref-source-pill" title="${escapeHtml(LSS_STATE.constructorRulesSource || "")}">Источник: ${escapeHtml(sourceLabel)} • ${escapeHtml(rulesLabel)}</div>
     </div>
   `;
 }
@@ -8263,6 +8292,7 @@ function renderEditPanel(profile) {
             <div class="filter-group"><label>Уровень</label><input id="lssEdit_level" ${numericInputAttrs(1, 20)} value="${escapeHtml(safeText(unwrapValue(info.level, "1"), "1"))}" /></div>
             <div class="filter-group"><label>Раса</label><select id="lssEdit_race" data-lss-text="short">${getLssRaceSelectOptionsHtml(unwrapValue(info.race, ""))}</select></div>
             <div class="filter-group"><label>Подраса / вариант</label><select id="lssEdit_subrace" data-lss-text="short">${getLssSubraceSelectOptionsHtml(unwrapValue(info.race, ""), unwrapValue(info.subrace, ""))}</select><div id="lssEditSubraceHint">${renderLssSubraceHint(unwrapValue(info.race, ""), unwrapValue(info.subrace, ""))}</div></div>
+            ${renderDraconicAncestryField("lssEdit_draconicAncestry", unwrapValue(info.race, ""), unwrapValue(info.subrace, ""), unwrapValue(info.draconicAncestry, ""))}
             <div class="filter-group"><label>Предыстория</label><select id="lssEdit_background" data-lss-text="short">${getLssBackgroundSelectOptionsHtml(unwrapValue(info.background, ""))}</select></div>
             <div class="filter-group lss-ref-field-main"><label>Мировоззрение / моральная ось</label>${renderLssAlignmentGrid("lssEdit_alignment", unwrapValue(info.alignment, ""))}</div>
             <div class="filter-group"><label>Размер</label><select id="lssEdit_size">${getSizeOptionsHtml(unwrapValue(info.size, "medium"))}</select></div>
@@ -8521,6 +8551,8 @@ function refreshLssDependentChoiceLists(mode = "edit") {
     }
   }
 
+  const ancestry = getSection(isEdit ? "lssEdit_draconicAncestry" : "lssQuickDraconicAncestry");
+  if (ancestry) ancestry.parentElement.style.display = showDraconicAncestry(raceName, subraceControl?.value || currentSubrace) ? "" : "none";
   refreshLssChoiceHintBlocks(mode);
 }
 
@@ -9294,6 +9326,7 @@ function bindLssActions() {
         charClass: getSection("lssQuickCreateClass")?.value,
         charSubclass: getSection("lssQuickCreateSubclass")?.value,
         subrace: getSection("lssQuickCreateSubrace")?.value,
+        draconicAncestry: getSection("lssQuickDraconicAncestry")?.value,
         race: getSection("lssQuickCreateRace")?.value,
         level: getSection("lssQuickCreateLevel")?.value,
         background: getSection("lssQuickCreateBackground")?.value,
@@ -9543,7 +9576,13 @@ function bindLssActions() {
     btn.dataset.bound = "1";
     btn.addEventListener("click", () => {
       LSS_STATE.activeTab = btn.dataset.lssTab || "overview";
+      const scrollLeft = btn.closest(".lss-ref-tabs")?.scrollLeft || 0;
       renderLSS();
+      const tabs = document.querySelector("#cabinet-lss .lss-ref-tabs");
+      if (tabs) {
+        tabs.scrollLeft = scrollLeft;
+        tabs.querySelector('[aria-current="page"]')?.focus({ preventScroll: true });
+      }
     });
   });
 
@@ -9649,7 +9688,7 @@ function renderEmptyState() {
       <div class="lss-ref-empty-copy" style="max-width:none; padding:14px 18px 10px; border-right:0; border-bottom:1px solid rgba(117,203,198,.12); margin-bottom:14px;">
         <div class="lss-ref-kicker">LSS constructor</div>
         <h3 style="margin-bottom:6px;">Создай игрового персонажа</h3>
-        <p style="max-width:880px; margin-bottom:0;">Выбери основу персонажа — класс, расу, подрасу и предысторию. LSS берёт механику из rules JSON, а полный текст остаётся в Бестиарии.</p>
+        <p style="max-width:880px; margin-bottom:0;">Выбери класс, расу и предысторию персонажа.</p>
       </div>
 
       <div class="lss-ref-starter-card" style="max-width:none;">
@@ -9659,13 +9698,14 @@ function renderEmptyState() {
           <div class="filter-group"><label>Подкласс</label><select id="lssQuickCreateSubclass" data-lss-text="short">${getLssSubclassSelectOptionsHtml("", "")}</select><div id="lssQuickSubclassHint">${renderLssSubclassHint("", "", 1)}</div></div>
           <div class="filter-group"><label>Раса</label><select id="lssQuickCreateRace" data-lss-text="short">${getLssRaceSelectOptionsHtml("")}</select></div>
           <div class="filter-group"><label>Подраса / вариант</label><select id="lssQuickCreateSubrace" data-lss-text="short">${getLssSubraceSelectOptionsHtml("", "")}</select><div id="lssQuickSubraceHint">${renderLssSubraceHint("", "")}</div></div>
+          ${renderDraconicAncestryField("lssQuickDraconicAncestry")}
           <div class="filter-group"><label>Размер</label><select id="lssQuickCreateSize">${getSizeOptionsHtml("medium")}</select></div>
           <div class="filter-group"><label>Предыстория</label><select id="lssQuickCreateBackground" data-lss-text="short">${getLssBackgroundSelectOptionsHtml("")}</select></div>
         </div>
 
-        <div class="lss-ref-create-core-grid" style="display:grid; grid-template-columns:minmax(280px,0.95fr) minmax(440px,1.55fr); gap:12px; align-items:start; margin-top:12px;">
+        <div class="lss-ref-create-core-grid">
           <div class="filter-group" style="margin:0;"><label>Мировоззрение / моральная ось</label>${renderLssAlignmentGrid("lssQuickCreateAlignment", "")}</div>
-          <div class="lss-ref-starter-grid" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; align-items:start; margin:0;">
+          <div class="lss-ref-starter-grid">
             <div class="filter-group"><label>Уровень</label><input id="lssQuickCreateLevel" ${numericInputAttrs(1, 20)} value="1"></div>
             <div class="filter-group"><label>Опыт</label><input id="lssQuickCreateExperience" ${numericInputAttrs(0)} value="0"></div>
             <div class="filter-group"><label>Бонус владения</label><input id="lssQuickCreateProficiency" ${numericInputAttrs(0)} value="2"></div>
@@ -9763,7 +9803,6 @@ function renderHero(profile) {
       </div>
 
       <div class="lss-ref-identity-panel">
-        <div class="lss-ref-kicker">Персонаж</div>
         <div class="lss-ref-name-row">
           <h2>${escapeHtml(String(name))}</h2>
           <button class="lss-ref-edit-name" type="button" id="lssQuickEditBtn" title="Редактировать персонажа">✎</button>
@@ -10255,9 +10294,9 @@ function renderOverviewTab(profile) {
 function renderLssTabs() {
   const active = LSS_STATE.activeTab || "overview";
   return `
-    <nav class="cabinet-block lss-ref-tabs" aria-label="LSS tabs">
+    <nav class="cabinet-block lss-ref-tabs" aria-label="Разделы листа персонажа">
       ${LSS_TAB_DEFS.map((tab) => `
-        <button class="lss-ref-tab ${tab.key === active ? "active" : ""}" type="button" data-lss-tab="${escapeHtml(tab.key)}" aria-selected="${tab.key === active ? "true" : "false"}">
+        <button class="lss-ref-tab ${tab.key === active ? "active" : ""}" type="button" data-lss-tab="${escapeHtml(tab.key)}" aria-current="${tab.key === active ? "page" : "false"}">
           <span class="lss-ref-tab-icon">${escapeHtml(tab.icon || "•")}</span>
           <span>${escapeHtml(tab.label)}</span>
         </button>

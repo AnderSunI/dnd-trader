@@ -135,6 +135,8 @@ body.cabinet-tab-masterroom .page-shell {
 }
 
 .cabinet-sidebar {
+  scrollbar-width: thin;
+  scrollbar-color: #53767c transparent;
   position: sticky;
   top: 0;
   padding: 18px 14px 16px;
@@ -673,5 +675,67 @@ body.cabinet-tab-masterroom .page-shell {
 
   .cabinet-tab-buttons {
     grid-template-columns: 1fr;
+  }
+}
+
+
+#cabinetModal .cabinet-mobile-tabs {
+  display: none;
+}
+
+@media (min-width: 1181px) {
+  #cabinetModal .cabinet-sidebar,
+  #cabinetModal.cabinet-rail-collapsed .cabinet-sidebar {
+    max-height: calc(100dvh - 56px);
+    overflow: hidden auto !important;
+    scrollbar-width: thin;
+    box-sizing: border-box;
+  }
+}
+
+@media (max-width: 1180px) {
+  #cabinetModal .cabinet-sidebar {
+    position: static;
+    margin-right: 36px;
+  }
+
+  #cabinetModal .cabinet-sidebar-title,
+  #cabinetModal .cabinet-rail-toggle-btn {
+    display: none;
+  }
+
+  #cabinetModal .cabinet-tab-buttons {
+    display: block;
+  }
+
+  #cabinetModal .cabinet-mobile-tabs {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    min-height: 40px;
+  }
+
+  #cabinetModal .cabinet-tab-buttons-list {
+    display: none;
+  }
+
+  #cabinetModal .cabinet-mobile-tabs-open .cabinet-tab-buttons-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+    gap: 5px;
+    margin-top: 8px;
+  }
+
+  #cabinetModal .cabinet-tab-buttons-list .btn {
+    min-height: 40px;
+    padding: 6px 9px;
+  }
+
+  #cabinetModal.cabinet-rail-collapsed .cabinet-mobile-tabs-open .cabinet-tab-buttons-list span.cabinet-rail-btn-text {
+    display: inline !important;
+  }
+
+  #cabinetModal.cabinet-rail-collapsed .cabinet-mobile-tabs-open .cabinet-tab-buttons-list {
+    align-items: stretch !important;
   }
 }

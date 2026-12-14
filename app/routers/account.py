@@ -628,6 +628,20 @@ def create_account_router(*, get_db, uploads_root: Path | None = None) -> APIRou
         if isinstance(incoming, dict):
             for key, value in incoming.items():
                 next_data[key] = value
+        def pack_root(value):
+            root = value.get("lss", value)
+            if not isinstance(root,dict):
+                return {}
+            nested = root.get("data")
+            if isinstance(nested,str):
+                try:
+                    nested = json.loads(nested)
+                except ValueError:
+                    return {}
+            return nested if isinstance(nested,dict) else root
+        revision = pack_root(data).get("pack_revision")
+        if revision and pack_root(next_data).get("pack_revision") != revision:
+            raise HTTPException(status_code=409, detail="Рюкзак изменился за столом. Обнови лист перед сохранением.")
         return next_data
 
     def upsert_account_character(
@@ -644,6 +658,7 @@ def create_account_router(*, get_db, uploads_root: Path | None = None) -> APIRou
             character = (
                 db.query(Character)
                 .filter(Character.id == int(character_id), Character.user_id == current_user.id)
+                .populate_existing().with_for_update()
                 .first()
             )
             if not character:

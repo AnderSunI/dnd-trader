@@ -710,7 +710,7 @@ function renderAccountHero() {
         <div class="account-clean-main account-reference-main">
           <div class="account-hub-title account-clean-title">${escapeHtml(user.display_name || user.nickname || user.email || "Игрок")}</div>
           <div class="muted account-hub-subtitle account-clean-subtitle">
-            @${escapeHtml(user.nickname || user.username || "player")} • ${escapeHtml(user.email || "email не указан")}
+            @${escapeHtml(user.nickname || user.username || "player")}
           </div>
           <div class="account-clean-status-line account-reference-status-line">
             <span class="meta-item">👑 Роль: ${escapeHtml(roleBadgeLabel(user))}</span>
@@ -718,7 +718,7 @@ function renderAccountHero() {
             ${createdAt ? `<span class="meta-item">🗓️ Создан: ${escapeHtml(formatDateTime(createdAt))}</span>` : ""}
             ${lssName ? `<span class="meta-item">🎲 LSS: ${escapeHtml(lssName)}</span>` : `<span class="meta-item">🎲 LSS: Персонаж</span>`}
           </div>
-          <div class="account-reference-short-status">${escapeHtml(user.short_status || "Без статуса")}</div>
+          ${user.short_status ? `<div class="account-reference-short-status">${escapeHtml(user.short_status)}</div>` : ""}
         </div>
         <div class="account-clean-actions account-reference-actions">
           <button class="btn ${isGm ? "btn-danger" : "btn-primary"}" type="button" id="accountToggleGmModeBtn">
@@ -737,10 +737,10 @@ function renderAccountHero() {
         <div class="account-clean-summary-card"><span>Витрина</span><strong>${escapeHtml(String(showcaseCount))}</strong></div>
       </div>
 
-      <details class="account-clean-details account-reference-drawer account-reference-quick-drawer">
-        <summary>Коротко о профиле</summary>
-        <div>${escapeHtml(user.bio || user.short_status || "Профиль игрока, витрина персонажей и социальный хаб кампании.")}</div>
-      </details>
+      ${user.bio ? `<details class="account-clean-details account-reference-drawer account-reference-quick-drawer">
+        <summary>О себе</summary>
+        <div>${escapeHtml(user.bio)}</div>
+      </details>` : ""}
     </section>
   `;
 }

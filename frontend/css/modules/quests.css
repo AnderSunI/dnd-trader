@@ -929,3 +929,41 @@ ROUND 95 — QUESTS SAFE FORM / AUTO CHECKPOINTS UI
   height: 15px !important;
 }
 
+
+
+#cabinet-quests .quest-journal-heading { padding: 10px 14px; }
+#cabinet-quests .quest-journal-heading h2 { margin: 0; }
+#cabinet-quests .quest-ref-toolbar-head { justify-content: flex-end; }
+#cabinet-quests .quest-ref-filter-grid-v39 { grid-template-columns: minmax(0, 1fr) minmax(150px, 220px) !important; }
+#cabinet-quests .quest-ref-card-description { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#cabinet-quests .quest-card-open { background: none; border: 0; color: inherit; font: inherit; padding: 0; text-align: left; cursor: pointer; }
+#cabinet-quests .quest-card-open:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+#cabinet-quests .quest-ref-detail { scroll-margin-block: 12px; }
+@media (min-width: 1121px) {
+  #cabinet-quests .quest-ref-workspace { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr) !important; }
+  #cabinet-quests .quest-ref-list-panel-round94 { max-height: calc(100dvh - 245px) !important; }
+}
+@media (max-width: 760px) {
+  #cabinet-quests .quest-ref-filter-grid-v39 { grid-template-columns: minmax(0, 1fr) !important; }
+  #cabinet-quests .quest-ref-status-tabs-v39 {
+    display: flex !important;
+    flex-wrap: wrap;
+  }
+
+  #cabinet-quests .quest-ref-status-tab {
+    min-height: 36px !important;
+    grid-template-columns: minmax(0, 1fr) auto !important;
+  }
+
+  #cabinet-quests .quest-ref-status-tab > span:first-child {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  #cabinet-quests .quest-journal-heading,
+  #cabinet-quests .quest-ref-toolbar-v39,
+  #cabinet-quests .quest-ref-status-tabs-v39 {
+    min-width: 0 !important;
+  }
+}

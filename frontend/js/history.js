@@ -809,7 +809,6 @@ const HISTORY_ANALYTICS_COLORS = {
   misc: "#b8a178",
 };
 
-const HISTORY_FAST_FILTERS = ["trade", "inventory", "quests", "gm", "map", "notes"];
 
 function getAnalyticsScopes(summary) {
   return HISTORY_SCOPE_FILTERS
@@ -930,12 +929,6 @@ function ensureSelectedEntry(filteredEntries) {
   return selected || filteredEntries[0];
 }
 
-function getLastEventLabel() {
-  const first = HISTORY_STATE.entries[0];
-  if (!first) return "нет событий";
-  return formatDateTime(first.timestamp);
-}
-
 function getEntryAgeLabel(value) {
   const date = normalizeDateInput(value);
   if (!date) return "—";
@@ -1001,36 +994,8 @@ function renderEmptyState() {
   `;
 }
 
-function renderHero(entries) {
-  const summary = getSummary(entries);
-  const activeScope = getScopeFilterMeta(HISTORY_STATE.filters.scope || "all");
-
-  return `
-    <section class="cabinet-block history-ref-hero">
-      <div class="history-ref-hero-main">
-        <div class="history-ref-kicker">Activity log</div>
-        <h2>История</h2>
-        <p>
-          Хронология действий: торговля, задания, карта, заметки, файлы, auth и GM-события.
-        </p>
-        <div class="history-ref-hero-meta">
-          <span>Источник: <strong>${escapeHtml(HISTORY_STATE.source)}</strong></span>
-          <span>Фильтр: <strong>${escapeHtml(activeScope.label)}</strong></span>
-          <span>Последнее: <strong>${escapeHtml(getLastEventLabel())}</strong></span>
-        </div>
-      </div>
-
-      <div class="history-ref-hero-stats">
-        <div class="history-ref-stat-card history-ref-stat-card-main">
-          <span>Событий</span>
-          <strong>${escapeHtml(String(summary.total))}</strong>
-        </div>
-        <div class="history-ref-stat-card"><span>Торг</span><strong>${escapeHtml(String(summary.trade))}</strong></div>
-        <div class="history-ref-stat-card"><span>Квесты</span><strong>${escapeHtml(String(summary.quests))}</strong></div>
-        <div class="history-ref-stat-card"><span>GM</span><strong>${escapeHtml(String(summary.gm))}</strong></div>
-      </div>
-    </section>
-  `;
+function renderHero() {
+  return `<header class="cabinet-block history-ref-hero history-ref-heading"><h2>История</h2></header>`;
 }
 
 function renderScopeTabs(entries) {
@@ -1047,7 +1012,7 @@ function renderScopeTabs(entries) {
             <button
               type="button"
               class="history-ref-scope-tab ${active ? "active" : ""}"
-              data-history-scope="${escapeHtml(scope.key)}"
+              data-history-scope="${escapeHtml(scope.key)}" aria-pressed="${active}"
             >
               <span class="history-ref-scope-icon">${escapeHtml(scope.icon)}</span>
               <span class="history-ref-scope-label">${escapeHtml(scope.shortLabel || scope.label)}</span>
@@ -1068,25 +1033,15 @@ function renderFilters() {
         <input
           id="historySearchInput"
           type="search"
-          placeholder="Найти покупку, квест, метку, заметку, торговца..."
+          aria-label="Поиск по истории"
+          placeholder="Поиск по истории"
           value="${escapeHtml(HISTORY_STATE.filters.search)}"
         />
       </label>
 
-      <label class="history-ref-select-wrap" for="historyScopeSelect">
-        <span>Раздел</span>
-        <select id="historyScopeSelect">
-          ${HISTORY_SCOPE_FILTERS.map((scope) => `
-            <option value="${escapeHtml(scope.key)}" ${HISTORY_STATE.filters.scope === scope.key ? "selected" : ""}>
-              ${escapeHtml(scope.label)}
-            </option>
-          `).join("")}
-        </select>
-      </label>
-
       <div class="history-ref-actions">
         <button class="btn" type="button" id="historyRefreshBtn">Обновить</button>
-        <button class="btn btn-danger" type="button" id="historyClearLocalBtn">Очистить local</button>
+        <button class="btn btn-danger" type="button" id="historyClearLocalBtn">Очистить историю браузера</button>
       </div>
     </section>
   `;
@@ -1163,33 +1118,12 @@ function renderAnalyticsPanel(entries, filteredEntries) {
   const donut = buildDonutGradient(summary);
 
   return `
-    <section class="cabinet-block history-ref-analytics-panel">
-      <div class="history-ref-side-head">
-        <div>
-          <div class="history-ref-kicker">Сводка активности</div>
-          <h3>За выбранный период</h3>
-        </div>
-      </div>
-
+    <details class="cabinet-block history-ref-analytics-panel" id="historyAnalyticsPanel" ${HISTORY_STATE.analyticsOpen ? "open" : ""}>
+      <summary>Сводка активности</summary>
       <div class="history-ref-analytics-stats">
         <div><strong>${escapeHtml(String(summary.total))}</strong><span>событий</span></div>
         <div><strong>${escapeHtml(getTimeInGameLabel(entries))}</strong><span>разброс</span></div>
         <div><strong>${escapeHtml(String(filteredEntries.length))}</strong><span>в фильтре</span></div>
-      </div>
-
-      <div class="history-ref-fast-filter-panel">
-        <div class="history-ref-side-title">Быстрые фильтры</div>
-        <div class="history-ref-fast-filters">
-          <button type="button" class="history-ref-fast-filter" data-history-scope="all">Все</button>
-          ${HISTORY_FAST_FILTERS.map((scopeKey) => {
-            const scope = getScopeFilterMeta(scopeKey);
-            return `
-              <button type="button" class="history-ref-fast-filter" data-history-scope="${escapeHtml(scope.key)}">
-                ${escapeHtml(scope.icon)} ${escapeHtml(scope.shortLabel || scope.label)}
-              </button>
-            `;
-          }).join("")}
-        </div>
       </div>
 
       <div class="history-ref-donut-panel">
@@ -1222,7 +1156,7 @@ function renderAnalyticsPanel(entries, filteredEntries) {
           `).join("")
           : `<div class="history-ref-side-muted">Пока нет участников в журнале.</div>`}
       </div>
-    </section>
+    </details>
   `;
 }
 
@@ -1238,7 +1172,7 @@ function renderDetailPanel(entry) {
   const rawRows = buildRawDetailRows(entry);
 
   return `
-    <aside class="cabinet-block history-ref-detail-panel history-ref-detail-${escapeHtml(entry.scope)}">
+    <section class="cabinet-block history-ref-detail-panel history-ref-detail-${escapeHtml(entry.scope)}" tabindex="-1">
       <div class="history-ref-detail-head">
         <div class="history-ref-detail-icon">${escapeHtml(entry.icon)}</div>
         <div>
@@ -1261,7 +1195,7 @@ function renderDetailPanel(entry) {
       </div>
 
       <details class="history-ref-raw-details">
-        <summary>Raw событие</summary>
+        <summary>Данные события</summary>
         <pre>${escapeHtml(JSON.stringify(entry.raw || {}, null, 2))}</pre>
       </details>
     </section>
@@ -1277,18 +1211,16 @@ function bindHistoryActions() {
     searchInput.dataset.boundHistorySearch = "1";
     searchInput.addEventListener("input", () => {
       HISTORY_STATE.filters.search = searchInput.value || "";
+      const [start, end] = [searchInput.selectionStart, searchInput.selectionEnd];
       renderHistory();
+      const replacement = getEl("historySearchInput");
+      replacement?.focus({ preventScroll: true });
+      if (start !== null && end !== null) replacement?.setSelectionRange(start, end);
     });
   }
 
-  const scopeSelect = getEl("historyScopeSelect");
-  if (scopeSelect && scopeSelect.dataset.boundHistoryScope !== "1") {
-    scopeSelect.dataset.boundHistoryScope = "1";
-    scopeSelect.addEventListener("change", () => {
-      HISTORY_STATE.filters.scope = scopeSelect.value || "all";
-      renderHistory();
-    });
-  }
+  const analytics = getEl("historyAnalyticsPanel");
+  analytics?.addEventListener("toggle", () => { HISTORY_STATE.analyticsOpen = analytics.open; });
 
   document.querySelectorAll("[data-history-scope]").forEach((btn) => {
     if (btn.dataset.boundHistoryScopeTab === "1") return;
@@ -1305,6 +1237,11 @@ function bindHistoryActions() {
     btn.addEventListener("click", () => {
       HISTORY_STATE.selectedEntryId = btn.dataset.historyEntry || "";
       renderHistory();
+      if (window.matchMedia("(max-width: 760px)").matches) {
+        const detail = document.querySelector("#cabinet-history .history-ref-detail-panel[tabindex]");
+        detail?.focus({ preventScroll: true });
+        detail?.scrollIntoView({ block: "nearest" });
+      }
     });
   });
 
@@ -1363,7 +1300,7 @@ export function renderHistory() {
   if (!HISTORY_STATE.entries.length) {
     container.innerHTML = `
       <div class="history-ref-shell history-ref-shell-empty history-ref-shell-reference">
-        ${renderHero(HISTORY_STATE.entries)}
+        ${renderHero()}
         ${renderScopeTabs(HISTORY_STATE.entries)}
         ${renderFilters()}
         <div class="history-ref-layout history-ref-layout-empty">
@@ -1371,8 +1308,8 @@ export function renderHistory() {
             ${renderEmptyState()}
           </div>
           <aside class="history-ref-side-column">
-            ${renderAnalyticsPanel(HISTORY_STATE.entries, filtered)}
             ${renderDetailPanel(selected)}
+            ${renderAnalyticsPanel(HISTORY_STATE.entries, filtered)}
           </aside>
         </div>
       </div>
@@ -1384,7 +1321,7 @@ export function renderHistory() {
 
   container.innerHTML = `
     <div class="history-ref-shell">
-      ${renderHero(HISTORY_STATE.entries)}
+      ${renderHero()}
       ${renderScopeTabs(HISTORY_STATE.entries)}
       ${renderFilters()}
       <div class="history-ref-layout">
@@ -1392,8 +1329,8 @@ export function renderHistory() {
           ${renderTimeline(filtered)}
         </div>
         <aside class="history-ref-side-column">
-          ${renderAnalyticsPanel(HISTORY_STATE.entries, filtered)}
           ${renderDetailPanel(selected)}
+          ${renderAnalyticsPanel(HISTORY_STATE.entries, filtered)}
         </aside>
       </div>
     </div>

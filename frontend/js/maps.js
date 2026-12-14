@@ -1010,6 +1010,7 @@ async function commitDraggedMarker() {
   MAPS_STATE.ui.selectedMarkerId = markerId;
   resetInteractionState();
   renderMaps();
+  showSelectedLocation();
 }
 
 // ------------------------------------------------------------
@@ -1165,13 +1166,11 @@ function renderMapMarkerButton(marker, selectedMarker) {
 }
 
 function renderSummaryBar() {
-  const active = getActiveMap();
 
   return `
     <div class="map-reference-head">
       <div class="map-title-block">
-        <h2>Карта мира <span>ⓘ</span></h2>
-        <p>Исследуйте мир, находите торговцев, выполняйте квесты и расширяйте влияние.</p>
+        <h2>Карта мира</h2>
       </div>
 
       <label class="map-search" for="mapSearchInput">
@@ -1518,7 +1517,6 @@ function renderSelectedMarkerQuickEditor(marker, realMarker) {
 function renderLocationRail(active, markers) {
   const location = getActiveLocation(active, markers);
   const marker = location.marker;
-  const previewImage = active?.image || "/static/images/background.jpg";
   const traders = Array.isArray(marker?.traders) ? marker.traders : [];
   const quests = Array.isArray(marker?.quests) ? marker.quests : [];
   const events = Array.isArray(marker?.events) ? marker.events : [];
@@ -1527,11 +1525,7 @@ function renderLocationRail(active, markers) {
 
   return `
     <aside class="map-location-rail map-location-rail-clean map-location-rail-round96">
-      <section class="map-location-card map-location-card-main map-combined-panel map-location-card-round96">
-        <div class="map-location-image">
-          <img src="${escapeHtml(previewImage)}" alt="${escapeHtml(location.name)}" />
-        </div>
-
+      <section class="map-location-card map-location-card-main map-combined-panel map-location-card-round96" tabindex="-1">
         <div class="map-location-title-row">
           <h3>${escapeHtml(location.name)}</h3>
           <span>${escapeHtml(location.type)}</span>
@@ -1634,7 +1628,6 @@ function renderMapViewer() {
         ${renderCreateForm()}
         <div id="mapViewportInfo" class="map-viewport-info" hidden></div>
         ${renderMapStage(displayMap, markers, selectedMarker)}
-        ${renderMapBottomPanels(markers)}
         <details class="map-control-drawer map-marker-editor-drawer">
           <summary>
             <span>Настройки карт и меток</span>
@@ -1645,49 +1638,6 @@ function renderMapViewer() {
       </main>
 
       ${renderLocationRail(displayMap, markers)}
-    </div>
-  `;
-}
-
-function renderMapBottomPanels(markers) {
-  const active = getActiveMap();
-  const selected = getSelectedDisplayMarker(active, markers);
-  const questMarkers = markers.filter((marker) => normalizeMarkerKind(marker.kind, "marker") === "quest").slice(0, 4);
-  const eventMarkers = markers.filter((marker) => normalizeMarkerKind(marker.kind, "marker") === "event").slice(0, 3);
-  const visibleMarkers = questMarkers.length ? questMarkers : markers.slice(0, 4);
-
-  return `
-    <div class="map-bottom-grid">
-      <section class="map-bottom-card">
-        <div class="map-card-heading">
-          <span>Активные точки на карте</span>
-          <strong>${markers.length}</strong>
-        </div>
-        <div class="map-bottom-row">
-          ${visibleMarkers.length
-            ? visibleMarkers.map((marker) => `
-              <button type="button" data-marker-select="${escapeHtml(marker.id)}" class="${selected?.id === marker.id ? "active" : ""}">
-                <span>${escapeHtml(getMarkerKindIcon(marker.kind))}</span>
-                <strong>${escapeHtml(marker.label)}</strong>
-                <small>${escapeHtml(getMarkerKindLabel(marker.kind))}</small>
-              </button>
-            `).join("")
-            : `<div class="muted">По текущему фильтру точек нет.</div>`}
-        </div>
-      </section>
-
-      <section class="map-bottom-card">
-        <div class="map-card-heading">
-          <span>События</span>
-          <strong>${eventMarkers.length}</strong>
-        </div>
-        <div class="map-event-row">
-          ${eventMarkers.length
-            ? eventMarkers.map((marker) => `<button type="button" data-marker-select="${escapeHtml(marker.id)}"><span>${escapeHtml(getMarkerKindIcon(marker.kind))}</span><strong>${escapeHtml(marker.label)}</strong><small>${escapeHtml(marker.threat || "событие")}</small></button>`).join("")
-            : `<div><span>✹</span><strong>${escapeHtml(selected?.events?.[0] || "Нет активных событий")}</strong><small>${escapeHtml(selected ? selected.label : "выберите метку")}</small></div>`}
-          <button type="button" id="mapAddEventToMarkerBtnBottom" ${selected && !isFallbackMarker(selected) ? "" : "disabled"}>Добавить событие</button>
-        </div>
-      </section>
     </div>
   `;
 }
@@ -1956,7 +1906,11 @@ function bindMapActions() {
   if (searchInput) {
     searchInput.oninput = () => {
       MAPS_STATE.ui.searchQuery = searchInput.value || "";
+      const [start, end] = [searchInput.selectionStart, searchInput.selectionEnd];
       renderMaps();
+      const next = getEl("mapSearchInput");
+      next?.focus({ preventScroll: true });
+      if (start !== null && end !== null) next?.setSelectionRange(start, end);
     };
   }
 
@@ -2135,10 +2089,18 @@ function bindMapActions() {
     };
   });
 
+  const showSelectedLocation = () => {
+    if (!window.matchMedia("(max-width: 760px)").matches || document.fullscreenElement ||
+        getEl("cabinet-map")?.classList.contains("map-fullscreen-mode")) return;
+    const detail = document.querySelector("#cabinet-map .map-location-card-main");
+    detail?.focus({ preventScroll: true });
+    detail?.scrollIntoView({ block: "nearest" });
+  };
   document.querySelectorAll("[data-marker-select]").forEach((btn) => {
     btn.onclick = () => {
       MAPS_STATE.ui.selectedMarkerId = btn.dataset.markerSelect;
       renderMaps();
+      showSelectedLocation();
     };
   });
 
@@ -2153,14 +2115,12 @@ function bindMapActions() {
 
       MAPS_STATE.ui.selectedMarkerId = btn.dataset.markerId;
       renderMaps();
+      showSelectedLocation();
     };
 
     btn.onpointerdown = (event) => {
       if (MAPS_STATE.view.markerMode) return;
       if (event.button !== 0) return;
-
-      event.preventDefault();
-      event.stopPropagation();
 
       const active = getActiveMap();
       const markerId = btn.dataset.markerId;
@@ -2168,6 +2128,9 @@ function bindMapActions() {
         active?.markers.find((item) => item.id === markerId) || null;
 
       if (!marker) return;
+
+      event.preventDefault();
+      event.stopPropagation();
 
       MAPS_STATE.ui.selectedMarkerId = markerId;
       MAPS_STATE.view.isDragging = true;
@@ -2258,7 +2221,7 @@ function bindMapActions() {
     btn.onclick = () => addValueToSelectedMarker("quests", "Название квеста для этой метки");
   });
 
-  [getEl("mapAddEventToMarkerBtn"), getEl("mapAddEventToMarkerBtnBottom")].filter(Boolean).forEach((btn) => {
+  [getEl("mapAddEventToMarkerBtn")].filter(Boolean).forEach((btn) => {
     btn.onclick = () => addValueToSelectedMarker("events", "Название события для этой метки");
   });
 

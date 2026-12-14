@@ -2365,13 +2365,6 @@ function getStatblockMetric(entry, key, fallback = "—") {
   return String(value);
 }
 
-function getKnowledgeProgress(entries) {
-  const total = Array.isArray(entries) ? entries.length : 0;
-  const visible = (entries || []).filter((entry) => entry?.player_visible !== false).length;
-  if (!total) return 0;
-  return Math.max(0, Math.min(100, Math.round((visible / total) * 100)));
-}
-
 function renderBestiariDrawer(title, content, options = {}) {
   if (!content) return "";
   const openAttr = options.open ? " open" : "";
@@ -2461,56 +2454,8 @@ function renderSideStatPanel(entry) {
     `;
   }
 
-  const sb = entry.statblock || {};
-  const abilityItems = sb.abilities ? [
-    ["СИЛ", sb.abilities.str ?? 10],
-    ["ЛОВ", sb.abilities.dex ?? 10],
-    ["ТЕЛ", sb.abilities.con ?? 10],
-    ["ИНТ", sb.abilities.int ?? 10],
-    ["МДР", sb.abilities.wis ?? 10],
-    ["ХАР", sb.abilities.cha ?? 10],
-  ] : [];
-
-  const core = [];
-  if (sb.ac) core.push({ label: "Класс брони", value: sb.ac });
-  if (sb.hp) core.push({ label: "Хиты", value: sb.hp });
-  if (sb.speed) core.push({ label: "Скорость", value: sb.speed });
-  if (sb.initiative) core.push({ label: "Инициатива", value: sb.initiative });
-  if (entry.spell_data) {
-    core.push(
-      { label: "Круг", value: entry.spell_data.level || "—" },
-      { label: "Школа", value: entry.spell_data.school || "—" },
-      { label: "Дистанция", value: entry.spell_data.range || "—" },
-      { label: "Спасбросок", value: entry.spell_data.save || "—" }
-    );
-  }
-  if (entry.item_data) {
-    core.push(
-      { label: "Тип", value: entry.item_data.type || "—" },
-      { label: "Редкость", value: entry.item_data.rarity || "—" },
-      { label: "Слот", value: entry.item_data.slot || "—" },
-      { label: "Настройка", value: entry.item_data.attunement || "—" }
-    );
-  }
-
   return `
     <aside class="bestiari-ref-right-rail">
-      <section class="bestiari-ref-rail-card">
-        <div class="bestiari-ref-rail-title">Игровые характеристики</div>
-        ${abilityItems.length ? `
-          <div class="bestiari-ref-ability-mini-grid">
-            ${abilityItems.map(([label, score]) => `
-              <div>
-                <span>${escapeHtml(label)}</span>
-                <strong>${escapeHtml(String(score))}</strong>
-                <small>${escapeHtml(getAbilityMod(score))}</small>
-              </div>
-            `).join("")}
-          </div>
-        ` : ""}
-        ${renderBestiariInfoGrid(core.slice(0, 8), "bestiari-ref-rail-info")}
-      </section>
-
       ${renderSideLootPanel(entry)}
       ${renderSideSourcesPanel(entry)}
     </aside>
@@ -2886,6 +2831,7 @@ function renderStatblock(entry) {
     { label: "Опасность", value: sb.cr ? `CR ${sb.cr}` : sb.level_like || "—" },
     { label: "Бонус мастерства", value: sb.proficiency_bonus || "—" },
     { label: "Опыт", value: sb.xp || "—" },
+    ...(sb.initiative ? [{ label: "Инициатива", value: sb.initiative }] : []),
   ], "bestiari-ref-monster-core-grid");
 
   const content = `
@@ -3091,6 +3037,8 @@ function renderSpellSection(entry) {
 
   const content = `
     ${renderBestiariInfoGrid([
+      { label: "Круг", value: data.level || "—" },
+      { label: "Школа", value: data.school || "—" },
       { label: "Время", value: data.casting_time || "—" },
       { label: "Дистанция", value: data.range || "—" },
       { label: "Компоненты", value: componentsText || "—" },
@@ -4947,27 +4895,18 @@ export function renderCodex(options = {}) {
   if (selected) BESTIARI_STATE.selectedId = selected.id;
 
   const visibleCount = entries.length;
-  const totalCount = Array.isArray(BESTIARI_STATE.entries) ? BESTIARI_STATE.entries.length : 0;
-  const stats = countByCategory(BESTIARI_STATE.entries || []);
-  const progress = getKnowledgeProgress(BESTIARI_STATE.entries || []);
 
   container.innerHTML = `
     <div class="bestiari-ref-shell" data-cabinet-anchor="top">
       <section class="bestiari-ref-topbar">
         <div class="bestiari-ref-title-block">
-          <div class="bestiari-ref-kicker">Энциклопедия</div>
-          <h3>Справочник мира</h3>
+          <h3>Энциклопедия</h3>
         </div>
         <label class="bestiari-ref-global-search">
           <span>⌕</span>
-          <input id="bestiariSearchInput" type="text" value="${escapeHtml(BESTIARI_STATE.query)}" placeholder="Поиск по энциклопедии...">
+          <input id="bestiariSearchInput" type="text" aria-label="Поиск по энциклопедии" value="${escapeHtml(BESTIARI_STATE.query)}" placeholder="Поиск по энциклопедии...">
           <kbd>Ctrl + K</kbd>
         </label>
-        <div class="bestiari-ref-top-metrics">
-          <span><strong>${visibleCount} / ${totalCount}</strong><small>записей</small></span>
-          <span><strong>${progress}%</strong><small>знаний</small></span>
-          <span><strong>${Object.keys(stats).length}</strong><small>категорий</small></span>
-        </div>
       </section>
 
       <section class="bestiari-ref-category-bar" data-cabinet-anchor="filters">

@@ -4405,6 +4405,7 @@ function normalizeBestiaryAction(item = {}, index = 0, section = "action") {
     range: parsedRange.range,
     reach_ft: parsedRange.reach_ft || (attackType !== "ranged" && hasAttack ? 5 : 0),
     attack_type: attackType,
+    catchable_projectile: typeof item.catchable_projectile === "boolean" ? item.catchable_projectile : null,
     save_dc: save ? { dc: save.dc, ability: save.ability, ability_ru: save.ability_label } : {},
     save,
     targeting,
@@ -7185,6 +7186,79 @@ function renderGameBoardVisionPanel(combat, canManage, vision) {
     </section>`;
 }
 
+const sharedLightNames = { bright:"Яркий свет", dim:"Сумрак", darkness:"Темнота", magical_darkness:"Магическая тьма" };
+const surfaceTypes = {
+  mud: ["Грязь", "#9e6637", "∴"],
+  shallows: ["Мелководье", "#4fc3cb", "∼"],
+  water: ["Глубокая вода", "#286ec3", "≈"],
+  rapids: ["Бурная вода · Атлетика Сл 15", "#354ab0", "≋"],
+};
+function sharedDoorLayer(grid,width,height) {
+  const size = grid?.grid_size_ft || 5;
+  return safeArray(grid?.doors).map(({a:[x,y],b:[u,v],state}) => {
+    const open = state === "open";
+    const color = open ? "#82e6a3" : state === "locked" ? "#ff9472" : "#ffd485";
+    return `<g data-door="${state}" pointer-events="none" transform="translate(${(x+u)*size*50/width} ${(y+v)*size*50/height}) scale(${size*100/width} ${size*100/height}) rotate(${x===u?90:0})">
+      <path d="M0 -.48 V.48" stroke="#181522" stroke-width=".2" ${open?'stroke-dasharray=".2 .56"':""}/>
+      <path d="M0 -.48 V.48" stroke="${color}" stroke-width=".12" ${open?'stroke-dasharray=".2 .56"':""}/>
+      ${state==="locked"?'<circle r=".13" fill="#341522" stroke="#ff9472" stroke-width=".06"/>':""}</g>`;
+  }).join("");
+}
+
+function sharedRuneLayer(grid,width,height) {
+  const size = grid?.grid_size_ft || 5;
+  return Object.entries(grid?.traps || {}).map(([cell,trap]) => {
+    const [x,y] = cell.split(",").map(Number);
+    const cold = trap.kind === "cold";
+    return `<g data-rune="${cell}" pointer-events="none" transform="translate(${x*size*100/width} ${y*size*100/height}) scale(${size*100/width} ${size*100/height})">
+      <path d="M0 -.46 L.46 0 0 .46 -.46 0Z" fill="#201525" stroke="${cold ? "#84e3ff" : "#ff9654"}" stroke-width=".06"/>
+      <text y=".17" font-size=".52" text-anchor="middle" fill="white">${cold ? "❄" : "♨"}</text></g>`;
+  }).join("");
+}
+
+function sharedSurfaceLayer(grid,width,height) {
+  const size = grid?.grid_size_ft || 5;
+  return Object.entries(grid?.surfaces || {}).map(([cell,type]) => {
+    const [x,y] = cell.split(",").map(Number);
+    const [name,color,mark] = surfaceTypes[type];
+    return `<g data-surface="${type}" transform="translate(${x*size*100/width} ${y*size*100/height}) scale(${size*100/width} ${size*100/height})">
+      <title>${name}</title><rect x="-.5" y="-.5" width="1" height="1" fill="${color}" fill-opacity=".72"/>
+      <text x="0" y=".38" font-size=".42" text-anchor="middle" fill="#fff">${mark}</text></g>`;
+  }).join("");
+}
+
+function sharedElevationLayer(grid, width, height) {
+  const size = grid?.grid_size_ft || 5;
+  const edges = safeArray(grid?.climbs).map(({a,b,kind}) => {
+    const x = (a[0]+b[0])/2*size/width*100, y = (a[1]+b[1])/2*size/height*100;
+    return `<g data-climb-edge="${kind}" transform="translate(${x} ${y}) scale(${size*100/width} ${size*100/height}) rotate(${a[0]===b[0]?0:90})">
+      <path d="M-.14 -.32v.64M.14 -.32v.64M-.14 -.2h.28M-.14 0h.28M-.14 .2h.28" stroke="${kind==="ladder"?"#ffe59c":"#ff8b67"}" stroke-width=".06" fill="none"/></g>`;
+  }).join("");
+  return edges + Object.entries(grid?.elevations || {}).map(([cell,z]) => {
+    const [x,y] = cell.split(",").map(Number);
+    const color = z > 0 ? "#eec281" : "#7bcaff";
+    return `<g data-elevation="${z}" transform="translate(${x*size*100/width} ${y*size*100/height}) scale(${size*100/width} ${size*100/height})">
+      <rect x="-.48" y="-.48" width=".96" height=".96" fill="${color}" fill-opacity=".26" stroke="${color}" stroke-width=".025"/>
+      <text x="0" y=".1" font-size=".32" font-weight="700" fill="white" text-anchor="middle" stroke="#181923" stroke-width=".06" paint-order="stroke">${z>0?"+":""}${z}</text></g>`;
+  }).join("");
+}
+
+function sharedLightingLayer(lighting, width, height, guides) {
+  if (!lighting) return "";
+  const colors = {bright:"#ffc65840", dim:"#b693633d", darkness:"#0a153570", magical_darkness:"#27123db0"};
+  const bands = lighting.runs.map(([x,y,h,level]) =>
+    `<rect x="${100*x/width}" y="${100*y/height}" width="${100*lighting.sample_ft/width}" height="${100*h/height}" fill="${colors[level]}"/>`).join("");
+  const rings = safeArray(guides).map(({x,y,bright_ft,dim_ft}) =>
+    [bright_ft,dim_ft].map((radius,index) =>
+      `<ellipse data-light-radius="${radius}" cx="${100*x/width}" cy="${100*y/height}"
+        rx="${100*radius/width}" ry="${100*radius/height}" fill="none" stroke="#ffd076"
+        stroke-opacity=".7" stroke-width="1.25" vector-effect="non-scaling-stroke"
+        stroke-dasharray="${index ? "4 5" : "none"}"/>`).join("")).join("");
+  const lamps = lighting.points.map(([x,y]) =>
+    `<ellipse data-shared-lamp cx="${100*x/width}" cy="${100*y/height}" rx="1.15" ry="${1.15*width/height}" fill="#fff3ad" stroke="#fe952b" stroke-width=".45"/>`).join("");
+  return `<g pointer-events="none" data-shared-light-layer shape-rendering="crispEdges">${bands}</g>${rings}${lamps}`;
+}
+
 function renderSharedVisionMask(projection, width, height) {
   const size = projection.sample_ft;
   const cells = projection.cells.map(([x, y]) =>
@@ -7202,7 +7276,7 @@ function renderSharedVisionMask(projection, width, height) {
 }
 
 function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
-    vision = getGameBoardVisionContext(combat, canManage), sharedVision = null, sharedSteps = [] } = {}) {
+    vision = getGameBoardVisionContext(combat, canManage), sharedFootprints = false, sharedVision = null, sharedSteps = [] } = {}) {
   const scene = normalizeCombatScene(combat.scene || {});
   const entries = safeArray(combat.entries);
   const current = sharedVision ? combat.entries[combat.turn_index] : getCurrentCombatEntry(combat);
@@ -7262,9 +7336,14 @@ function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
 
   const tokens = entries.map((entry, index) => {
     const token = snapScenePosition(normalizeCombatSceneToken(entry, index, entry.type), scene);
-    const xPct = pctX(token.x);
-    const yPct = pctY(token.y);
     const footprintCells = getCombatEntryFootprintCells(entry);
+    const sharedSide = sharedFootprints ? footprintCells * getSceneGridSize(scene) : 0;
+    const offset = sharedFootprints ? (footprintCells - 1) * getSceneGridSize(scene) / 2 : 0;
+    const xPct = pctX(token.x + offset);
+    const yPct = pctY(token.y + offset);
+    const occupiedStyle = sharedSide && footprintCells > 1
+      ? `width:${sharedSide / width * 100}%;height:${sharedSide / height * 100}%;border-radius:8px`
+      : "";
     const stateClass = isDeadEnemyCombatEntry(entry) ? "dead" : displayText(entry.status, "ready").toLowerCase();
     const isCurrent = String(entry.entry_id || "") === String(current?.entry_id || "");
     const isTarget = latestTargetId && String(entry.entry_id || "") === String(latestTargetId);
@@ -7273,6 +7352,7 @@ function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
     const hiddenClass = token.hidden || (!canManage && !token.visible_to_players) ? "is-hidden" : "";
     const sideClass = getCombatSideClass(entry);
     const entryId = String(entry.entry_id || entry.id || "");
+    const carryingLight = sharedFootprints && canManage && safeArray(combat.scene_grid?.lights).some(src => src.carrier_id === entryId);
     const isVisionObserver = vision?.mode === "token" && entryId === String(visionObserverId || "");
     const visionResult = vision?.mode === "token" && !isVisionObserver ? vision.resultById.get(entryId) : null;
     if (!isVisionObserver && !canManage && (token.hidden || !token.visible_to_players)) return "";
@@ -7288,8 +7368,9 @@ function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
     return `
       <button class="master-runtime-map-token ${escapeHtml(sideClass)} ${escapeHtml(stateClass)} ${focusClass} ${hiddenClass} ${visionClass}"
         type="button"
-        style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;--master-token-size:${Math.min(74, 30 * footprintCells)}px"
-        title="${escapeHtml(entry.name || "Участник")} • ${isCurrent ? "текущий ход • " : ""}${isTarget ? "цель • " : ""}клетка X${escapeHtml(String(Math.round(token.x)))} Y${escapeHtml(String(Math.round(token.y)))} • размер ${footprintCells}×${footprintCells} • высота ${escapeHtml(String(token.z || 0))}"
+        style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;--master-token-size:${Math.min(74, 30 * footprintCells)}px;${occupiedStyle}"
+        data-footprint-cells="${footprintCells}"
+        title="${escapeHtml(entry.name || "Участник")} • ${isCurrent ? "текущий ход • " : ""}${isTarget ? "цель • " : ""}клетка X${escapeHtml(String(Math.round(token.x)))} Y${escapeHtml(String(Math.round(token.y)))} • размер ${footprintCells}×${footprintCells}${carryingLight ? " • несёт свет" : ""} • высота ${escapeHtml(String(token.z || 0))}"
         data-master-runtime-map-token-entry="${escapeHtml(entry.entry_id || "")}"
         data-master-runtime-focus-combatant="${escapeHtml(entry.entry_id || "")}">
         <span>${sceneTokenInitial(entry)}</span>
@@ -7304,8 +7385,8 @@ function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
     : "";
   return `
     <div class="master-runtime-scene-map ${compact ? "compact" : "full"} ${scene.grid_enabled ? "has-grid" : ""} ${!compact && canManage ? "is-board-editor" : ""} ${sharedVision || vision?.mode === "token" ? "is-token-vision" : "is-gm-vision"}" ${editorAttrs} ${bg}>
-      <svg class="master-runtime-scene-geometry-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        ${lightLayer}${darknessLayer}${obstacleLayer}${wallLayer}${draftLayer}
+      <svg class="master-runtime-scene-geometry-svg" ${sharedFootprints ? 'style="overflow:hidden"' : ""} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        ${sharedFootprints ? sharedLightingLayer(combat.lighting,width,height,canManage ? combat.scene_grid?.lights : []) : lightLayer}${darknessLayer}${sharedFootprints ? sharedSurfaceLayer(combat.scene_grid,width,height) + sharedElevationLayer(combat.scene_grid,width,height) + sharedRuneLayer(combat.scene_grid,width,height) + sharedDoorLayer(combat.scene_grid,width,height) : ""}${obstacleLayer}${wallLayer}${draftLayer}
       </svg>
       ${sharedVision ? renderSharedVisionMask(sharedVision, width, height) : renderGameBoardVisionOverlay(vision, scene)}
       ${sharedSteps.length ? `<div class="shared-map-steps" aria-label="Соседние клетки">
@@ -7321,7 +7402,7 @@ function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
       ${!compact ? `<div class="master-runtime-map-target-feedback" data-master-map-target-feedback role="status" hidden></div>` : ""}
       <div class="master-runtime-scene-map-meta">
         <strong>${escapeHtml(scene.map_name || "Карта сцены")}</strong>
-        <small>${escapeHtml(String(scene.grid_size_ft || 5))} фт. • ${escapeHtml(scene.light || "свет")} • ${vision?.mode === "token" ? `взгляд: ${escapeHtml(vision.observer?.name || "токен")}` : sharedVision ? "обзор персонажа" : "вид GM"}</small>
+        <small>${escapeHtml(String(scene.grid_size_ft || 5))} фт. • ${escapeHtml(sharedFootprints ? sharedLightNames[combat.scene_grid?.ambient_light || "bright"] : scene.light || "свет")} • ${vision?.mode === "token" ? `взгляд: ${escapeHtml(vision.observer?.name || "токен")}` : sharedVision ? "обзор персонажа" : "вид GM"}</small>
       </div>
       ${tokens || `<div class="master-runtime-scene-map-empty">Участники появятся здесь после старта боя.</div>`}
     </div>`;
@@ -7919,41 +8000,41 @@ function renderTableTabs(table = getActiveTable(), canManage = false) {
 function renderLobby() {
   return `
     <div class="master-runtime-lobby">
-      <section class="master-runtime-lobby-card master-runtime-lobby-card-main">
-        <div class="master-runtime-kicker">Лобби стола</div>
-        <h2>Создай стол или присоединись к кампании</h2>
-        <p>Выбери LSS-персонажа, собери партию и открой сцену. Мастер видит всё; игроки видят только разрешённый слой.</p>
+      <h2 class="master-runtime-lobby-title">Столы</h2>
+      <section class="master-runtime-lobby-card master-runtime-lobby-join">
+        <h3>Войти по коду</h3>
+        <div class="master-runtime-lobby-join-fields">
+          <input id="masterRuntimeJoinToken" aria-label="Код приглашения" value="${escapeHtml(MASTER_ROOM_STATE.joinToken)}" placeholder="Код приглашения">
+          <button class="btn btn-primary" type="button" data-master-runtime-action="join-table">Войти в стол</button>
+        </div>
+      </section>
+      <section class="master-runtime-lobby-card master-runtime-lobby-create">
+        <h3>Создать стол</h3>
         <div class="master-runtime-lobby-actions">
-          <button class="btn btn-primary" type="button" data-master-runtime-action="quick-create-table">Создать быстрый стол</button>
-          <button class="btn" type="button" data-master-runtime-action="toggle-create">Создать подробно</button>
+          <button class="btn btn-primary" type="button" data-master-runtime-action="quick-create-table">Быстрый стол</button>
+          <button class="btn" type="button" data-master-runtime-action="toggle-create" aria-expanded="${MASTER_ROOM_STATE.ui.createOpen}"${MASTER_ROOM_STATE.ui.createOpen ? ' aria-controls="masterRuntimeCreateDrawer"' : ""}>Настроить стол</button>
           ${getToken() ? `<details class="master-runtime-drawer">
-            <summary>Создать общий стол</summary>
+            <summary>Общий стол для партии</summary>
             <label>Название <input id="masterRuntimeSharedTitle" maxlength="120" placeholder="Например, Зал стражи"></label>
             <button class="btn btn-primary" type="button" data-master-runtime-action="create-shared-table">Создать</button>
           </details>` : ""}
         </div>
+      </section>
+      ${MASTER_ROOM_STATE.ui.createOpen ? renderCreateDrawer() : ""}
+      ${MASTER_ROOM_STATE.tables.length ? `
         <div class="master-runtime-lobby-tools">
-          <input class="master-runtime-lobby-search" id="masterRuntimeTableSearch" placeholder="Поиск по столам / кампании / коду" value="${escapeHtml(MASTER_ROOM_STATE.searchQuery || "")}">
+          <input class="master-runtime-lobby-search" id="masterRuntimeTableSearch" aria-label="Поиск столов" placeholder="Поиск по названию, кампании или коду" value="${escapeHtml(MASTER_ROOM_STATE.searchQuery || "")}">
           <button class="btn" type="button" data-master-runtime-action="clear-table-search">Сбросить</button>
         </div>
-      </section>
-      <section class="master-runtime-lobby-card">
-        <div class="master-runtime-kicker">Присоединиться</div>
-        <h3>Код стола</h3>
-        <input id="masterRuntimeJoinToken" value="${escapeHtml(MASTER_ROOM_STATE.joinToken)}" placeholder="Например: A7K2M9QX">
-        <button class="btn btn-primary" type="button" data-master-runtime-action="join-table">Войти в стол</button>
-      </section>
-      ${renderCreateDrawer()}
+      ` : ""}
       ${renderTableList(true)}
     </div>
   `;
 }
 
 function renderCreateDrawer() {
-  const open = MASTER_ROOM_STATE.ui.createOpen;
   return `
-    <details class="master-runtime-drawer" ${open ? "open" : ""}>
-      <summary>Создание стола</summary>
+    <section class="master-runtime-drawer" id="masterRuntimeCreateDrawer" aria-label="Настройки нового стола">
       <div class="master-runtime-form-grid">
         <label>Название стола<input id="masterRuntimeCreateTitle" placeholder="Подземелье Арканума"></label>
         <label>Кампания<input id="masterRuntimeCreateCampaign" placeholder="Тени Лираэля"></label>
@@ -7965,7 +8046,7 @@ function renderCreateDrawer() {
         <button class="btn btn-primary" type="button" data-master-runtime-action="create-table">Создать стол</button>
         <button class="btn" type="button" data-master-runtime-action="toggle-create">Скрыть</button>
       </div>
-    </details>
+    </section>
   `;
 }
 
@@ -7975,7 +8056,7 @@ function renderTableList(compact = false) {
   const tables = query
     ? allTables.filter((table) => [table.title, table.campaign, table.scene, table.token].some((value) => String(value || "").toLowerCase().includes(query)))
     : allTables;
-  if (!allTables.length) return `<div class="master-runtime-empty">Пока нет столов. Создай первый или введи код приглашения.</div>`;
+  if (!allTables.length) return `<div class="master-runtime-empty">Сохранённых столов пока нет.</div>`;
   if (!tables.length) return `<div class="master-runtime-empty">По этому поиску столы не найдены.</div>`;
   return `
     <section class="master-runtime-table-list ${compact ? "compact" : ""}">
@@ -9283,36 +9364,70 @@ function renderSharedAttackRows(options, targets, limit) {
   const weapons = options.map(({index,name,reach,normal_range,long_range}) =>
     `<option value="${index}">${escapeHtml(name)} · ${normal_range ? `${normal_range}/${long_range}` : reach} фт.</option>`
   ).join("");
-  const choices = targets.map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}</option>`).join("");
+  const choices = targets.map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}${entry.next_attack_advantage ? " · преимущество следующей атаки" : ""}${entry.paralyzed ? " · паралич" : ""}</option>`).join("");
   return Array.from({ length: limit }, (_, index) => `
     <div class="master-runtime-actions-row" data-shared-strike>
       <label>${limit > 1 ? `Атака ${index + 1}` : "Атака"} <select data-shared-attack-index>${weapons}</select></label>
       <label>Цель <select data-shared-attack-target>
         ${index ? '<option value="">Пропустить эту атаку</option>' : ''}${choices}
       </select></label>
+      <output class="shared-shot-info" data-shot-info hidden></output>
     </div>
   `).join("");
 }
 
-function renderSharedSpellTargets(entries, actor, mode, alliesOnly = true) {
-  return entries.filter((entry) => entry.scene_state && (mode === "heal" || (entry.hp_current !== 0 && !entry.down)) &&
-    (mode === "roll_buff" || (mode === "effect" && !alliesOnly) || (["effect", "heal"].includes(mode) ? entry.entry_type === actor?.entry_type : entry.entry_id !== actor?.entry_id)))
+function renderSharedSpellTargets(entries, actor, mode, alliesOnly = true, selfOnly = false, allowDowned = false, eligibleIds = null) {
+  return entries.filter((entry) => entry.scene_state && (!eligibleIds || eligibleIds.includes(entry.entry_id)) && (!selfOnly || entry.entry_id === actor?.entry_id) && (mode === "heal" || allowDowned || (entry.hp_current !== 0 && !entry.down)) &&
+    (mode === "projectiles" || mode === "roll_buff" || (mode === "effect" && !alliesOnly) || (["effect", "heal"].includes(mode) ? entry.entry_type === actor?.entry_type : entry.entry_id !== actor?.entry_id)))
     .sort((a, b) => ["effect", "heal", "roll_buff"].includes(mode) ? 0 :
       Number(a.entry_type === actor?.entry_type) - Number(b.entry_type === actor?.entry_type))
     .map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}${mode === "heal" && (entry.down || entry.hp_current === 0) ? " · 0 ХП" : ""}</option>`).join("");
 }
 
+function renderSharedReroll(result) {
+  const reroll = result?.reroll;
+  return reroll ? ` · ${escapeHtml(reroll.name)}: ${reroll.from} → ${reroll.to}` : "";
+}
+
 function renderSharedAttackResult(attack) {
+  const reroll = renderSharedReroll(attack);
+  if (attack.ground_control) return `${escapeHtml(attack.attack_name)} · сложная местность`;
+  if (attack.ground_escape) return `Освобождение · ${attack.total} против Сл ${attack.dc} · ${attack.saved ? "успех" : "провал"}`;
+  if (attack.area_damage) {
+    const details = safeArray(attack.area_outcomes).map(({name, saved, damage}) =>
+      `${escapeHtml(name)} · ${saved ? "спасбросок пройден" : "спасбросок провален"} · урон ${damage}`);
+    return `${escapeHtml(attack.attack_name)}${details.length ? ` · ${details.join(" / ")}` : ""}`;
+  }
+  if (attack.turned_creatures) {
+    return `${escapeHtml(attack.attack_name)}${Number.isInteger(attack.affected_count) ? ` · изгнано ${attack.affected_count}` : ""}`;
+  }
+  if (Array.isArray(attack.projectiles)) {
+    const targets = attack.projectiles.map(({name, count, damage, blocked}) =>
+      `${escapeHtml(name)} · снарядов ${count} · ${blocked ? "заблокированы" : `урон ${damage}`}`);
+    return `${escapeHtml(attack.attack_name)} · ${targets.join(" / ")}`;
+  }
   if (attack.moved_mark) return `${escapeHtml(attack.attack_name)} · метка перенесена`;
   if (attack.marked) return `${escapeHtml(attack.attack_name)} · преимущество на атаки по цели`;
+  if (attack.swim_check) {
+    return `Бурная вода · Атлетика ${attack.total} против Сл ${attack.dc} · ${attack.success ? "Удалось проплыть" : "Течение остановило движение"} · расход ${attack.cost} фт.`;
+  }
+  if (attack.climb_check) {
+    return `Атлетика ${attack.total} против Сл ${attack.dc} · ${attack.success ? "Переход выполнен" : "Не удалось зацепиться"} · расход ${attack.cost} фт.`;
+  }
+  if (attack.search_check) {
+    return `Поиск · Внимательность ${attack.total} · ${attack.found ? "Обнаружена позиция" : "Новых следов нет"}${reroll}`;
+  }
   if (attack.hide_check) {
-    return `Засада · Скрытность ${attack.total} · ${attack.hidden ? "удалось скрыться" : "противники заметили"}`;
+    return `Засада · Скрытность ${attack.total} · ${attack.hidden ? "удалось скрыться" : "противники заметили"}${reroll}`;
   }
   if (attack.first_aid) {
-    return `Первая помощь · Медицина ${attack.total} против Сл 10 · ${attack.saved ? "союзник стабилен" : "проверка провалена"}`;
+    return `Первая помощь · Медицина ${attack.total} против Сл 10 · ${attack.saved ? "союзник стабилен" : "проверка провалена"}${reroll}`;
   }
   if (Number.isInteger(attack.healing)) {
     return `${escapeHtml(attack.attack_name)} · восстановлено ${attack.healing} ХП${attack.raised ? " · пришёл в сознание" : ""}${Number.isInteger(attack.uses_remaining) ? ` · осталось использований ${attack.uses_remaining}` : ""}`;
+  }
+  if (attack.hp_max_bonus) {
+    return `${escapeHtml(attack.attack_name)} · +${attack.hp_max_bonus} к текущим и максимальным ХП · целей: ${attack.affected_count}`;
   }
   if (Number.isInteger(attack.affected_count)) {
     const saves = safeArray(attack.target_saves);
@@ -9322,16 +9437,28 @@ function renderSharedAttackResult(attack) {
   if (attack.effect_applied && !attack.damage && !attack.total) {
     return `${escapeHtml(attack.attack_name)} · эффект наложен на ${attack.effect_applied} р.`;
   }
+  if (attack.maneuver) {
+    const contest = Number.isInteger(attack.total) ? ` · ${attack.total} против ${attack.defense_total}` : "";
+    const movement = attack.maneuver === "shove_push" && attack.success
+      ? (attack.moved_ft ? ` · сдвиг ${attack.moved_ft} фт.` : " · путь перекрыт") : "";
+    return `${escapeHtml(attack.attack_name)} · ${attack.success ? "успех" : "неудача"}${contest}${movement}`;
+  }
   if (attack.skipped) return `${escapeHtml(attack.attack_name)} · ${attack.out_of_reach ? "цель вышла из досягаемости" : "цель уже выбыла"}`;
   if (typeof attack.saved === "boolean") {
-    return `${escapeHtml(attack.attack_name)} · спасбросок ${attack.saved ? "пройден" : "провален"} · ${attack.total} против Сл ${attack.dc} · урон ${attack.damage}${attack.cover_bonus ? ` · укрытие +${attack.cover_bonus} к спасброску` : ""}`;
+    return `${escapeHtml(attack.attack_name)} · спасбросок ${attack.saved ? "пройден" : "провален"} · ${attack.total} против Сл ${attack.dc} · урон ${attack.damage}${attack.cover_bonus ? ` · укрытие +${attack.cover_bonus} к спасброску` : ""}${attack.condition_applied === "paralyzed" ? " · паралич" : ""}${reroll}`;
   }
+  const nextAttackText = attack.grants_next_attack_advantage ? " · следующая атака по цели с преимуществом" :
+    attack.next_attack_advantage ? ` · израсходовано преимущество: ${escapeHtml(attack.next_attack_advantage)}` : "";
   const rollText = attack.advantage_cancelled ? " · преимущество и помеха отменились" :
     attack.roll_mode === "advantage" ? ` · преимущество${attack.ally_advantage ? ": союзник рядом с целью" : attack.hidden_advantage ? ": атака из засады" : attack.marked_advantage ? ": Обет вражды" : ""}` :
     attack.disadvantage ? ` · помеха: ${escapeHtml(attack.disadvantage)}` : "";
   const followup = attack.on_hit_save;
-  const saveText = followup ? ` · спасбросок ${followup.total} против Сл ${followup.dc}: ${followup.saved ? "успех" : "провал"}${followup.condition === "prone" ? " · цель сбита с ног" : ""}` : "";
+  const saveText = followup ? ` · спасбросок ${followup.total} против Сл ${followup.dc}: ${followup.saved ? "успех" : "провал"}${followup.condition === "prone" ? " · цель сбита с ног" : ""}${renderSharedReroll(followup)}` : "";
   const rollBonusText = attack.roll_bonus ? ` · поправка к броску ${attack.roll_bonus > 0 ? "+" : "−"}${Math.abs(attack.roll_bonus)}` : "";
+  const rider = attack.melee_hit_rider;
+  const riderText = !rider ? "" : ` · ${escapeHtml(rider.name)}: ${rider.damage} доп. урона` +
+    (rider.saved === true ? " · спасбросок пройден" : rider.saved === false ?
+      ` · спасбросок провален · толчок ${rider.moved_ft} фт.${rider.prone ? " · цель сбита с ног" : ""}` : "");
   const hand = attack.open_hand;
   const handText = !hand ? "" : hand.effect === "no_reactions" ? " · цель не может реагировать" :
     hand.saved ? ` · спасбросок ${hand.total} против Сл ${hand.dc} пройден` :
@@ -9341,7 +9468,10 @@ function renderSharedAttackResult(attack) {
   const smiteText = attack.smite_damage > 0 ? ` · Божественная кара +${attack.smite_damage} к броску урона излучением` : "";
   const surpriseText = attack.surprise_damage > 0 ? ` · внезапная атака +${attack.surprise_damage} к броску урона` : "";
   const extraText = attack.ally_hit_damage > 0 ? ` · от соседства +${attack.ally_hit_damage} к броску урона` : "";
-  return `${escapeHtml(attack.attack_name)} · ${attack.critical ? "Критическое попадание" : attack.hit ? "Попадание" : "Промах"} · бросок ${attack.total}${attack.hit ? ` · урон ${attack.damage}` : ""}${attack.cover_bonus ? ` · укрытие +${attack.cover_bonus} КД` : ""}${rollText}${extraText}${surpriseText}${smiteText}${markText}${colossusText}${saveText}${handText}${rollBonusText}`;
+  const reductionText = attack.damage_reduced > 0 ? ` · снижено на ${attack.damage_reduced}` : "";
+  const returnText = attack.projectile_return ? ` · ${renderSharedAttackResult(attack.projectile_return)}` :
+    attack.projectile_caught ? " · снаряд пойман" : "";
+  return `${escapeHtml(attack.attack_name)} · ${attack.critical ? "Критическое попадание" : attack.hit ? "Попадание" : "Промах"} · бросок ${attack.total}${attack.hit ? ` · урон ${attack.damage}` : ""}${attack.cover_bonus ? ` · укрытие +${attack.cover_bonus} КД` : ""}${reductionText}${returnText}${rollText}${extraText}${surpriseText}${smiteText}${markText}${colossusText}${saveText}${riderText}${handText}${rollBonusText}${reroll}${nextAttackText}`;
 }
 
 const SHARED_BESTIARY_STAT_OVERRIDES = {
@@ -9369,7 +9499,9 @@ function buildSharedBestiaryEnemy(entry) {
     const long = attack.targeting.range_long_ft || short;
     if (attack.attack_type !== "melee" && short > 0) {
       options.push({ ...base, name: attack.attack_type === "melee_or_ranged" ? `${base.name} (бросок)` : base.name,
-        attack_type: "ranged", range_ft: short, range_long_ft: long });
+        attack_type: "ranged", range_ft: short, range_long_ft: long,
+        catchable_projectile: attack.catchable_projectile ?? /^(?:(?:длинный|короткий) лук|(?:л[её]гкий|тяж[её]лый|ручной) арбалет|праща|дротик|кинжал|метательное копь[её]|longbow|shortbow|(?:light |heavy |hand )?crossbow|sling|dart|dagger|javelin)$/iu.test(attack.name.trim()),
+      });
     }
     return options;
   });
@@ -9389,8 +9521,13 @@ function buildSharedBestiaryEnemy(entry) {
   const walk = summary.speed_raw.match(/(?:^|[,;])\s*(\d+)\s*(?:фт\.?|фут(?:ов|а)?|feet|ft)/i);
   return {
     name: summary.name, hp_max: summary.hp, ac: summary.ac, initiative: summary.initiative, source: "bestiary",
-    enemy_ref: summary.id, creature_type: displayText(summary.type, "").slice(0, 80), speed_ft: walk ? Number(walk[1]) : summary.speed_raw ? 0 : 30,
+    swim_ft: Number(summary.speed_raw.match(/(?:плавание|плавает|swim)\s*:?\s*(\d+)/i)?.[1] || 0),
+    enemy_ref: summary.id, size: displayText(summary.size, "medium").slice(0, 60), creature_type: displayText(summary.type, "").slice(0, 80), speed_ft: walk ? Number(walk[1]) : summary.speed_raw ? 0 : 30,
     darkvision_ft: summary.senses_contract.darkvision_ft || statFallback?.darkvision_ft || 0, abilities: summary.abilities, attacks,
+    d20_rerolls: safeArray(entry.d20_rerolls),
+    zero_hp_guards: safeArray(entry.zero_hp_guards),
+    area_damage_actions: safeArray(entry.area_damage_actions),
+    damage_reactions: safeArray(entry.damage_reactions),
     attacks_per_action: sameKind ? 2 : 1, multiattack_same_kind: sameKind,
     bonus_disengage: [...summary.traits, ...summary.bonus_actions].some((action) =>
       /бонусным действием[^.!?]*отход/i.test(action.text)
@@ -9432,42 +9569,87 @@ function renderSharedResources(entry, blocked) {
   if (!entry?.turn_resources) return "";
   const turn = entry.turn_resources;
   const slots = safeArray(entry.spell_slots);
-  const pools = safeArray(entry.class_actions);
+  const pools = safeArray(entry.class_resources ?? entry.class_actions).filter(pool => pool.total != null && pool.remaining != null);
   const stateCell = (label, available, reaction = false) => `<div data-available="${available && (!blocked || reaction)}">
     <dt>${label}</dt><dd>${!available ? "Потрачено" : blocked && !reaction ? "Недоступно" : "Доступно"}</dd></div>`;
   return `<div class="shared-combat-resources" data-shared-resources>
     <dl class="shared-resource-grid">
       <div><dt>ХП</dt><dd>${entry.hp_current}/${entry.hp_max}${entry.temp_hp ? ` + ${entry.temp_hp} врем.` : ""}</dd></div>
+      ${entry.swim_ft ? `<div><dt>Плавание</dt><dd>${turn.swim_remaining || 0} фт.</dd></div>` : ""}
       <div><dt>Движение</dt><dd>${blocked ? "Недоступно" : `${turn.movement_remaining ?? 0} фт.`}</dd></div>
       ${stateCell("Действие", turn.action_available)}
       ${stateCell("Бонусное", turn.bonus_action_available)}
       ${stateCell("Реакция", turn.reaction_available && !safeArray(entry.condition_keys).includes("surprised") &&
-        entry.hp_current > 0 && !safeArray(entry.debuffs).some((effect) => effect.mechanic === "no_reactions"), true)}
+        entry.hp_current > 0 && !safeArray(entry.debuffs).some((effect) => ["no_reactions", "turned"].includes(effect.mechanic)), true)}
     </dl>
     ${slots.length || pools.length ? `<dl class="shared-resource-grid shared-resource-pools">
       ${slots.map((slot) => `<div><dt>Ячейки · круг ${slot.level}</dt><dd>${slot.remaining}/${slot.total}</dd></div>`).join("")}
-      ${pools.map((pool) => `<div><dt>${escapeHtml(pool.id === "flurry_of_blows" ? "Ки" : pool.id === "vow_of_enmity" ? "Божественный канал" : pool.name)}</dt><dd>${pool.remaining}/${pool.total}</dd></div>`).join("")}
+      ${pools.map((pool) => `<div data-shared-resource="${escapeHtml(pool.id)}"><dt>${escapeHtml(pool.id === "flurry_of_blows" ? "Ки" : pool.id === "vow_of_enmity" ? "Божественный канал" : pool.name)}</dt><dd>${pool.remaining}/${pool.total}</dd></div>`).join("")}
     </dl>` : ""}
   </div>`;
 }
 
-function findSharedMapRoute(grid, entries, actor, destination) {
+function sharedFootprintFits(grid, actor, x, y) {
+  const edge = (getCombatEntryFootprintCells(actor) - 1) * grid.grid_size_ft;
+  return x >= 0 && y >= 0 && x + edge <= grid.width && y + edge <= grid.height;
+}
+
+function sharedFootprintOccupied(entries, actor, x, y, step) {
+  const extent = (getCombatEntryFootprintCells(actor) - 1) * step;
+  return entries.some((entry) => {
+    if (entry.entry_id === actor.entry_id || !entry.scene_state) return false;
+    const point = entry.scene_state;
+    const otherExtent = (getCombatEntryFootprintCells(entry) - 1) * step;
+    return Math.max(point.x - x - extent, x - point.x - otherExtent,
+      point.y - y - extent, y - point.y - otherExtent,
+      Math.abs((point.z || 0) - (actor.scene_state.z || 0))) < step;
+  });
+}
+
+function findSharedMapRoute(grid, entries, actor, destination, dragged = null, stationary = null) {
   const size = grid.grid_size_ft;
   const origin = actor.scene_state;
-  const range = actor.turn_resources.movement_remaining || 0;
+  const walking = actor.turn_resources.movement_remaining || 0;
+  const swimming = actor.turn_resources.swim_remaining || 0;
+  const range = Math.max(walking, swimming);
   const key = (x, y) => `${x}:${y}`;
   const start = [Math.round(origin.x / size), Math.round(origin.y / size)];
   const [goalX, goalY] = destination;
-  const inside = (x, y) => x >= 0 && y >= 0 && x * size <= grid.width && y * size <= grid.height;
+  const inside = (x, y) => sharedFootprintFits(grid, actor, x * size, y * size);
   const estimate = (x, y) => (Math.abs(goalX - x) + Math.abs(goalY - y)) * size;
   if (!inside(goalX, goalY) || estimate(...start) > range || !estimate(...start)) return null;
-  const occupied = entries.filter((entry) => entry.entry_id !== actor.entry_id &&
-    Math.abs((entry.scene_state.z || 0) - (origin.z || 0)) < size).map((entry) => entry.scene_state);
+  const side = getCombatEntryFootprintCells(actor);
   const walls = safeArray(grid.walls).filter((wall) => wall.blocks_movement);
   const difficult = new Set(safeArray(grid.difficult_cells).map(([x,y]) => key(x,y)));
-  const blocked = new Set(safeArray(grid.blocked_edges).flatMap(([from,to]) => [
+  const blocked = new Set([...safeArray(grid.blocked_edges), ...safeArray(grid.doors).filter(d=>d.state!=="open").map(d=>[d.a,d.b])].flatMap(([from,to]) => [
     `${key(...from)}/${key(...to)}`, `${key(...to)}/${key(...from)}`,
   ]));
+  const crossesWall = (fromX, fromY, toX, toY) =>
+    blocked.has(`${key(fromX, fromY)}/${key(toX, toY)}`) ||
+    walls.some((wall) => fromX !== toX ? wall.x1 === wall.x2 &&
+      Math.min(fromX, toX) * size < wall.x1 && wall.x1 < Math.max(fromX, toX) * size &&
+      Math.min(wall.y1, wall.y2) <= toY * size && toY * size <= Math.max(wall.y1, wall.y2) :
+      wall.y1 === wall.y2 && Math.min(fromY, toY) * size < wall.y1 && wall.y1 < Math.max(fromY, toY) * size &&
+      Math.min(wall.x1, wall.x2) <= toX * size && toX * size <= Math.max(wall.x1, wall.x2));
+  const footprintOffsets = Array.from({ length: side * side }, (_, i) => [i % side, Math.floor(i / side)]);
+  const obstacles = dragged ? entries.filter(e => e.entry_id !== actor.entry_id && e.entry_id !== dragged.entry_id) : entries;
+  const bodies = [{entry: actor, ox: 0, oy: 0}];
+  if (dragged) bodies.push({entry: dragged, ox: (dragged.scene_state.x - origin.x) / size,
+    oy: (dragged.scene_state.y - origin.y) / size});
+  function blockedBody({entry, ox, oy}, x, y, dx, dy) {
+    x += ox;
+    y += oy;
+    if (!sharedFootprintFits(grid, entry, x * size, y * size) ||
+        sharedFootprintOccupied(obstacles, entry, x * size, y * size, size)) return true;
+    const width = getCombatEntryFootprintCells(entry);
+    for (let i = 0; i < width; i++) for (let j = 0; j < width; j++) {
+      const u = x + i, v = y + j;
+      if (crossesWall(u - dx, v - dy, u, v) ||
+          (i + 1 < width && crossesWall(u, v, u + 1, v)) ||
+          (j + 1 < width && crossesWall(u, v, u, v + 1))) return true;
+    }
+    return false;
+  }
   const queue = [{ x: start[0], y: start[1], cost: 0, priority: estimate(...start), previous: null }];
   const best = new Map([[key(...start), 0]]);
   while (queue.length && best.size <= 8192) {
@@ -9485,21 +9667,64 @@ function findSharedMapRoute(grid, entries, actor, destination) {
       const x = current.x + dx;
       const y = current.y + dy;
       const next = key(x,y);
-      const cost = current.cost + size * (difficult.has(next) ? 2 : 1);
+      const surfaces = footprintOffsets.map(([ox,oy]) => grid.surfaces?.[[x+ox,y+oy].join(",")]);
+      const deep = surfaces.some(type => type === "water" || type === "rapids");
+      const hardTerrain = surfaces.some(type => type === "mud" || type === "shallows") || footprintOffsets.some(([ox, oy]) => difficult.has(key(x + ox, y + oy)));
+      const level = (a,b) => Math.max(...footprintOffsets.map(([i,j]) => grid.elevations?.[[a+i,b+j].join(",")] || 0));
+      const rise = level(x,y) - level(current.x,current.y);
+      if (rise && safeArray(grid.climbs).some(edge => edge.kind === "rough" &&
+        [edge.a,edge.b].every(([a,b]) => (a===x && b===y) || (a===current.x && b===current.y)))) continue;
+      if (rise > 5 || ((stationary || dragged) && rise) || (rise <= -10 && (x !== goalX || y !== goalY))) continue;
+      const baseCost = current.cost + size * (hardTerrain ? 2 : 1) + Math.max(0,rise);
+      const native = deep && baseCost <= swimming;
+      const cost = baseCost + (deep && !native ? size : 0);
+      if (cost > (native ? swimming : walking)) continue;
       const priority = cost + estimate(x,y);
       if (!inside(x,y) || priority > range || cost >= (best.get(next) ?? Infinity)) continue;
-      if (blocked.has(`${key(current.x,current.y)}/${next}`) ||
-          occupied.some((point) => Math.abs(point.x - x * size) < size && Math.abs(point.y - y * size) < size)) continue;
-      if (walls.some((wall) => dx !== 0 ? wall.x1 === wall.x2 &&
-          Math.min(current.x,x) * size < wall.x1 && wall.x1 < Math.max(current.x,x) * size &&
-          Math.min(wall.y1,wall.y2) <= y * size && y * size <= Math.max(wall.y1,wall.y2) :
-        wall.y1 === wall.y2 && Math.min(current.y,y) * size < wall.y1 && wall.y1 < Math.max(current.y,y) * size &&
-          Math.min(wall.x1,wall.x2) <= x * size && x * size <= Math.max(wall.x1,wall.x2))) continue;
+      if (stationary) {
+        const point = stationary.scene_state;
+        const reach = 5 / size;
+        const other = getCombatEntryFootprintCells(stationary);
+        if (Math.max(point.x / size - x - side + 1, x - point.x / size - other + 1,
+          point.y / size - y - side + 1, y - point.y / size - other + 1) > reach) continue;
+      }
+      if (bodies.some(body => blockedBody(body, x, y, dx, dy))) continue;
       best.set(next, cost);
       queue.push({x,y,cost,priority,direction,previous:current});
     }
   }
   return null;
+}
+
+const checkModes = {normal:"Обычный бросок",advantage:"Преимущество",disadvantage:"Помеха"};
+function renderAbilityChecks(state,gm,locked) {
+  const request = state.ability_check;
+  if (request) {
+    const rows = Object.entries(request.results).map(([id,result]) => {
+      const row = state.entries.find(e => e.entry_id === id);
+      const label = escapeHtml(row?.name || "Участник выбыл");
+      if (!result) return `<div><span>${label}</span>
+        ${row && (!gm || row.entry_type === "enemy") ? `<button class="btn btn-primary" type="button" data-shared-command="check-roll" data-check-id="${escapeHtml(id)}" ${locked?"disabled":""}>Бросить к20</button>` : "<small>Ожидание</small>"}</div>`;
+      return `<div><span>${label}</span><span>${result.rolls.length>1 ? "["+result.rolls.join(", ")+"] → " : ""}${result.natural} ${result.modifier>=0?"+":"−"} ${Math.abs(result.modifier)} = <b>${result.total}</b> · ${result.success?"Успех":"Провал"}${result.reroll ? " · переброс" : ""}</span></div>`;
+    }).join("");
+    return `<section class="shared-checks" aria-label="Проверка" aria-live="polite">
+      <strong>${escapeHtml(request.label)} · Сл ${request.dc}</strong> · ${checkModes[request.mode]}
+      ${rows}
+      ${gm ? `<button class="btn" type="button" data-shared-command="check-close" ${locked?"disabled":""}>${Object.values(request.results).includes(null)?"Отменить запрос":"Закрыть проверку"}</button>` : ""}
+    </section>`;
+  }
+  if (!gm || locked || !state.check_catalog) return "";
+  const {stats,skills} = state.check_catalog;
+  return `<details class="shared-checks"><summary>Запросить проверку</summary>
+    <div><label>Навык<select data-check-skill><option value="">Без навыка</option>
+      ${Object.entries(skills).map(([id,[label]])=>`<option value="${id}">${label}</option>`).join("")}</select></label>
+    <label>Характеристика<select data-check-stat>${Object.entries(stats).map(([id,label])=>`<option value="${id}">${label}</option>`).join("")}</select></label>
+    <label>Сложность<input type="number" min="1" max="50" value="15" required data-check-dc></label>
+    <label>Бросок<select data-check-mode>${Object.entries(checkModes).map(([id,label])=>`<option value="${id}">${label}</option>`).join("")}</select></label></div>
+    <div>${state.entries.filter(e=>e.hp_current>0).map(e=>`<label><input type="checkbox" data-check-target value="${escapeHtml(e.entry_id)}"> ${escapeHtml(e.name)}</label>`).join("")}</div>
+    <button class="btn" type="button" data-shared-command="check-request">Запросить бросок</button>
+    <small data-check-error role="status"></small>
+  </details>`;
 }
 
 function renderSharedCombat(root, table) {
@@ -9534,36 +9759,51 @@ function renderSharedCombat(root, table) {
     .sort((a, b) => Number(a.entry_type === active?.entry_type) - Number(b.entry_type === active?.entry_type));
   const approachTargets = active?.bonus_approach ? attackTargets.filter((entry) => entry.entry_type !== active.entry_type && !entry.down && !entry.scene_state.hidden) : [];
   const approachRemaining = active?.turn_resources?.approach_remaining || 0;
-  const attackOptions = safeArray(state.attack_options);
+  const maneuverNames = { grapple: "Захват", shove_prone: "Сбить с ног", shove_push: "Оттолкнуть" };
+  const attackOptions = [
+    ...safeArray(state.attack_options),
+    ...safeArray(state.maneuver_options).map((id) => ({ index: id, name: maneuverNames[id], reach: 5 })),
+  ];
   const attackResult = state.last_shared_attack;
   const spells = safeArray(state.spell_options);
   const classActions = safeArray(state.class_action_options);
   const firstSpell = spells.find((spell) => spell.available && (!spell.level || spell.remaining > 0));
   const ownEntry = canManage ? active : state.entries.find((entry) => ownMember && String(entry.membership_id) === String(ownMember.id));
+  const grappleControls = safeArray(state.grapple_controls);
+  const controlledIds = new Set(safeArray(state.entries).filter((entry) => canManage || entry.entry_id === ownEntry?.entry_id)
+    .map((entry) => entry.entry_id));
+  const managedGrapples = grappleControls.filter((grapple) => controlledIds.has(grapple.holder_id));
+  const escapeGrapples = grappleControls.filter((grapple) => canActNow && grapple.target_id === active?.entry_id);
   const layOnHands = classActions.find((feature) => feature.id === "lay_on_hands");
+  const allocationFeature = classActions.find((feature) => feature.allocation);
+  const savedAllocation = table.sharedHealingAllocation;
+  const allocationValues = savedAllocation && allocationFeature && savedAllocation.actorId === active?.entry_id && savedAllocation.featureId === allocationFeature.id
+    ? savedAllocation.amounts : {};
   const vow = classActions.find((feature) => feature.id === "vow_of_enmity");
   const flurry = classActions.find((feature) => feature.id === "flurry_of_blows");
-  const flurryTargets = flurry?.available ? attackTargets.filter((entry) => active.scene_state &&
-      ["x", "y", "z"].every((axis) => Math.abs((entry.scene_state[axis] || 0) - (active.scene_state[axis] || 0)) <= 5))
-    .map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}</option>`).join("") : "";
-  const vowTargets = vow ? attackTargets.filter((entry) => active.scene_state && !entry.down && entry.hp_current !== 0 &&
-    !entry.scene_state.hidden && ["x", "y", "z"].every((axis) => Math.abs((entry.scene_state[axis] || 0) - (active.scene_state[axis] || 0)) <= 10))
-    .map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}</option>`).join("") : "";
+  const featureChoices = feature => attackTargets.slice().sort((a,b) =>
+    Number(Boolean(actionHint(a,feature)?.blocked)) - Number(Boolean(actionHint(b,feature)?.blocked)))
+    .map(entry => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}</option>`).join("");
+  const flurryTargets = flurry?.available ? featureChoices(flurry) : "";
+  const vowTargets = vow ? featureChoices(vow) : "";
   const aidTargets = state.entries.filter((entry) => entry.scene_state && active?.scene_state &&
     entry.entry_id !== active.entry_id && entry.entry_type === active.entry_type &&
     (entry.dying || (entry.hp_current === 0 && !["stable", "dead", "killed", "defeated"].includes(entry.status))) &&
     ["x", "y", "z"].every((axis) => Math.abs((entry.scene_state[axis] || 0) - (active.scene_state[axis] || 0)) <= 5));
   const healingTargets = layOnHands ? renderSharedSpellTargets(state.entries, active, "heal") : "";
-  const spellTargets = renderSharedSpellTargets(state.entries, active, firstSpell?.mode, firstSpell?.effect_allies_only);
+  const spellTargets = renderSharedSpellTargets(state.entries, active, firstSpell?.mode, firstSpell?.effect_allies_only, firstSpell?.self_only, firstSpell?.allow_downed, firstSpell?.eligible_target_ids);
   const visibleBuffs = safeArray(ownEntry?.buffs).filter((effect) => effect.mechanic === "ac_bonus");
   const inspected = canManage ? state.entries.find((entry) => entry.entry_id === table.sharedInspectedEntryId) || active : null;
   const mapEntries = new Map(mapCombat.entries.map((entry) => [entry.entry_id, entry]));
   if (!mapEntries.has(table.sharedMapTargetId)) table.sharedMapTargetId = null;
   const spellTargetPlan = table.sharedSpellTargetPlan;
   if (spellTargetPlan) {
-    spellTargetPlan.ids = spellTargetPlan.ids.filter((id) => mapEntries.has(id));
+    spellTargetPlan.ids = spellTargetPlan.projectiles
+      ? spellTargetPlan.ids.map((id) => mapEntries.has(id) ? id : "")
+      : spellTargetPlan.ids.filter((id) => mapEntries.has(id));
     if (spellTargetPlan.actorId !== active?.entry_id) table.sharedSpellTargetPlan = null;
   }
+  const turned = safeArray(active?.debuffs).some((effect) => effect.mechanic === "turned");
   const canActNow = canMove && !conditions.some((key) => ["incapacitated", "unconscious", "paralyzed", "stunned", "petrified", "dead"].includes(key));
   const lastEvents = canManage ? safeArray(state.log).filter((event) => event.text && !["turn", "round"].includes(event.type)).slice(-8).reverse() : [];
   const openPanels = table.sharedOpenPanels || (table.sharedOpenPanels = {});
@@ -9578,18 +9818,25 @@ function renderSharedCombat(root, table) {
   const mapHeight = Math.max(1, safeNumber(mapCombat.scene.height, 80));
   const cellSize = Math.max(1, safeNumber(mapCombat.scene.grid_size_ft, 5));
   const mapPosition = active?.scene_state;
+  const dragLink = managedGrapples.find(g => g.holder_id === active?.entry_id);
+  const held = dragLink && mapCombat.entries.find(e => e.entry_id === dragLink.target_id && e.scene_state);
+  const dragged = dragLink?.drag ? held : null;
+  const stationary = dragged ? null : held;
+  const jumpDistance = Math.min(active?.turn_resources?.jump_range || 0, active?.turn_resources?.movement_remaining || 0);
+  const canJump = !dragLink && canActNow && state.scene_grid?.movement_rules === "basic_grid" && mapPosition &&
+    !conditions.includes("prone") && jumpDistance >= cellSize;
   const blockingMovement = ["prone", "grappled", "restrained", "slowed", "hasted", "difficult_terrain"];
   const sharedSteps = canActNow && state.scene_grid?.movement_rules === "basic_grid" && mapPosition &&
-    !conditions.some((key) => blockingMovement.includes(key)) && (active.turn_resources?.movement_remaining || 0) >= cellSize ?
+    !conditions.some((key) => blockingMovement.includes(key)) && Math.max(active.turn_resources?.movement_remaining || 0,active.turn_resources?.swim_remaining || 0) >= cellSize ?
     [["n", "север", 0, -1], ["w", "запад", -1, 0], ["e", "восток", 1, 0], ["s", "юг", 0, 1]]
       .map(([direction, label, dx, dy]) => ({ direction, label, x: mapPosition.x + dx * cellSize, y: mapPosition.y + dy * cellSize }))
-      .filter(({x,y}) => x >= 0 && x <= mapWidth && y >= 0 && y <= mapHeight)
-      .filter(({x,y}) => !mapCombat.entries.some((entry) => entry.entry_id !== active.entry_id &&
-        Math.abs(entry.scene_state.x - x) < cellSize && Math.abs(entry.scene_state.y - y) < cellSize &&
-        Math.abs((entry.scene_state.z || 0) - (mapPosition.z || 0)) < cellSize)) : [];
+      .filter(({x,y}) => sharedFootprintFits(state.scene_grid, active, x, y) &&
+        (held || Object.keys(state.scene_grid.surfaces || {}).length ? findSharedMapRoute(state.scene_grid, mapCombat.entries, active, [x / cellSize, y / cellSize], dragged, stationary)?.steps.length === 1 :
+          !sharedFootprintOccupied(mapCombat.entries, active, x, y, cellSize))) : [];
   const dashboardHeader = state.active ? `
     <div class="shared-initiative-heading"><strong>Раунд ${state.round}</strong>
       <span>${active ? `Ходит ${escapeHtml(active.name)}` : "Ход невидимого участника"}</span>
+      <button class="btn shared-combat-section-link" type="button" data-shared-section-link="actions">К действиям</button>
     </div>
     ${renderSharedInitiative(state.entries, { canManage, activeId: active?.entry_id, ownId: canManage ? null : ownEntry?.entry_id, inspectedId: inspected?.entry_id })}
   ` : "";
@@ -9605,11 +9852,12 @@ function renderSharedCombat(root, table) {
         <span>${escapeHtml(table.title)}</span>
         <button class="btn" type="button" data-shared-command="lobby">К столам</button>
       </div>
+      ${state.active ? renderAbilityChecks(state,canManage,Boolean(pending || smite || defense)) : ""}
       ${state.active ? dashboardHeader : `<p>Код приглашения <strong data-shared-invite>${escapeHtml(table.token)}</strong>
         · Участников за столом: ${escapeHtml(String(state.members_count))}</p>
         ${canManage ? `<div class="master-runtime-actions-row">
-          ${state.entries.some((entry) => safeArray(entry.class_actions).some((row) => row.reset_on === "short_rest" && row.remaining < row.total)) ? `<button class="btn" type="button" data-shared-command="class-rest">Короткий отдых · классовые заряды</button>` : ""}
-          ${state.entries.some((entry) => safeArray(entry.class_actions).some((row) => row.id === "lay_on_hands" && row.remaining < row.total)) ? `<button class="btn" type="button" data-shared-command="class-long-rest">Долгий отдых · классовые заряды</button>` : ""}
+          ${state.entries.some((entry) => safeArray(entry.class_resources ?? entry.class_actions).some((row) => row.reset_on === "short_rest" && row.remaining < row.total)) ? `<button class="btn" type="button" data-shared-command="class-rest">Короткий отдых · восстановить запасы</button>` : ""}
+          ${state.entries.some((entry) => safeArray(entry.class_resources ?? entry.class_actions).some((row) => row.reset_on === "long_rest" && row.remaining < row.total)) ? `<button class="btn" type="button" data-shared-command="class-long-rest">Долгий отдых · восстановить запасы</button>` : ""}
           <button class="btn btn-primary" type="button" data-shared-command="start" ${state.members_count > 1 ? "" : "disabled"}>Начать бой</button>
           <label>Противник <input data-shared-enemy-name maxlength="120" placeholder="Имя"></label>
           <button class="btn" type="button" data-shared-command="add-enemy">Добавить противника</button>
@@ -9625,30 +9873,139 @@ function renderSharedCombat(root, table) {
         ${state.members_count <= 1 ? "<p>Пригласи игрока по коду, чтобы начать бой.</p>" : ""}` : "<p>Мастер готовит бой.</p>"}`}
     </section>
     ${state.active ? `<div class="shared-combat-layout">
-      <section class="master-runtime-panel shared-combat-map" aria-label="Карта боя"
-        style="--shared-map-ratio: ${mapWidth} / ${mapHeight}; --shared-cell-x: ${cellSize / mapWidth * 100}%; --shared-cell-y: ${cellSize / mapHeight * 100}%">
+      <section class="master-runtime-panel shared-combat-map" aria-label="Карта боя" data-shared-section="map" tabindex="-1"
+        style="--shared-map-ratio: ${mapWidth / mapHeight}; --shared-cell-x: ${cellSize / mapWidth * 100}%; --shared-cell-y: ${cellSize / mapHeight * 100}%">
         ${canManage && lastEvents.length ? `
           <details class="shared-gm-log" data-shared-disclosure="log" data-shared-combat-log ${gmPanel("log")}>
             <summary><strong>Журнал боя</strong><span>${escapeHtml(lastEvents[0].text)}</span></summary>
             <ol>${lastEvents.map((event) => `<li>${escapeHtml(event.text)}</li>`).join("")}</ol>
           </details>` : ""}
-        ${renderCombatSceneMap(mapCombat, { compact: true, canManage, vision: null, sharedVision: state.vision, sharedSteps })}
-        ${sharedSteps.length ? `
-          <p class="shared-map-move-hint">Соседняя клетка — шаг. Дальняя — предпросмотр пути.</p>
+        ${canManage && !pending && !smite && !defense ? `
+          <div class="shared-light-tools">
+            <label>Свет <select data-light-tool>
+              <option value="">Обычный режим</option>
+              <option value="5,10">Свеча · 5 / 10 фт.</option>
+              <option value="20,40">Факел · 20 / 40 фт.</option>
+              <option value="30,60">Фонарь · 30 / 60 фт.</option>
+              <option value="remove">Убрать источник</option>
+            </select></label>
+            <label>Куда <select data-light-binding>
+              <option value="cell">На клетку</option>
+              <option value="carrier">На персонажа</option>
+            </select></label>
+            <label>Рельеф <select data-height-tool>
+              <option value="">Не менять</option>
+              <optgroup label="Двери">
+                <option value="door-closed">Закрытая дверь</option>
+                <option value="door-locked">Запертая дверь · Сл 15</option>
+                <option value="door-open">Открытая дверь</option>
+                <option value="door-clear">Убрать дверь</option>
+              </optgroup>
+              <optgroup label="Ловушки">
+                <option value="rune-fire">Руна огня · 2d6</option>
+                <option value="rune-cold">Руна холода · 2d6</option>
+                <option value="rune-clear">Убрать руну</option>
+              </optgroup>
+              <optgroup label="Поверхность">
+                ${Object.entries(surfaceTypes).map(([id,[name]])=>`<option value="${id}">${name}</option>`).join("")}
+                <option value="dry">Убрать поверхность</option>
+              </optgroup>
+              <option value="ladder">Лестница</option>
+              <option value="rough">Сложное лазание · Сл 15</option>
+              <option value="clear">Убрать переход</option>
+              ${[20,15,10,5,0,-5,-10,-15,-20].map(z => `<option value="${z}">${z>0?"+":""}${z} фт.</option>`).join("")}
+            </select></label>
+            <label data-key-choice hidden>Ключ из ЛСС
+              <select data-key-item style="max-width:min(240px,70vw)">
+                <option value="">Без ключа</option>
+                ${safeArray(state.door_keys).map((item,i)=>`<option value="${i}">${escapeHtml(item.label)}</option>`).join("")}
+              </select>
+            </label>
+            <small data-light-help role="status">Источников · ${safeArray(state.scene_grid?.lights).length}</small>
+          </div>` : ""}
+        ${state.pack?.grant?.length ? `<details><summary>Выдать предмет в ЛСС</summary>
+          <div class="master-runtime-actions-row">
+            <select aria-label="Получатель" data-pack-grant>${state.pack.grant.map((t,i)=>`<option value="${i}">${escapeHtml(t.name)}</option>`).join("")}</select>
+            <input data-pack-name maxlength="100" placeholder="Название предмета" aria-label="Название предмета">
+            <button type="button" class="btn" data-shared-command="grant-item">Выдать</button>
+          </div></details>` : ""}
+        ${canActNow && !turned && state.pack?.items?.length && state.pack?.targets?.length ? `<details><summary>Передать предмет · ${active.turn_resources.object_interaction_available?"взаимодействие":"действие"}</summary>
+          <div class="master-runtime-actions-row">
+            <select style="max-width:min(240px,70vw)" aria-label="Вся стопка" data-pack-item>${state.pack.items.map((t,i)=>`<option value="${i}">${escapeHtml(t.name)}</option>`).join("")}</select>
+            <select aria-label="Кому передать" data-pack-target>${state.pack.targets.map((t,i)=>`<option value="${i}">${escapeHtml(t.name)}</option>`).join("")}</select>
+            <button type="button" class="btn" data-shared-command="pass-item" ${active.turn_resources.object_interaction_available||active.turn_resources.action_available?"":"disabled"}>Передать целиком</button>
+          </div></details>` : ""}
+        ${canActNow && !turned && mapPosition ? `
+          <div class="shared-risk-bar">
+            <button type="button" class="btn" aria-pressed="false" data-risk-toggle>Риск обнаружения</button>
+            <small data-risk-status role="status"></small>
+          </div>` : ""}
+        ${renderCombatSceneMap(mapCombat, { compact: true, canManage, vision: null, sharedFootprints: true, sharedVision: state.vision, sharedSteps })}
+        ${canActNow && !turned ? safeArray(state.door_options).map(({a,b,state:status,key,tools},index)=>{
+          const control = (method,label,check=false)=>{
+            const action = check || !active.turn_resources.object_interaction_available;
+            return `<button type="button" class="btn" data-shared-command="door" data-method="${method}" data-door-index="${index}" ${action&&!active.turn_resources.action_available?"disabled":""}>${label} · ${action?"действие":"взаимодействие"}</button>`;
+          };
+          return `<div class="master-runtime-actions-row"><small>Дверь · ${a.join(",")} ↔ ${b.join(",")}</small>
+            ${key ? control("key","Открыть ключом") : ""}
+            ${tools!==undefined ? control("tools",`Вскрыть · Ловкость +${tools} за владение`,true) : ""}
+            ${control("default",status==="locked"?"Выломать · Сила":status==="open"?"Закрыть":"Открыть",status==="locked")}</div>`;
+        }).join("") : ""}
+        ${safeArray(state.trap_events).map(event=>`<div role="status" data-rune-result>${escapeHtml(event.text)}</div>`).join("")}
+        ${canActNow ? safeArray(state.disarm_options).map(cell=>`<button type="button" class="btn" data-shared-command="disarm" data-cell="${cell}" ${active.turn_resources.action_available ? "" : "disabled"}>
+          Обезвредить · ${state.scene_grid.traps[cell].kind === "cold" ? "холод" : "огонь"} (${cell}) · действие</button>`).join("") : ""}
+        ${canActNow && !turned && !conditions.includes("prone") && state.climb_choices?.length ? `
+          <div class="master-runtime-actions-row" data-climb-options>
+            ${state.climb_choices.map(({direction,ladder,rise,cost,dc}) => `
+              <button type="button" class="btn" data-shared-command="climb" data-climb-dir="${direction}"
+                ${cost > active.turn_resources.movement_remaining ? "disabled" : ""}>
+                ${({n:"Север",s:"Юг",e:"Восток",w:"Запад"})[direction]} · ${ladder ? "Лестница" : rise>0 ? "Подъём" : "Спуск"}
+                ${rise>0?"+":""}${rise} фт. · расход ${cost} фт.${dc ? " · Атлетика Сл "+dc : ""}
+              </button>`).join("")}
+          </div>` : ""}
+        ${sharedSteps.length || canJump ? `
+          ${sharedSteps.length ? '<p class="shared-map-move-hint">Соседняя клетка — шаг. Дальняя — предпросмотр пути.</p>' : ""}
+          ${canJump ? `<button type="button" class="btn" data-shared-jump-mode aria-pressed="false">Прыжок · до ${jumpDistance} фт.</button>` : ""}
           <div class="shared-route-controls" data-shared-route-controls hidden>
             <span data-shared-route-summary role="status"></span>
             <button type="button" class="btn" data-shared-command="follow-route">Пройти маршрут</button>
             <button type="button" class="btn" data-shared-command="clear-route">Убрать</button>
           </div>` : ""}
-        <div class="shared-map-selection" role="status" data-shared-map-selection hidden></div>
+        ${canActNow && (classActions.some((feature) => feature.area) || spells.some((spell) => spell.ground_square_ft)) ? `
+          <div class="shared-route-controls" data-shared-area-controls hidden>
+            <span data-shared-area-status role="status"></span>
+            <button type="button" class="btn" data-shared-command="class-action" data-shared-area-confirm disabled>Применить область</button>
+            <button type="button" class="btn" data-shared-area-cancel>Отмена</button>
+          </div>` : ""}
+        <div class="shared-map-selection" role="status" data-shared-map-selection hidden></div><output class="shared-shot-info" data-map-shot hidden></output>
       </section>
       <aside class="shared-combat-sidebar">
-        <section class="master-runtime-panel shared-combat-actions" aria-label="${canManage ? "Управление ходом" : "Мой персонаж"}">
+        <section class="master-runtime-panel shared-combat-actions" data-shared-section="actions" tabindex="-1" aria-label="${canManage ? "Управление ходом" : "Мой персонаж"}">
           <div class="shared-combat-actor"><div>
             <small>${canManage ? (active?.entry_type === "enemy" ? "Ход противника" : "Ход игрока") : "Мой персонаж"}</small>
             <strong>${escapeHtml(ownEntry?.name || "Ход другого участника")}</strong>
-          </div>${canManage && canEndTurn ? endTurnButton : ownEntry ? renderAvatar(ownEntry.portrait_url, ownEntry.name, "shared-actor-portrait") : ""}</div>
+          </div>
+          <div class="shared-combat-actor-controls">
+            ${!canManage && ownEntry ? renderAvatar(ownEntry.portrait_url, ownEntry.name, "shared-actor-portrait") : ""}
+            ${canEndTurn ? endTurnButton : canManage && ownEntry ? renderAvatar(ownEntry.portrait_url, ownEntry.name, "shared-actor-portrait") : ""}
+          </div></div>
+          <button class="btn shared-combat-section-link" type="button" data-shared-section-link="map">К карте</button>
           ${renderSharedResources(ownEntry, !canActNow)}
+          ${dragLink && canActNow ? `<small>${dragged ? "Цель движется вместе с вами" : "Цель стоит на месте. Оставайтесь в пределах 5 фт."}</small>
+            <button type="button" class="btn" data-shared-command="grapple-mode"
+              data-grapple-target="${escapeHtml(dragLink.target_id)}" data-grapple-holder="${escapeHtml(dragLink.holder_id)}">
+              ${dragged ? "Оставить цель на месте" : "Тащить с собой"}</button>` : ""}
+          ${managedGrapples.map((grapple) => `<button class="btn" type="button" data-shared-command="grapple-release"
+            data-grapple-target="${escapeHtml(grapple.target_id)}" data-grapple-holder="${escapeHtml(grapple.holder_id)}">Отпустить · ${escapeHtml(grapple.target_name)}</button>`).join("")}
+          ${active?.turn_resources?.action_available ? escapeGrapples.map((grapple) => `
+            <div class="master-runtime-actions-row">
+              <strong>Вырваться · ${escapeHtml(grapple.holder_name)}</strong>
+              <button class="btn" type="button" data-shared-command="grapple-escape" data-grapple-skill="athletics"
+                data-grapple-target="${escapeHtml(grapple.holder_id)}">Атлетика · действие</button>
+              <button class="btn" type="button" data-shared-command="grapple-escape" data-grapple-skill="acrobatics"
+                data-grapple-target="${escapeHtml(grapple.holder_id)}">Акробатика · действие</button>
+            </div>`).join("") : ""}
+
           ${canManage && table.sharedInspectedEntryId ? inspectedSummary : ""}
           ${surprised && canControlTurn ? '<p role="status">Застигнут врасплох · заверши ход</p>' :
             !canControlTurn && !canManage ? '<p class="master-runtime-muted">Ожидание своего хода</p>' :
@@ -9660,16 +10017,21 @@ function renderSharedCombat(root, table) {
         </div>
         ${canManage ? `<details class="shared-gm-maneuvers" data-shared-disclosure="maneuvers" ${gmPanel("maneuvers")}><summary>Манёвры</summary>
           <div class="master-runtime-actions-row">` : ""}
+        ${active.turn_resources?.action_available && safeArray(active.debuffs).some((effect) => effect.escape_check)
+          ? '<button class="btn" type="button" data-shared-command="escape">Освободиться · действие</button>' : ""}
         ${active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="dash">Рывок · действие</button>' : ""}
-        ${active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="hide">Засада · действие</button>' : ""}
-        ${active.bonus_hide && active.turn_resources?.bonus_action_available ? '<button class="btn" type="button" data-shared-command="bonus-hide">Засада · бонусное действие</button>' : ""}
-        ${conditions.includes("disengaged") ? '<span role="status">Отход до конца хода</span>' : `
+        ${turned ? '<span role="status">Изгнание · двигайся от источника</span>' : ""}
+        ${turned && active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="dodge">Уклонение · если путь закрыт</button>' : ""}
+        ${!turned && active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="hide">Засада · действие</button>' : ""}
+        ${!turned && active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="search" title="Внимательность против Скрытности. Отметка на карте не даёт прямой видимости.">Поиск · действие</button>' : ""}
+        ${!turned && active.bonus_hide && active.turn_resources?.bonus_action_available ? '<button class="btn" type="button" data-shared-command="bonus-hide">Засада · бонусное действие</button>' : ""}
+        ${turned ? "" : conditions.includes("disengaged") ? '<span role="status">Отход до конца хода</span>' : `
           ${active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="disengage">Отход · действие</button>' : ""}
           ${active.bonus_disengage && active.turn_resources?.bonus_action_available ? '<button class="btn" type="button" data-shared-command="bonus-disengage">Отход · бонусное действие</button>' : ""}
         `}
         ${canManage ? "</div></details>" : ""}
       </div>` : ""}
-      ${canActNow && !prone && active.bonus_approach ? `<div class="master-runtime-actions-row" aria-label="Бонусное сближение">
+      ${canActNow && !turned && !prone && active.bonus_approach ? `<div class="master-runtime-actions-row" aria-label="Бонусное сближение">
         ${approachRemaining > 0 ? `
           <span>Сближение · ${approachRemaining} фт.</span>
           ${[["n", "Север"], ["w", "Запад"], ["e", "Восток"], ["s", "Юг"]].map(([value, label]) =>
@@ -9681,12 +10043,12 @@ function renderSharedCombat(root, table) {
           <button class="btn" type="button" data-shared-command="approach">Сближение · бонусное действие</button>
         ` : ""}
       </div>` : ""}
-      ${canActNow && active.turn_resources?.action_available && attackOptions.length && attackTargets.length ? `
+      ${canActNow && !turned && active.turn_resources?.action_available && attackOptions.length && attackTargets.length ? `
         <div aria-label="Атака оружием">
           ${renderSharedAttackRows(attackOptions, attackTargets, state.attack_limit || 1)}
           <button class="btn btn-primary" type="button" data-shared-command="basic-attack">${state.attack_limit > 1 ? "Выполнить серию" : "Атаковать"}</button>
         </div>` : ""}
-      ${canActNow && classActions.length ? `<div class="master-runtime-actions-row" aria-label="Классовые способности">
+      ${canActNow && !turned && classActions.length ? `<div class="master-runtime-actions-row" aria-label="Классовые способности">
         ${layOnHands ? `<label>Союзник <select data-shared-heal-target>${healingTargets}</select></label>
           <label>ХП <input data-shared-heal-points type="number" min="1" max="${layOnHands.remaining}" value="1"></label>` : ""}
         ${vow && vowTargets ? `<label>Цель Обета вражды <select data-shared-vow-target>${vowTargets}</select></label>` : ""}
@@ -9697,30 +10059,49 @@ function renderSharedCombat(root, table) {
              <option value="push:5">Толчок 5 фт.</option><option value="push:10">Толчок 10 фт.</option>
              <option value="push:15">Толчок 15 фт.</option><option value="no_reactions">Запретить реакции</option>
            </select></label>` : ""}`).join("") : ""}
-        ${classActions.map((feature) => `<button class="btn" type="button" data-shared-command="class-action" data-feature-id="${escapeHtml(feature.id)}"
+        ${classActions.filter((feature) => !feature.allocation).map((feature) => `<button class="btn" type="button"
+          ${feature.area ? "data-shared-area-start" : 'data-shared-command="class-action"'} data-feature-id="${escapeHtml(feature.id)}"
           ${feature.available && (!feature.targeted || ({ vow_of_enmity: vowTargets, flurry_of_blows: flurryTargets, lay_on_hands: healingTargets }[feature.id])) ? "" : "disabled"}>${escapeHtml(feature.name)} · ${feature.remaining}/${feature.total}</button>`).join("")}
       </div>` : ""}
-      ${canActNow && spells.length ? `
+      ${canActNow && !turned && allocationFeature ? `
+        <details data-shared-disclosure="healing-allocation" data-shared-healing-allocation ${gmPanel("healing-allocation")}>
+          <summary>${escapeHtml(allocationFeature.name)} · ${allocationFeature.remaining}/${allocationFeature.total}</summary>
+          ${allocationFeature.allocation.targets.length ? `
+            <div class="master-runtime-actions-row">
+              ${allocationFeature.allocation.targets.map(({id, name, max_amount}) => `
+                <label>${escapeHtml(name)}<input type="number" step="1" min="0"
+                  max="${max_amount ?? allocationFeature.allocation.budget}"
+                  value="${escapeHtml(String(allocationValues[id] || ""))}" placeholder="0"
+                  data-shared-healing-amount="${escapeHtml(id)}" aria-label="ХП · ${escapeHtml(name)}"></label>`).join("")}
+              <span role="status" data-shared-healing-budget></span>
+              <button type="button" class="btn" data-shared-command="class-action" data-shared-healing-submit
+                data-feature-id="${escapeHtml(allocationFeature.id)}" disabled>Распределить лечение</button>
+            </div>` : '<p>Нет доступных целей для лечения.</p>'}
+        </details>` : ""}
+      ${canActNow && !turned && spells.length ? `
         <div class="master-runtime-actions-row" aria-label="Заклинания">
           <label>Заклинание <select data-shared-spell-index>
-            ${spells.map(({index,name,level,range_ft,remaining,mode,available,cost,target_limit,effect_allies_only}) => `
-              <option value="${index}" data-spell-mode="${mode}" data-effect-allies-only="${effect_allies_only !== false}" data-target-limit="${target_limit}" ${!available || (level && !remaining) ? "disabled" : ""}>${escapeHtml(name)} · ${range_ft} фт. · ${cost === "bonus_action" ? "бонусное действие" : "действие"} · ${level ? `круг ${level}, ячеек ${remaining}` : "заговор"}</option>
+            ${spells.map(({index,name,level,range_ft,remaining,mode,available,cost,target_limit,effect_allies_only,self_only,allow_downed,eligible_target_ids,ground_square_ft}) => `
+              <option value="${index}" data-spell-mode="${mode}" data-effect-allies-only="${effect_allies_only !== false}" data-spell-ground="${ground_square_ft || 0}" data-spell-self-only="${Boolean(self_only)}" data-spell-allow-downed="${Boolean(allow_downed)}" data-spell-eligible="${escapeHtml(JSON.stringify(eligible_target_ids ?? null))}" data-target-limit="${target_limit}" ${!available || (level && !remaining) ? "disabled" : ""}>${escapeHtml(name)} · ${range_ft} фт. · ${cost === "bonus_action" ? "бонусное действие" : "действие"} · ${level ? `круг ${level}, ячеек ${remaining}` : "заговор"}</option>
             `).join("")}
           </select></label>
           <label><span data-shared-spell-target-label>${firstSpell?.target_limit > 1 ? `Цели · до ${firstSpell.target_limit}` : "Цель"}</span>
             <select data-shared-spell-target ${firstSpell?.target_limit > 1 ? 'multiple size="4"' : ""}>
             ${spellTargets}
           </select></label>
+          <div class="master-runtime-actions-row" data-shared-projectiles hidden></div>
+          <output class="shared-shot-info" data-cast-info hidden></output>
+          <button type="button" class="btn" data-shared-ground-mode hidden>Выбрать область</button>
           <button class="btn btn-primary" type="button" data-shared-command="cast" ${firstSpell && spellTargets && firstSpell.target_limit <= 1 ? "" : "disabled"}>Сотворить</button>
         </div>` : ""}
-      ${canActNow && active.turn_resources?.action_available && aidTargets.length ? `
+      ${canActNow && !turned && active.turn_resources?.action_available && aidTargets.length ? `
         <div class="master-runtime-actions-row">
           <label>Умирающий союзник <select data-shared-first-aid-target>
             ${aidTargets.map((entry) => `<option value="${escapeHtml(entry.entry_id)}">${escapeHtml(entry.name)}</option>`).join("")}
           </select></label>
           <button class="btn" type="button" data-shared-command="stabilize">Первая помощь · действие</button>
         </div>` : ""}
-      ${canActNow && state.can_move_mark && renderSharedSpellTargets(state.entries, active, "mark") ? `
+      ${canActNow && !turned && state.can_move_mark && renderSharedSpellTargets(state.entries, active, "mark") ? `
         <div class="master-runtime-actions-row">
           <label>Новая цель метки <select data-shared-move-mark>${renderSharedSpellTargets(state.entries, active, "mark")}</select></label>
           <button class="btn" type="button" data-shared-command="move-mark">Перенести метку · бонусное действие</button>
@@ -9734,12 +10115,32 @@ function renderSharedCombat(root, table) {
       ${[...safeArray(ownEntry?.buffs), ...safeArray(ownEntry?.debuffs)]
         .filter((effect) => effect.mechanic === "attack_save_bonus")
         .map((effect) => `<p>${escapeHtml(effect.name)} · ${effect.sign === -1 ? "−" : "+"}1к${effect.die} к атакам и спасброскам</p>`).join("")}
+      ${safeArray(ownEntry?.buffs).some((effect) => effect.mechanic === "dodge") ? '<p>Уклонение · до начала следующего хода</p>' : ""}
       ${visibleBuffs.map((effect) => `<p data-shared-timed-effect>${escapeHtml(effect.name)} · +${escapeHtml(String(effect.amount))} КД · ${escapeHtml(String(effect.remaining_rounds))} р.</p>`).join("")}
       ${defense ? defense.waiting ? '<p role="status">Ожидается защитная реакция.</p>' : `
         <div class="master-runtime-actions-row" role="status" data-shared-defense>
-          <span>${canManage ? `Попадание по цели «${escapeHtml(defense.target_name)}»` : "По тебе попали"} · +${defense.ac_bonus} КД до начала следующего хода</span>
+          ${defense.kind === "maneuver_contest" ? `
+          <span>${escapeHtml(defense.name)} · ${escapeHtml(defense.target_name)}</span>
+          <button class="btn" type="button" data-shared-command="contest-athletics">Атлетика</button>
+          <button class="btn" type="button" data-shared-command="contest-acrobatics">Акробатика</button>` : defense.kind === "projectile_return" ? `
+          <span>Снаряд пойман</span>
+          <label>Цель <select data-shared-projectile-return-target>
+            ${safeArray(defense.targets).map((target) => `<option value="${escapeHtml(target.id)}">${escapeHtml(target.name)} · ${target.distance} фт.</option>`).join("")}
+          </select></label>
+          <button class="btn" type="button" data-shared-command="return-projectile">Бросить · 1 Ки</button>
+          <button class="btn" type="button" data-shared-command="no-defense">Пропустить</button>` : defense.kind === "attack_reduction" ? `
+          <span>${canManage ? `Дальнобойное попадание по цели «${escapeHtml(defense.target_name)}»` : "По тебе попали дальнобойным оружием"}</span>
+          <button class="btn" type="button" data-shared-command="defend">${escapeHtml(defense.name)} · реакция</button>
+          <button class="btn" type="button" data-shared-command="no-defense">Принять удар</button>` : defense.kind === "damage_reaction" ? `
+          <span>${canManage ? `Ответная реакция · ${escapeHtml(defense.target_name)}` : "Ответить на полученный урон?"}</span>
+          <button class="btn" type="button" data-shared-command="defend">${escapeHtml(defense.name)} · реакция, заряд</button>
+          <button class="btn" type="button" data-shared-command="no-defense">Пропустить</button>` : `
+          <span>${defense.incoming_spell ? escapeHtml(defense.incoming_spell) :
+            canManage ? `Попадание по цели «${escapeHtml(defense.target_name)}»` : "По тебе попали"}
+            ${defense.incoming_spell ? ` · ${escapeHtml(defense.name)} блокирует снаряды по этой цели` : ""}
+            · +${defense.ac_bonus} КД до начала следующего хода</span>
           <button class="btn" type="button" data-shared-command="defend">${escapeHtml(defense.name)} · реакция, ячейка ${defense.level}-го круга</button>
-          <button class="btn" type="button" data-shared-command="no-defense">Принять удар</button>
+          <button class="btn" type="button" data-shared-command="no-defense">Принять удар</button>`}
         </div>` : ""}
       ${smite ? smite.waiting ? '<p role="status">Ожидается решение по попаданию.</p>' : `
         <div class="master-runtime-actions-row" role="status">
@@ -9753,7 +10154,6 @@ function renderSharedCombat(root, table) {
       ${!smite && !defense && attackResult ? `<div data-shared-attack-result role="status">
         ${safeArray(attackResult.strikes || [attackResult]).map((attack) => `<p>${renderSharedAttackResult(attack)}${Number.isInteger(attack.slot_remaining) ? ` · осталось ячеек этого круга: ${attack.slot_remaining}` : ""}</p>`).join("")}
       </div>` : ""}
-      ${!canManage && canEndTurn ? endTurnButton : ""}
     </section>
     ${canManage && !pending && !smite && !defense ? `<details class="master-runtime-panel shared-gm-settings" data-shared-vision-settings
       data-shared-disclosure="settings" ${gmPanel("settings")}>
@@ -9781,6 +10181,13 @@ function renderSharedCombat(root, table) {
     </div>` : ""}
   </div>`;
 
+  root.querySelectorAll("[data-shared-section-link]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const section = root.querySelector(`[data-shared-section="${button.dataset.sharedSectionLink}"]`);
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: "start" });
+    });
+  });
   const initiative = root.querySelector("[data-shared-initiative]");
   const currentCard = initiative?.querySelector('[aria-current="step"]');
   if (currentCard && initiative.scrollWidth > initiative.clientWidth) {
@@ -9799,23 +10206,80 @@ function renderSharedCombat(root, table) {
   root.querySelectorAll("[data-shared-disclosure]").forEach((details) => {
     details.addEventListener("toggle", () => { openPanels[details.dataset.sharedDisclosure] = details.open; });
   });
+  const allocationPanel = root.querySelector("[data-shared-healing-allocation]");
+  const allocationInputs = Array.from(allocationPanel?.querySelectorAll("[data-shared-healing-amount]") || []);
+  const allocationSubmit = allocationPanel?.querySelector("[data-shared-healing-submit]");
+  const healingAllocations = () => allocationInputs.map((input) => ({
+    target_entry_id: input.dataset.sharedHealingAmount, amount: Number(input.value),
+  })).filter((row) => row.amount > 0);
+  const updateAllocation = () => {
+    if (!allocationSubmit) return;
+    const amounts = healingAllocations();
+    const spent = amounts.reduce((total, row) => total + row.amount, 0);
+    const budget = allocationFeature.allocation.budget;
+    allocationPanel.querySelector("[data-shared-healing-budget]").textContent = `Распределено ${spent} из ${budget} ХП`;
+    allocationSubmit.disabled = !allocationFeature.available || !spent || spent > budget ||
+      allocationInputs.some((input) => !input.validity.valid);
+    table.sharedHealingAllocation = { actorId: active.entry_id, featureId: allocationFeature.id,
+      amounts: Object.fromEntries(amounts.map((row) => [row.target_entry_id, row.amount])) };
+  };
+  allocationInputs.forEach((input) => input.addEventListener("input", updateAllocation));
+  updateAllocation();
+  let mapAction = null;
   const spellPicker = root.querySelector("[data-shared-spell-index]");
   const spellTargetPicker = root.querySelector("[data-shared-spell-target]");
+  const projectileTargets = root.querySelector("[data-shared-projectiles]");
+  const picksProjectiles = () => spellPicker?.selectedOptions[0]?.dataset.spellMode === "projectiles";
+  const projectilePickers = () => Array.from(projectileTargets?.querySelectorAll("select") || []);
+  const selectedSpellTargets = () => picksProjectiles()
+    ? projectilePickers().map((picker) => picker.value)
+    : Array.from(spellTargetPicker.selectedOptions, (option) => option.value);
   const updateCastButton = () => {
     const option = spellPicker.selectedOptions[0];
-    const count = spellTargetPicker.selectedOptions.length;
-    root.querySelector('[data-shared-command="cast"]').disabled =
-      !option || option.disabled || count < 1 || count > Number(option.dataset.targetLimit);
+    const ground = Number(option?.dataset.spellGround || 0) > 0;
+    const groundButton = root.querySelector("[data-shared-ground-mode]");
+    const castButton = root.querySelector('[data-shared-command="cast"]:not([data-shared-area-confirm])');
+    groundButton.hidden = !ground;
+    groundButton.disabled = !option || option.disabled;
+    castButton.hidden = ground;
+    spellTargetPicker.closest("label").hidden = ground || picksProjectiles();
+    const count = selectedSpellTargets().filter(Boolean).length;
+    const limit = Number(option?.dataset.targetLimit);
+    const spell = spells.find(item => String(item.index) === option?.value);
+    const hints = ground || !spell ? [] : [...new Set(selectedSpellTargets().filter(Boolean))]
+      .map(id => actionHint(mapEntries.get(id), spell)).filter(Boolean);
+    const blocked = hints.some(hint => hint.blocked);
+    const labels = hints.map(hint => hint.text);
+    if (!ground && picksProjectiles() && count !== limit) labels.push(`Назначено снарядов ${count} из ${limit}`);
+    if (!ground && !picksProjectiles() && count > limit) labels.push(`Выберите не больше ${limit} целей`);
+    showShot(root.querySelector("[data-cast-info]"), labels.length ? {blocked:blocked || count > limit,text:labels.join(" • ")} : null);
+    castButton.disabled =
+      blocked || ground || !option || option.disabled || count < 1 || count > limit || (picksProjectiles() && count !== limit);
   };
+  function renderProjectilePickers() {
+    if (!projectileTargets) return;
+    const show = picksProjectiles();
+    projectileTargets.hidden = !show;
+    spellTargetPicker.closest("label").hidden = show;
+    projectileTargets.innerHTML = show ? Array.from(
+      { length: Number(spellPicker.selectedOptions[0].dataset.targetLimit) },
+      (_, index) => `<label>Снаряд ${index + 1}<select data-shared-projectile-target>
+        <option value="">Выбери цель</option>${spellTargetPicker.innerHTML}</select></label>`
+    ).join("") : "";
+    for (const picker of projectilePickers()) picker.addEventListener("change", rememberSpellTargets);
+  }
   spellPicker?.addEventListener("change", () => {
     const option = spellPicker.selectedOptions[0];
+    mapAction = spells.find(item => String(item.index) === option?.value);
     const limit = Number(option?.dataset.targetLimit || 1);
     spellTargetPicker.multiple = limit > 1;
     spellTargetPicker.size = limit > 1 ? 4 : 1;
     root.querySelector("[data-shared-spell-target-label]").textContent = limit > 1 ? `Цели · до ${limit}` : "Цель";
-    spellTargetPicker.innerHTML = renderSharedSpellTargets(state.entries, active, option?.dataset.spellMode, option?.dataset.effectAlliesOnly !== "false");
+    spellTargetPicker.innerHTML = renderSharedSpellTargets(state.entries, active, option?.dataset.spellMode, option?.dataset.effectAlliesOnly !== "false", option?.dataset.spellSelfOnly === "true", option?.dataset.spellAllowDowned === "true", JSON.parse(option?.dataset.spellEligible || "null"));
+    renderProjectilePickers();
     restoreSpellTargets();
     updateCastButton();
+    updateTargetHighlight();
   });
   const primaryAttack = root.querySelector("[data-shared-attack-target]");
   const tokenButtons = Array.from(root.querySelectorAll(".shared-combat-map [data-master-runtime-map-token-entry]"));
@@ -9831,7 +10295,7 @@ function renderSharedCombat(root, table) {
   const rememberSpellTargets = () => {
     table.sharedSpellTargetPlan = {
       actorId: active?.entry_id, spellIndex: spellPicker.value,
-      ids: Array.from(spellTargetPicker.selectedOptions, (option) => option.value),
+      ids: selectedSpellTargets(), projectiles: picksProjectiles(),
     };
     updateCastButton();
     updateTargetHighlight();
@@ -9840,7 +10304,9 @@ function renderSharedCombat(root, table) {
     if (!spellTargetPicker) return;
     const saved = table.sharedSpellTargetPlan;
     if (saved && saved.actorId === active?.entry_id && saved.spellIndex === spellPicker.value) {
-      if (spellTargetPicker.multiple) {
+      if (picksProjectiles()) {
+        projectilePickers().forEach((picker, index) => setTarget(picker, saved.ids[index]));
+      } else if (spellTargetPicker.multiple) {
         for (const option of spellTargetPicker.options) option.selected = saved.ids.includes(option.value);
       } else {
         setTarget(spellTargetPicker, saved.ids[0]);
@@ -9849,10 +10315,115 @@ function renderSharedCombat(root, table) {
       setTarget(spellTargetPicker, table.sharedMapTargetId);
     }
   }
+  const strikes = Array.from(root.querySelectorAll("[data-shared-strike]"));
+  function actionHint(entry, action) {
+    const preview = entry?.attack_preview;
+    if (!preview) return null;
+    const healing = action.mode === "heal" || action.id === "lay_on_hands";
+    let reason = "";
+    if (preview.blocked) reason = preview.blocked === "full" ? "Полное укрытие" : "Цель не видна";
+    else if (healing && !preview.healable) reason = "Лечение недоступно";
+    else if (preview.dead) reason = "Цель погибла";
+    else if (action.id === "vow_of_enmity" && !preview.conscious) reason = "Цель без сознания";
+    else if (preview.distance > action.range_ft) reason = `Вне дальности · предел ${action.range_ft} фт.`;
+    const parts = [entry.name];
+    if (preview.distance != null) parts.push(preview.distance ? preview.distance + " фт." : "На себя");
+    if (reason) parts.push(reason);
+    else if (preview.cover && (action.cover_applies || action.id === "flurry_of_blows"))
+      parts.push(`Укрытие +${preview.cover} к ${action.cover_applies === "dex" ? "спасброску Ловкости" : "КД"}`);
+    return {blocked:Boolean(reason),text:parts.join(" · ")};
+  }
+  const featurePickers = [[layOnHands,"[data-shared-heal-target]"],[vow,"[data-shared-vow-target]"],
+    [flurry,"[data-shared-flurry-target]"]].filter(([feature]) => feature);
+  function refreshFeatureHints() {
+    for (const [feature, selector] of featurePickers) {
+      const pickers = Array.from(root.querySelectorAll(selector));
+      const button = root.querySelector(`[data-feature-id="${feature.id}"]`);
+      if (!button || !pickers.length) continue;
+      const hints = [...new Set(pickers.map(picker => picker.value))]
+        .map(id => actionHint(mapEntries.get(id),feature)).filter(Boolean);
+      let output = button.previousElementSibling;
+      if (!output?.hasAttribute("data-feature-hint")) {
+        output = document.createElement("output");
+        output.className = "shared-shot-info";
+        output.dataset.featureHint = feature.id;
+        button.before(output);
+      }
+      const blocked = hints.some(hint => hint.blocked);
+      showShot(output, hints.length ? {blocked,text:feature.name + " · " + hints.map(hint => hint.text).join(" • ")} : null);
+      button.disabled = !feature.available || blocked;
+    }
+  }
+  for (const [feature,selector] of featurePickers) root.querySelectorAll(selector).forEach(p => p.addEventListener("change", () => {
+    mapAction = feature;
+    table.sharedMapTargetId = p.value;
+    updateTargetHighlight();
+  }));
+  function refreshMapHint() {
+    if (!mapAction) return;
+    const node = root.querySelector("[data-map-shot]");
+    const id = table.sharedMapTargetId;
+    const entry = mapEntries.get(id);
+    if (!entry || mapAction.ground_square_ft) return showShot(node,null);
+    const picker = mapAction.mode ? spellTargetPicker :
+      root.querySelector(featurePickers.find(([feature]) => feature === mapAction)[1]);
+    const hint = findTargetOption(picker,id) ? actionHint(entry,mapAction) :
+      {blocked:true,text:entry.name + " · Недопустимая цель"};
+    showShot(node,hint && {...hint,text:mapAction.name + " · " + hint.text});
+  }
+  function shotInfo(id, option) {
+    if (id === active?.entry_id) return null;
+    const preview = mapEntries.get(id)?.attack_preview;
+    if (!preview || !option) return null;
+    if (preview.blocked) return {blocked:true, text:preview.blocked === "full" ? "Полное укрытие" : "Цель не видна"};
+    const maneuver = Object.hasOwn(maneuverNames, option.index);
+    const limit = option.normal_range ? option.long_range : option.reach;
+    const tooFar = preview.distance > limit;
+    const tooBig = maneuver && !preview.maneuver_size_ok;
+    const parts = [option.name, preview.distance + " фт."];
+    if (!maneuver) parts.push(preview.cover ? "Укрытие +" + preview.cover + " к КД" : "Без укрытия");
+    if (tooFar) parts.push("Вне дальности · предел " + limit + " фт.");
+    else if (tooBig) parts.push("Цель слишком крупная");
+    else if (option.normal_range && preview.distance > option.normal_range) parts.push("Помеха из-за дальности");
+    return {text:parts.join(" · "), blocked:tooFar || tooBig};
+  }
+  function showShot(node, info) {
+    if (!node) return;
+    node.hidden = !info;
+    node.textContent = info?.text || "";
+    node.classList.toggle("is-blocked", Boolean(info?.blocked));
+  }
+  function refreshShots() {
+    let blocked = false;
+    strikes.forEach((row, i) => {
+      const value = row.querySelector("[data-shared-attack-index]").value;
+      const option = attackOptions.find(item => String(item.index) === value);
+      const info = shotInfo(row.querySelector("[data-shared-attack-target]").value, option);
+      showShot(row.querySelector("[data-shot-info]"), info);
+      if (info?.blocked) blocked = true;
+      if (!i) {
+        showShot(root.querySelector("[data-map-shot]"), shotInfo(table.sharedMapTargetId, option));
+        for (const token of tokenButtons) {
+          const hint = shotInfo(token.dataset.masterRuntimeMapTokenEntry, option);
+          if (!token.dataset.originalTitle) token.dataset.originalTitle = token.title || "Участник";
+          token.title = [token.dataset.originalTitle, hint?.text].filter(Boolean).join(" — ");
+        }
+      }
+    });
+    const button = root.querySelector('[data-shared-command="basic-attack"]');
+    if (button) button.disabled = blocked;
+  }
+  strikes.forEach(row => row.addEventListener("change", () => {
+    mapAction = null;
+    refreshShots();
+  }));
   function updateTargetHighlight() {
+    refreshShots();
+    refreshFeatureHints();
+    refreshMapHint();
     const marked = new Set([table.sharedMapTargetId]);
-    if (spellTargetPicker?.multiple) {
-      for (const option of spellTargetPicker.selectedOptions) marked.add(option.value);
+    if (picksProjectiles() || spellTargetPicker?.multiple) {
+      for (const id of selectedSpellTargets()) if (id) marked.add(id);
     }
     for (const button of tokenButtons) {
       const id = button.dataset.masterRuntimeMapTokenEntry;
@@ -9868,7 +10439,25 @@ function renderSharedCombat(root, table) {
   }
   function selectMapTarget(id) {
     if (!mapEntries.has(id)) return;
+    const allocationInput = allocationPanel?.open && allocationInputs.find((input) => input.dataset.sharedHealingAmount === id);
+    if (allocationInput) {
+      table.sharedMapTargetId = id;
+      allocationInput.focus();
+      updateTargetHighlight();
+      return;
+    }
     const spellOption = findTargetOption(spellTargetPicker, id);
+    if (spellOption && picksProjectiles()) {
+      const picker = projectilePickers().find((select) => !select.value);
+      if (!picker) {
+        showToast("Все снаряды назначены. Цель можно поменять в списке снаряда.");
+        return;
+      }
+      picker.value = id;
+      table.sharedMapTargetId = id;
+      rememberSpellTargets();
+      return;
+    }
     if (spellOption && spellTargetPicker.multiple) {
       const limit = Number(spellPicker.selectedOptions[0]?.dataset.targetLimit || 1);
       if (!spellOption.selected && spellTargetPicker.selectedOptions.length >= limit) {
@@ -9897,6 +10486,7 @@ function renderSharedCombat(root, table) {
       spellPicker.dispatchEvent(new Event("change"));
     }
   }
+  renderProjectilePickers();
   restoreSpellTargets();
   if (spellTargetPicker) updateCastButton();
   updateTargetHighlight();
@@ -9908,12 +10498,70 @@ function renderSharedCombat(root, table) {
     updateTargetHighlight();
   });
   spellTargetPicker?.addEventListener("change", () => {
+    mapAction = spells.find(item => String(item.index) === spellPicker.value);
     table.sharedMapTargetId = spellTargetPicker.multiple ? null : spellTargetPicker.value;
     rememberSpellTargets();
   });
 
   const sceneMap = root.querySelector(".shared-combat-map .master-runtime-scene-map");
+  const riskToggle = root.querySelector("[data-risk-toggle]");
+  const riskKey = active && JSON.stringify([state.round,active.entry_id]);
+  if (table.riskKey !== riskKey) table.riskKey = null;
+  if (sceneMap && riskToggle) {
+    const status = root.querySelector("[data-risk-status]");
+    let generation = 0;
+    async function setRisk(enabled) {
+      const current = ++generation;
+      table.riskKey = enabled ? riskKey : null;
+      riskToggle.setAttribute("aria-pressed", String(enabled));
+      sceneMap.querySelector("[data-risk-layer]")?.remove();
+      status.textContent = enabled ? "Проверяю обзор…" : "";
+      if (!enabled) return;
+      try {
+        const result = await apiWrite(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat/stealth-preview`,
+          {expected_revision: state.revision}, ["POST"]);
+        if (generation !== current || !riskToggle.isConnected) return;
+        if (!Array.isArray(result?.cells)) throw new Error();
+        const layer = document.createElementNS("http://www.w3.org/2000/svg","svg");
+        layer.setAttribute("viewBox",`0 0 ${mapWidth} ${mapHeight}`);
+        layer.setAttribute("preserveAspectRatio","none");
+        layer.setAttribute("aria-hidden","true");
+        layer.dataset.riskLayer = "";
+        const paths = ["","",""];
+        for (const [ix,iy,risk] of result.cells) {
+          const side = cellSize * .93;
+          paths[risk] += `M${ix*cellSize-side/2} ${iy*cellSize-side/2}h${side}v${side}h-${side}Z`;
+        }
+        paths.forEach((d,index) => {
+          if (!d) return;
+          const path = document.createElementNS(layer.namespaceURI,"path");
+          path.setAttribute("d",d);
+          path.setAttribute("fill",["#39ce93","#ffc04d","#ff514c"][index]);
+          path.setAttribute("fill-opacity",[".23",".35",".42"][index]);
+          path.dataset.risk = index;
+          layer.append(path);
+        });
+        sceneMap.append(layer);
+        status.innerHTML = result.cells.length ?
+          '<span>🟥 Вас увидят</span> <span>🟨 Могут заметить</span> <span>🟩 Вне радиуса</span> · Только видимые противники' :
+          "Нет видимых клеток для оценки";
+      } catch {
+        if (generation !== current || !riskToggle.isConnected) return;
+        table.riskKey = null;
+        riskToggle.setAttribute("aria-pressed","false");
+        status.textContent = "Не удалось обновить обзор";
+      }
+    }
+    riskToggle.addEventListener("click", () => setRisk(table.riskKey !== riskKey));
+    if (table.riskKey === riskKey) setRisk(true);
+  }
   const routeControls = root.querySelector("[data-shared-route-controls]");
+  const jumpToggle = root.querySelector("[data-shared-jump-mode]");
+  const areaControls = root.querySelector("[data-shared-area-controls]");
+  const areaConfirm = areaControls?.querySelector("[data-shared-area-confirm]");
+  let aimedFeature = null;
+  let areaAim = null;
+  let jumpMode = false;
   let plannedRoute = null;
   let routeLine = null;
   const clearRoute = () => {
@@ -9922,16 +10570,283 @@ function renderSharedCombat(root, table) {
     routeLine = null;
     if (routeControls) routeControls.hidden = true;
   };
+  function resetAreaHighlights() {
+    for (const token of tokenButtons) token.removeAttribute("data-area-hit");
+    if (areaConfirm) areaConfirm.disabled = true;
+  }
+  const clearArea = () => {
+    resetAreaHighlights();
+    aimedFeature = null;
+    areaAim = null;
+    if (areaControls) areaControls.hidden = true;
+    clearRoute();
+  };
+  spellPicker?.addEventListener("change", clearArea);
+  areaControls?.querySelector("[data-shared-area-cancel]")?.addEventListener("click", clearArea);
+  for (const button of root.querySelectorAll("[data-shared-area-start]")) {
+    button.addEventListener("click", () => {
+      clearArea();
+      if (jumpMode) jumpToggle.click();
+      aimedFeature = classActions.find((feature) => feature.id === button.dataset.featureId);
+      areaControls.hidden = false;
+      areaConfirm.disabled = true;
+      areaConfirm.dataset.featureId = aimedFeature.id;
+      areaConfirm.dataset.sharedCommand = "class-action";
+      const { shape, length_ft, width_ft } = aimedFeature.area;
+      areaControls.querySelector("[data-shared-area-status]").textContent =
+        `${shape === "cone" ? "Конус" : `Линия шириной ${width_ft} фт.`} · ${length_ft} фт. · выбери направление`;
+    });
+  }
+  root.querySelector("[data-shared-ground-mode]")?.addEventListener("click", () => {
+    clearArea();
+    if (jumpMode) jumpToggle.click();
+    const option = spellPicker.selectedOptions[0];
+    aimedFeature = { spellIndex: Number(option.value), area: { shape: "square", length_ft: Number(option.dataset.spellGround) } };
+    areaControls.hidden = false;
+    areaConfirm.disabled = true;
+    areaConfirm.dataset.sharedCommand = "cast";
+    areaControls.querySelector("[data-shared-area-status]").textContent = "Выбери верхнюю левую клетку области";
+  });
+  const persistentTerrain = safeArray(state.spell_terrain);
+  if (sceneMap && persistentTerrain.length) {
+    const layer = document.createElement("div");
+    layer.style.cssText = "position:absolute;inset:0;pointer-events:none";
+    for (const [x, y] of persistentTerrain) {
+      const cell = document.createElement("span");
+      cell.style.cssText = `position:absolute;left:${(x-0.5)*cellSize/mapWidth*100}%;top:${(y-0.5)*cellSize/mapHeight*100}%;width:${cellSize/mapWidth*100}%;height:${cellSize/mapHeight*100}%;background:rgba(120,176,81,.32)`;
+      layer.append(cell);
+    }
+    sceneMap.append(layer);
+  }
+  const lightTool = root.querySelector("[data-light-tool]");
+  if (lightTool && sceneMap) {
+    const lights = safeArray(state.scene_grid?.lights);
+    const help = root.querySelector("[data-light-help]");
+    const terrain = root.querySelector("[data-height-tool]");
+    let edgeStart = null;
+    const editingRune = () => terrain.value.startsWith("rune-");
+    const editingSurface = () => terrain.value === "dry" || Object.hasOwn(surfaceTypes,terrain.value);
+    const editingDoor = () => terrain.value.startsWith("door-");
+    const editingEdge = () => editingDoor() || ["ladder","rough","clear"].includes(terrain.value);
+    terrain.addEventListener("change", () => {
+      edgeStart = null;
+      root.querySelector("[data-key-choice]").hidden = terrain.value !== "door-locked";
+      clearArea();
+      if (jumpMode) jumpToggle.click();
+      lightTool.value = "";
+      help.textContent = editingRune() ? "Выбери клетку руны · обнаружение 14 · снятие и спасбросок 13" : editingSurface() ? "Выбери клетку поверхности" : editingEdge() ? "Выбери первую клетку перехода" : terrain.value ? "Выбери клетку для изменения высоты" : "";
+    });
+    const binding = root.querySelector("[data-light-binding]");
+    binding.addEventListener("change", () => lightTool.dispatchEvent(new Event("change")));
+    lightTool.addEventListener("change", () => {
+      terrain.value = "";
+      root.querySelector("[data-key-choice]").hidden = true;
+      clearArea();
+      if (jumpMode) jumpToggle.click();
+      help.textContent = !lightTool.value ? "Источников · " + lights.length :
+        binding.value === "carrier" ? "Нажми на токен носителя" :
+        lightTool.value === "remove" ? "Нажми на источник" : "Выбери клетку · радиусы яркого и тусклого света";
+    });
+    for (const control of root.querySelectorAll("[data-shared-ground-mode],[data-shared-area-start],[data-shared-jump-mode]")) {
+      control.addEventListener("click", () => { terrain.value = ""; lightTool.value = ""; help.textContent = "Источников · " + lights.length; });
+    }
+    sceneMap.addEventListener("click", async event => {
+      if (!lightTool.value && !terrain.value) return;
+      event.stopImmediatePropagation();
+      if (lightTool.disabled) return;
+      const box = sceneMap.getBoundingClientRect();
+      const snap = (ratio, limit) => Math.min(limit, Math.max(0, Math.round(ratio * limit / cellSize) * cellSize));
+      const x = snap((event.clientX - box.left) / box.width, mapWidth);
+      const y = snap((event.clientY - box.top) / box.height, mapHeight);
+      if (terrain.value) {
+        const elevations = {...state.scene_grid.elevations};
+        const key = [Math.round(x/cellSize),Math.round(y/cellSize)].join(",");
+        let climbs = safeArray(state.scene_grid.climbs);
+        const surfaces = {...state.scene_grid.surfaces};
+        let doors = safeArray(state.scene_grid.doors);
+        const traps = {...state.scene_grid.traps};
+        if (editingRune()) {
+          if (terrain.value === "rune-clear") delete traps[key];
+          else traps[key] = {kind:terrain.value.slice(5)};
+        } else if (editingSurface()) {
+          if (terrain.value === "dry") delete surfaces[key];
+          else surfaces[key] = terrain.value;
+        } else if (editingEdge()) {
+          const end = key.split(",").map(Number);
+          if (!edgeStart) {
+            edgeStart = end;
+            help.textContent = "Теперь выбери соседнюю клетку";
+            return;
+          }
+          if (Math.abs(end[0]-edgeStart[0])+Math.abs(end[1]-edgeStart[1]) !== 1) {
+            help.textContent = "Нужна соседняя клетка по горизонтали или вертикали";
+            return;
+          }
+          if (!editingDoor() && terrain.value !== "clear" && (elevations[key] || 0) === (elevations[edgeStart.join(",")] || 0)) {
+            help.textContent = "Выбери другую высоту или сначала измени рельеф";
+            return;
+          }
+          const match = (a,b) => a.join(",")===edgeStart.join(",") && b.join(",")===key;
+          const elsewhere = ({a,b}) => !match(a,b) && !match(b,a);
+          if (editingDoor()) {
+            doors = doors.filter(elsewhere);
+            if (terrain.value !== "door-clear") doors.push({a:edgeStart,b:end,state:terrain.value.slice(5),
+              key_id:terrain.value==="door-locked" ? state.door_keys?.[root.querySelector("[data-key-item]").value]?.id : undefined});
+          } else {
+            climbs = climbs.filter(elsewhere);
+            if (terrain.value !== "clear") climbs.push({a:edgeStart,b:end,kind:terrain.value,dc:15});
+          }
+        } else if (Number(terrain.value)) elevations[key] = Number(terrain.value);
+        else delete elevations[key];
+        lightTool.disabled = terrain.disabled = true;
+        try {
+          const saved = await apiWrite(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat`,
+            {expected_revision:state.revision,scene_grid:{...state.scene_grid,elevations,climbs,surfaces,traps,doors}},["PATCH"]);
+          if (!saved?.table?.combat) throw new Error();
+          if (saved.table.combat.revision > table.sharedCombat.revision) table.sharedCombat = saved.table.combat;
+          if (getActiveTable() === table) renderMasterRoom();
+        } catch {
+          lightTool.disabled = terrain.disabled = false;
+          help.textContent = "Не удалось изменить рельеф";
+        }
+        return;
+      }
+      const portable = binding.value === "carrier";
+      const carrier = portable && event.target.closest("[data-master-runtime-map-token-entry]")?.dataset.masterRuntimeMapTokenEntry;
+      if (portable && !carrier) { help.textContent = "Выбери токен на карте"; return; }
+      const next = lights.filter(source => portable ? source.carrier_id !== carrier :
+        source.carrier_id || source.x !== x || source.y !== y);
+      if (lightTool.value === "remove") {
+        if (next.length === lights.length) { help.textContent = portable ? "У персонажа нет источника" : "В этой клетке нет источника"; return; }
+      } else {
+        if (next.length >= 32) { help.textContent = "На карте уже 32 источника"; return; }
+        const [bright_ft,dim_ft] = lightTool.value.split(",").map(Number);
+        next.push({x,y,bright_ft,dim_ft,...(portable ? {carrier_id:carrier} : {})});
+      }
+      lightTool.disabled = true;
+      help.textContent = "Сохраняю…";
+      try {
+        const saved = await apiWrite(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat`,
+          {expected_revision:state.revision,scene_grid:{...state.scene_grid,lights:next}},["PATCH"]);
+        const updated = saved?.table?.combat || saved;
+        if (!updated?.revision) throw new Error();
+        if (updated.revision > table.sharedCombat.revision) table.sharedCombat = updated;
+        if (getActiveTable() === table) renderMasterRoom();
+      } catch {
+        lightTool.disabled = false;
+        help.textContent = "Не удалось изменить свет. Обнови карту.";
+      }
+    }, true);
+  }
+  if (areaControls && sceneMap) {
+    sceneMap.addEventListener("click", async (event) => {
+      if (!aimedFeature || !mapPosition) return;
+      event.stopImmediatePropagation();
+      const bounds = sceneMap.getBoundingClientRect();
+      const toMap = (client, start, size, limit) => Math.max(0, Math.min(limit, (client - start) * limit / size));
+      const x = toMap(event.clientX, bounds.left, bounds.width, mapWidth);
+      const y = toMap(event.clientY, bounds.top, bounds.height, mapHeight);
+      const dx = x - mapPosition.x, dy = y - mapPosition.y;
+      const distance = Math.hypot(dx, dy);
+      const square = aimedFeature.area.shape === "square";
+      resetAreaHighlights();
+      const status = areaControls.querySelector("[data-shared-area-status]");
+      if (!square && distance < 0.1) {
+        areaAim = null;
+        clearRoute();
+        status.textContent = "Выбери направление от персонажа";
+        return;
+      }
+      areaAim = square ? { cell: [Math.round(x / cellSize), Math.round(y / cellSize)] } : { x, y };
+      clearRoute();
+
+      const { shape, length_ft, width_ft } = aimedFeature.area;
+      const ux = dx / distance, uy = dy / distance;
+      const halfWidth = shape === "cone" ? length_ft / 2 : width_ft / 2;
+      const vertex = (forward, side) => [
+        (mapPosition.x + ux * forward - uy * side) / mapWidth * 100,
+        (mapPosition.y + uy * forward + ux * side) / mapHeight * 100,
+      ];
+      const squareVertex = (dx, dy) => [(areaAim.cell[0] * cellSize - cellSize / 2 + dx) / mapWidth * 100,
+        (areaAim.cell[1] * cellSize - cellSize / 2 + dy) / mapHeight * 100];
+      const points = square ? [squareVertex(0,0), squareVertex(length_ft,0), squareVertex(length_ft,length_ft), squareVertex(0,length_ft)] :
+        shape === "cone" ? [vertex(0, 0), vertex(length_ft, halfWidth), vertex(length_ft, -halfWidth)]
+        : [vertex(0, halfWidth), vertex(length_ft, halfWidth), vertex(length_ft, -halfWidth), vertex(0, -halfWidth)];
+      const ns = "http://www.w3.org/2000/svg";
+      routeLine = document.createElementNS(ns, "svg");
+      routeLine.setAttribute("class", "shared-map-route");
+      routeLine.setAttribute("viewBox", "0 0 100 100");
+      routeLine.setAttribute("preserveAspectRatio", "none");
+      routeLine.setAttribute("aria-hidden", "true");
+      const polygon = document.createElementNS(ns, "polygon");
+      polygon.setAttribute("points", points.map((point) => point.join(",")).join(" "));
+      polygon.setAttribute("fill", "#f7b258");
+      polygon.setAttribute("fill-opacity", "0.28");
+      polygon.setAttribute("stroke", "#f7b258");
+      polygon.setAttribute("stroke-width", "0.3");
+      routeLine.append(polygon);
+      sceneMap.append(routeLine);
+      const aim = areaAim;
+      status.textContent = "Проверяю цели…";
+      try {
+        const preview = await apiWrite(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat/area-preview`, {
+          expected_revision: state.revision,
+          ...(square ? { spell_index: aimedFeature.spellIndex, ground_cell: aim.cell }
+                     : { feature_id: aimedFeature.id, area_aim: aim }),
+        }, ["POST"]);
+        if (aim !== areaAim || !sceneMap.isConnected) return;
+        if (!Array.isArray(preview?.target_ids)) throw new Error();
+        const hits = new Set(preview.target_ids);
+        const allies = [], others = [];
+        for (const token of tokenButtons) {
+          const id = token.dataset.masterRuntimeMapTokenEntry;
+          const entry = mapEntries.get(id);
+          if (!hits.has(id) || !entry) continue;
+          const ally = entry.entry_type === active.entry_type;
+          token.dataset.areaHit = ally ? "ally" : "enemy";
+          (ally ? allies : others).push(id === active.entry_id ? "вы" : entry.name);
+        }
+        status.textContent = [allies.length && "⚠ Свои в области — " + allies.join(", "),
+          others.length && "Противники — " + others.join(", ")].filter(Boolean).join(" · ") || "Видимых целей нет";
+        areaConfirm.disabled = false;
+      } catch {
+        if (aim === areaAim) status.textContent = "Не удалось проверить область. Проверь дальность, стены и границы карты.";
+      }
+    }, true);
+  }
+  jumpToggle?.addEventListener("click", () => {
+    clearArea();
+    jumpMode = !jumpMode;
+    jumpToggle.setAttribute("aria-pressed", String(jumpMode));
+    jumpToggle.textContent = jumpMode ? "Выбери клетку приземления" : `Прыжок · до ${jumpDistance} фт.`;
+    clearRoute();
+  });
   if (routeControls && sceneMap) {
     sceneMap.addEventListener("click", (event) => {
-      if (event.target.closest("button") || table.sharedRouteRunning) return;
+      const button = event.target.closest("button");
+      if (table.sharedRouteRunning || (button && (!jumpMode || !button.matches("[data-shared-map-step]")))) return;
+      if (jumpMode) event.stopPropagation();
       const bounds = sceneMap.getBoundingClientRect();
       const x = Math.round((event.clientX - bounds.left) * mapWidth / bounds.width / cellSize);
       const y = Math.round((event.clientY - bounds.top) * mapHeight / bounds.height / cellSize);
       clearRoute();
-      plannedRoute = findSharedMapRoute(state.scene_grid, mapCombat.entries, active, [x, y]);
+      if (jumpMode) {
+        const dx = x - Math.round(mapPosition.x / cellSize);
+        const dy = y - Math.round(mapPosition.y / cellSize);
+        const cells = Math.abs(dx) + Math.abs(dy);
+        if (cells > 0 && !(dx && dy) && cells * cellSize <= jumpDistance &&
+            sharedFootprintFits(state.scene_grid, active, x * cellSize, y * cellSize) &&
+            !sharedFootprintOccupied(mapCombat.entries, active, x * cellSize, y * cellSize, cellSize)) {
+          const direction = dx ? (dx > 0 ? "e" : "w") : (dy > 0 ? "s" : "n");
+          plannedRoute = { jumpCells: cells, steps: [{ x, y, direction }], cost: cells * cellSize };
+        }
+      } else {
+        plannedRoute = findSharedMapRoute({ ...state.scene_grid, difficult_cells: [
+          ...safeArray(state.scene_grid?.difficult_cells), ...persistentTerrain,
+        ] }, mapCombat.entries, active, [x, y], dragged, stationary);
+      }
       if (!plannedRoute) {
-        showToast("Не удалось построить путь в пределах оставшегося движения");
+        showToast(jumpMode ? "Выбери клетку по прямой в пределах прыжка" : "Не удалось построить путь в пределах оставшегося движения");
         return;
       }
       const ns = "http://www.w3.org/2000/svg";
@@ -9947,23 +10862,40 @@ function renderSharedCombat(root, table) {
       routeLine.append(line);
       sceneMap.append(routeLine);
       const text = routeControls.querySelector("[data-shared-route-summary]");
-      text.textContent = `${plannedRoute.steps.length} кл. · ${plannedRoute.cost} фт.${canManage ? "" : " по видимой карте"}`;
+      text.textContent = plannedRoute.jumpCells ? `Прыжок · ${plannedRoute.cost} фт.` :
+        `${plannedRoute.steps.length} кл. · ${plannedRoute.cost} фт.${canManage ? "" : " по видимой карте"}`;
+      if (!plannedRoute.jumpCells) {
+        const types = new Set(plannedRoute.steps.map(({x,y})=>state.scene_grid.surfaces?.[[x,y].join(",")]).filter(Boolean));
+        for (const type of types) text.textContent += " · " + surfaceTypes[type][0];
+      }
+      routeControls.querySelector('[data-shared-command="follow-route"]').textContent = plannedRoute.jumpCells ? "Прыгнуть" : "Пройти маршрут";
       routeControls.hidden = false;
-    });
+    }, true);
   }
-  async function sendStep(base, revision, direction, bonusApproach = false) {
+  async function sendStep(base, revision, direction, bonusApproach = false, jumpCells = 0, confirmFall = false, climb = false) {
     const reply = await fetch(`${base}/step`, {
       method: "POST", headers: getHeaders(true), body: JSON.stringify({
-        expected_revision: revision, entry_id: active.entry_id, direction, bonus_approach: bonusApproach,
+        expected_revision: revision, entry_id: active.entry_id, direction, bonus_approach: bonusApproach, jump_cells: jumpCells, confirm_fall: confirmFall, climb,
       }),
     }).catch(() => null);
     const result = await reply?.json().catch(() => null);
+    if (!confirmFall && result?.detail?.fall_ft) {
+      const drop = result.detail.fall_ft;
+      if (confirmMasterAction(`Падение с ${drop} фт. Возможный урон ${Math.min(20,Math.floor(drop/10))}к6. Продолжить?`))
+        return sendStep(base,revision,direction,bonusApproach,jumpCells,true);
+      return {response:null,error:"Шаг отменён"};
+    }
     return { response: reply?.ok ? result : null, error: typeof result?.detail === "string" ? result.detail : "" };
   }
 
+  root.querySelector("[data-check-skill]")?.addEventListener("change",event => {
+    const skill = state.check_catalog.skills[event.target.value];
+    if (skill) root.querySelector("[data-check-stat]").value = skill[1];
+  });
   root.querySelectorAll("[data-shared-command]").forEach((button) => {
     button.addEventListener("click", async () => {
       const command = button.dataset.sharedCommand;
+      if (command === "grant-item" && !root.querySelector("[data-pack-name]").value.trim()) return showToast("Укажи название предмета");
       if (command === "lobby") {
         MASTER_ROOM_STATE.activeTableId = MASTER_ROOM_LOBBY_ID;
         writeUiState();
@@ -9978,6 +10910,37 @@ function renderSharedCombat(root, table) {
       const enemyName = root.querySelector("[data-shared-enemy-name]")?.value.trim();
       if (["add-enemy", "add-bestiary"].includes(command) && !enemyName) return showToast("Введи имя противника");
       if (command === "finish" && !confirmMasterAction("Завершить общий бой?")) return;
+      if (command.startsWith("check-")) {
+        const creating = command === "check-request";
+        let payload = {request_id:state.ability_check?.id,entry_id:button.dataset.checkId || null};
+        if (creating) {
+          const targets = Array.from(root.querySelectorAll("[data-check-target]:checked"),el=>el.value);
+          const dc = root.querySelector("[data-check-dc]");
+          if (!dc.reportValidity()) return;
+          if (!targets.length) {
+            root.querySelector("[data-check-error]").textContent = "Выбери участников";
+            return;
+          }
+          payload = {targets,dc:dc.valueAsNumber,expected_revision:state.revision,
+            skill:root.querySelector("[data-check-skill]").value || null,
+            ability:root.querySelector("[data-check-stat]").value,mode:root.querySelector("[data-check-mode]").value};
+        }
+        button.disabled = true;
+        try {
+          const reply = await fetch(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat/${creating?"check-request":"check-roll"}`,
+            {method:"POST",headers:getHeaders(true),body:JSON.stringify(payload)});
+          const result = await reply.json();
+          if (!reply.ok) {
+            showToast(typeof result.detail === "string" ? result.detail : "Бой изменился. Проверь запрос.");
+            await refreshSharedCombat(table);
+          } else if (result.revision > table.sharedCombat.revision) {
+            table.sharedCombat = result;
+            if (getActiveTable() === table) renderMasterRoom();
+          }
+        } catch { showToast("Не удалось получить результат проверки"); }
+        finally { button.disabled = false; }
+        return;
+      }
       root.querySelectorAll("[data-shared-command]").forEach((item) => { item.disabled = true; });
       const base = `/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat`;
       const expected_revision = state.revision;
@@ -9986,7 +10949,11 @@ function renderSharedCombat(root, table) {
       if (["class-action", "class-rest", "class-long-rest"].includes(command)) {
         response = await apiWrite(`${base}/${command === "class-long-rest" ? "class-rest" : command}`, {
           expected_revision, ...(command === "class-action" ? { feature_id: button.dataset.featureId,
-            ...(button.dataset.featureId === "lay_on_hands" ? {
+            ...(button.hasAttribute("data-shared-area-confirm") ? {
+              area_aim: areaAim,
+            } : button.hasAttribute("data-shared-healing-submit") ? {
+              healing_allocations: healingAllocations(),
+            } : button.dataset.featureId === "lay_on_hands" ? {
               target_entry_id: root.querySelector("[data-shared-heal-target]").value,
               healing_points: Number(root.querySelector("[data-shared-heal-points]").value),
             } : button.dataset.featureId === "vow_of_enmity" ? {
@@ -10001,14 +10968,18 @@ function renderSharedCombat(root, table) {
           } : { rest: command === "class-long-rest" ? "long" : "short" }),
         }, ["POST"]);
       } else if (command === "cast" || command === "basic-attack") {
-        const strikes = Array.from(root.querySelectorAll("[data-shared-strike]"), (row) => ({
-          attack_index: Number(row.querySelector("[data-shared-attack-index]").value),
-          target_entry_id: row.querySelector("[data-shared-attack-target]").value,
-        })).filter((strike) => strike.target_entry_id);
+        const strikes = Array.from(root.querySelectorAll("[data-shared-strike]"), (row) => {
+          const value = row.querySelector("[data-shared-attack-index]").value;
+          return {
+            ...(/^\d+$/.test(value) ? { attack_index: Number(value) } : { maneuver: value }),
+            target_entry_id: row.querySelector("[data-shared-attack-target]").value,
+          };
+        }).filter((strike) => strike.target_entry_id);
         const payload = command === "cast" ? {
           expected_revision,
-          spell_index: Number(root.querySelector("[data-shared-spell-index]").value),
-          target_entry_ids: Array.from(spellTargetPicker.selectedOptions, (option) => option.value),
+          ...(button.hasAttribute("data-shared-area-confirm") ?
+            { spell_index: aimedFeature.spellIndex, ground_cell: areaAim.cell } :
+            { spell_index: Number(spellPicker.value), target_entry_ids: selectedSpellTargets() }),
         } : { expected_revision, strikes };
         const reply = await fetch(`${base}/${command === "cast" ? "cast" : "attack"}`, {
           method: "POST", headers: getHeaders(true), body: JSON.stringify(payload),
@@ -10037,7 +11008,7 @@ function renderSharedCombat(root, table) {
         response = await apiWrite(`${base}/stabilize`, {
           expected_revision, target_entry_id: root.querySelector("[data-shared-first-aid-target]").value,
         }, ["POST"]);
-      } else if (["disengage", "bonus-disengage", "hide", "bonus-hide"].includes(command)) {
+      } else if (["disengage", "bonus-disengage", "hide", "bonus-hide", "search"].includes(command)) {
         const bonus = command.startsWith("bonus-");
         const action = bonus ? command.slice(6) : command;
         response = await apiWrite(`${base}/${action}`, {
@@ -10047,13 +11018,25 @@ function renderSharedCombat(root, table) {
         response = await apiWrite(`${base}/approach`, {
           expected_revision, target_entry_id: root.querySelector("[data-shared-approach-target]").value,
         }, ["POST"]);
-      } else if (command === "defend" || command === "no-defense") {
-        response = await apiWrite(`${base}/defense`, { expected_revision, use_reaction: command === "defend" }, ["POST"]);
+      } else if (["grapple-release", "grapple-escape", "grapple-mode"].includes(command)) {
+        response = await apiWrite(`${base}/${command}`, {
+          expected_revision, target_entry_id: button.dataset.grappleTarget,
+          ...(command === "grapple-escape" ? { skill: button.dataset.grappleSkill } : { holder_entry_id: button.dataset.grappleHolder }),
+        }, ["POST"]);
+      } else if (command === "contest-athletics" || command === "contest-acrobatics") {
+        response = await apiWrite(`${base}/defense`, {
+          expected_revision, use_reaction: false, contest_skill: command.slice("contest-".length),
+        }, ["POST"]);
+      } else if (["defend", "no-defense", "return-projectile"].includes(command)) {
+        response = await apiWrite(`${base}/defense`, {
+          expected_revision, use_reaction: command !== "no-defense",
+          ...(command === "return-projectile" ? { target_entry_id: root.querySelector("[data-shared-projectile-return-target]").value } : {}),
+        }, ["POST"]);
       } else if (command === "smite" || command === "no-smite") {
         response = await apiWrite(`${base}/smite`, {
           expected_revision, slot_level: command === "smite" ? Number(root.querySelector("[data-shared-smite-slot]").value) : null,
         }, ["POST"]);
-      } else if (command === "turn" || command === "stand" || command === "dash") {
+      } else if (command === "turn" || command === "stand" || command === "dash" || command === "dodge" || command === "escape") {
         response = await apiWrite(`${base}/${command}`, { expected_revision }, ["POST"]);
       } else if (command === "start") {
         response = await apiWrite(`${base}/bootstrap`, {
@@ -10078,13 +11061,27 @@ function renderSharedCombat(root, table) {
           name: enemyName, hp_max: 10, ac: 12, initiative: -10,
           attacks: [{ name: "Удар", attack_type: "melee", reach_ft: 5, attack_bonus: 3, damage_dice: "1d6+1", damage_type: "bludgeoning" }],
         }, ["POST"]);
+      } else if (command === "grant-item" || command === "pass-item") {
+        const pack = table.sharedCombat.pack;
+        const pick = field => root.querySelector(`[data-pack-${field}]`).value;
+        const body = command==="grant-item" ? {target_entry_id:pack.grant[pick("grant")].id,name:pick("name").trim()}
+          : {target_entry_id:pack.targets[pick("target")].id,instance_id:pack.items[pick("item")].id};
+        response = await apiWrite(`${base}/pack`, {expected_revision,...body}, ["POST"]);
+        if (response) showToast(command==="grant-item"?"Предмет выдан":"Предмет передан");
+      } else if (command === "door") {
+        const {a,b} = table.sharedCombat.door_options[Number(button.dataset.doorIndex)];
+        response = await apiWrite(`${base}/door`, {expected_revision,a,b,method:button.dataset.method}, ["POST"]);
+      } else if (command === "disarm") {
+        response = await apiWrite(`${base}/disarm`, {expected_revision,cell:button.dataset.cell.split(",").map(Number)}, ["POST"]);
+      } else if (command === "climb") {
+        ({ response, error } = await sendStep(base,expected_revision,button.dataset.climbDir,false,0,false,true));
       } else if (command === "follow-route") {
         table.sharedRouteRunning = true;
         let revision = expected_revision;
         try {
           for (const step of plannedRoute.steps) {
             if (getActiveTable() !== table) break;
-            const result = await sendStep(base, revision, step.direction);
+            const result = await sendStep(base, revision, step.direction, false, plannedRoute.jumpCells || 0);
             if (!result.response) {
               error = result.error || "Маршрут остановлен. Состояние боя обновлено.";
               await refreshSharedCombat(table);
@@ -10094,7 +11091,10 @@ function renderSharedCombat(root, table) {
             const next = response.table.combat;
             table.sharedCombat = next;
             revision = next.revision;
-            if (next.movement_reaction || next.entries[next.turn_index]?.entry_id !== active.entry_id) break;
+            const moved = next.entries[next.turn_index];
+            if (next.trap_events?.length || next.movement_reaction || moved?.entry_id !== active.entry_id ||
+                Math.abs(moved.scene_state.x - step.x * cellSize) > 1e-6 ||
+                Math.abs(moved.scene_state.y - step.y * cellSize) > 1e-6) break;
           }
         } finally {
           table.sharedRouteRunning = false;
@@ -10110,6 +11110,7 @@ function renderSharedCombat(root, table) {
         showToast(error || "Команда не принята. Состояние боя обновлено.");
         if (!response && command !== "follow-route") await refreshSharedCombat(table);
       }
+      if (response && button.hasAttribute("data-shared-healing-submit")) table.sharedHealingAllocation = null;
       const updated = response?.table?.combat || response;
       if (updated && updated.revision > table.sharedCombat.revision) table.sharedCombat = updated;
       if (getActiveTable() === table) renderMasterRoom();
