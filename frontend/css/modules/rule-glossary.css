@@ -1,4 +1,4 @@
-.spell-sheet button.rule-word {
+button.rule-word[data-rule] {
   display:inline; margin:0; padding:0; border:0; border-radius:2px; min-height:0;
   background:none; box-shadow:none; color:var(--ink); font:inherit; font-weight:600;
   vertical-align:baseline; cursor:help; letter-spacing:inherit; text-transform:none;
@@ -11,7 +11,7 @@
 }
 .rule-word[data-rule=necrotic] svg, #rule-gloss[data-rule=necrotic] svg { fill:#532784; }
 .rule-word:is([data-rule=advantage],[data-rule=disadvantage]) svg { stroke-width:3; }
-.spell-sheet .rule-word:is(:hover,:focus-visible,[aria-describedby]) { background:#ffffff10; text-decoration-style:solid; }
+button.rule-word:is(:hover,:focus-visible,[aria-describedby]) { background:#ffffff10; text-decoration-style:solid; }
 #rule-gloss {
   position:fixed; inset:auto; margin:0; z-index:99999; padding:14px 16px;
   width:min(320px,100vw - 24px); box-sizing:border-box; border:1px solid #94754d; border-radius:10px;
@@ -19,3 +19,8 @@
   font:15px/1.48 system-ui; text-align:left;
 }
 #rule-gloss strong { display:block; font:bold 18px/1.25 Georgia,serif; color:var(--ink); margin-bottom:6px; }
+
+.bestiari-ref-main-copy h3 button.rule-word { font:inherit; text-decoration:none; color:inherit; }
+.bestiari-ref-main-copy h3 button.rule-word svg { color:var(--ink); }
+.bestiari-ref-ability-grid button.rule-word { white-space:nowrap; min-height:32px; font-size:13px; letter-spacing:0; }
+.bestiari-ref-monster-core-grid button.rule-word { min-height:28px; font-size:12px; letter-spacing:0; }

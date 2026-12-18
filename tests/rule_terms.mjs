@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 const source = readFileSync("frontend/js/modules/ruleTerms.js");
-const { ruleText, confirmedDamageTypes, terms } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { ruleLabel, findRule, ruleText, confirmedDamageTypes, terms } = await import("data:text/javascript;base64," + source.toString("base64"));
 const { entries } = JSON.parse(readFileSync("frontend/static/data/spells_bestiari_preview.json"));
 const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const seen = new Set();
@@ -35,3 +35,18 @@ assert.deepEqual(check("с преимуществом, с помехой"), ["ad
 assert.deepEqual(check("Урон ядом. Отравлен."), ["poison","poisoned"]);
 assert.equal(new Set(terms.map(t => t[0])).size, terms.length);
 console.log(entries.length, "spells checked,", seen.size, "distinct terms exercised");
+
+const classes = JSON.parse(readFileSync("frontend/static/data/classes_bestiari_preview.json")).entries;
+const labels = [...classes.map(x => x.title), "str","dex","con","int","wis","cha",
+  "КД","Хиты","Скорость","Инициатива","Опасность","Бонус мастерства","Опыт"];
+const icons = new Set();
+for (const label of labels) {
+  const html = ruleLabel(label, escape);
+  const id = html.match(/data-rule="([^"]+)"/)?.[1];
+  assert.ok(id && findRule(id)?.[3], label);
+  icons.add(findRule(id)[5]);
+}
+assert.equal(icons.size, labels.length);
+assert.equal(ruleLabel("<unknown>", escape), "&lt;unknown&gt;");
+assert.deepEqual(check("Сила воли. Урон силовым полем."), ["force"]);
+console.log(labels.length, "class and stat labels checked");

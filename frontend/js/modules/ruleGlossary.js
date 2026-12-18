@@ -1,5 +1,5 @@
-import { terms } from "./ruleTerms.js";
-export { ruleText, confirmedDamageTypes } from "./ruleTerms.js";
+import { findRule } from "./ruleTerms.js";
+export { ruleLabel, ruleText, confirmedDamageTypes } from "./ruleTerms.js";
 
 let active, pinned, timer, hover;
 const tip = document.createElement("div");
@@ -19,10 +19,16 @@ function show(button) {
   if (active === button) return;
   close();
   active = button;
-  const [key,, title, description, color] = terms.find(t => t[0] === button.dataset.rule);
+  const [key,, title, description, color] = findRule(button.dataset.rule);
   const heading = document.createElement("strong");
   heading.append(button.firstChild.cloneNode(true), key === "die" ? button.textContent : title);
   let body = description;
+  const cell = button.closest(".bestiari-ref-ability-grid > div");
+  if (cell) {
+    const score = cell.querySelector("strong")?.textContent;
+    const modifier = cell.querySelector("small")?.textContent;
+    if (score && modifier) body = `Значение ${score}, модификатор ${modifier}. ${description}`;
+  }
   if (key === "die") {
     const [n, sides] = button.textContent.split(/[кd]/i).map(Number);
     body = "Число кубов — " + n + ". Граней у каждого — " + sides + ". Сумма без модификаторов — от " + n + " до " + n*sides + ".";

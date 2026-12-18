@@ -7,7 +7,7 @@
 // - подробные карточки, кнопка полного описания и полного статблока
 // ============================================================
 
-import { ruleText, confirmedDamageTypes } from "./modules/ruleGlossary.js";
+import { ruleLabel, ruleText, confirmedDamageTypes } from "./modules/ruleGlossary.js";
 import { realmHistory } from "./realm-history.js";
 
 const BESTIARI_STATE = {
@@ -2664,14 +2664,14 @@ function renderBestiariDrawer(title, content, options = {}) {
   `;
 }
 
-function renderBestiariInfoGrid(items, className = "", renderValue = escapeHtml) {
+function renderBestiariInfoGrid(items, className = "", renderValue = escapeHtml, renderLabel = escapeHtml) {
   const safeItems = (items || []).filter((item) => item && item.value !== undefined && item.value !== null && item.value !== "");
   if (!safeItems.length) return "";
   return `
     <div class="bestiari-ref-info-grid ${className}">
       ${safeItems.map((item) => `
         <div class="bestiari-ref-info-tile">
-          <span>${escapeHtml(item.label || "—")}</span>
+          <span>${renderLabel(item.label || "—")}</span>
           <strong>${renderValue(item.value || "—")}</strong>
         </div>
       `).join("")}
@@ -3046,7 +3046,7 @@ function renderAbilities(statblock) {
           : getAbilityMod(score);
         return `
           <div>
-            <span>${escapeHtml(label)}</span>
+            <span>${ruleLabel(label, escapeHtml, key)}</span>
             <strong>${escapeHtml(String(score))}</strong>
             <small>${escapeHtml(mod)}</small>
           </div>
@@ -3097,7 +3097,7 @@ function renderStatblock(entry) {
     { label: "Бонус мастерства", value: sb.proficiency_bonus || "—" },
     { label: "Опыт", value: sb.xp || "—" },
     ...(sb.initiative ? [{ label: "Инициатива", value: sb.initiative }] : []),
-  ], "bestiari-ref-monster-core-grid");
+  ], "bestiari-ref-monster-core-grid", escapeHtml, label => ruleLabel(label, escapeHtml));
 
   const groups = [
     ["Действия", [["Действия", sb.actions], ["Бонусные действия", sb.bonus_actions],
@@ -3191,11 +3191,11 @@ function getSpellHigherLevelLines(data = {}) {
     .filter((line) => !/^на больших уровнях\.?$/i.test(line) && !/^на более высоких уровнях\.?$/i.test(line));
 }
 
-function renderTagGroup(values = [], className = "") {
+function renderTagGroup(values = [], className = "", renderTag = escapeHtml) {
   const list = Array.isArray(values) ? values : splitCsv(values);
   const cleaned = list.map((item) => String(item || "").trim()).filter(Boolean);
   if (!cleaned.length) return "";
-  return `<div class="bestiari-ref-tags ${className}">${cleaned.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>`;
+  return `<div class="bestiari-ref-tags ${className}">${cleaned.map((item) => `<span>${renderTag(item)}</span>`).join("")}</div>`;
 }
 
 function spellLevel(level) {
@@ -3350,7 +3350,7 @@ function renderSpellSection(entry) {
     if (data.ritual) fields.delete("Ритуал");
   }
   const tiles = [...fields].filter(([, value]) => value && value !== "—").map(([label, value]) => ({label: label === "Урон" && !data.damage ? "Типы урона в тексте" : label, value}));
-  const classes = renderTagGroup(data.classes?.length ? data.classes : rules.classes, "bestiari-ref-spell-class-tags");
+  const classes = renderTagGroup(data.classes?.length ? data.classes : rules.classes, "bestiari-ref-spell-class-tags", name => ruleLabel(name, escapeHtml));
   const subclasses = renderTagGroup(data.subclasses, "bestiari-ref-spell-subclass-tags");
   const flow = lines => lines.map(text => `<p>${ruleText(text, escapeHtml)}</p>`).join("");
   return `<section class="spell-sheet">
@@ -4794,7 +4794,7 @@ function renderEntryDetail(entry) {
           ${["locations","conditions","mechanics","feats","backgrounds","races","classes","monsters","gods","factions","lore"].includes(entry.category) && !getEntryPrimaryImage(entry) ? "" : renderEntryImage(entry)}
           <div class="bestiari-ref-main-copy">
             <div class="bestiari-ref-kicker">${escapeHtml(historicalEvent(entry) ? "Историческое событие" : BESTIARI_CATEGORY_LABELS[entry.category] || entry.category || "Codex")}</div>
-            <h3>${escapeHtml(entry.title)}</h3>
+            <h3>${entry.class_data ? ruleLabel(entry.title, escapeHtml) : escapeHtml(entry.title)}</h3>
             ${entry.subtitle && (!entry.deity_data || entry.deity_data.titles?.length) ? `<p class="muted">${escapeHtml(historicalEvent(entry) ? historyDate(historicalEvent(entry)) + " · " + historicalEvent(entry).kind : entry.lore_data ? loreTopic(entry) : entry.spell_data ? [spellLevel(entry.spell_data.level),entry.spell_data.school,entry.spell_data.ritual ? "Ритуал" : "",entry.spell_data.concentration ? "Концентрация" : ""].filter(Boolean).join(" · ") : entry.category === "monsters" && entry.statblock ? [entry.statblock.size,entry.statblock.type,entry.statblock.alignment].filter(Boolean).join(" · ") || entry.subtitle : entry.location_data ? [entry.location_data.location_type,entry.location_data.en_name].filter(Boolean).join(" · ") || entry.subtitle : entry.condition_data ? entry.condition_data.en_name || entry.subtitle : entry.mechanic_data ? ruleGroupLabel(entry) : entry.feat_data ? [entry.feat_data.source, entry.feat_data.ruleset === "5e14" ? "D&D 2014" : entry.feat_data.ruleset].filter(Boolean).join(" · ") || entry.subtitle : entry.item_data?.display_group || entry.subtitle)}</p>` : ""}
             <div class="bestiari-ref-main-badges">
               ${badges.map(value => `<span>${escapeHtml(value)}</span>`).join("")}
