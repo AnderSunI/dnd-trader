@@ -790,7 +790,7 @@ body.cabinet-tab-lss #cabinetModal .cabinet-floating-scroll {
   grid-template-columns: 18px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
-  cursor: pointer;
+  cursor: default;
   min-height: 46px;
   padding: 6px 10px;
   border-radius: 12px;
@@ -798,6 +798,7 @@ body.cabinet-tab-lss #cabinetModal .cabinet-floating-scroll {
   border: 1px solid transparent;
   overflow-wrap: anywhere;
 }
+#cabinet-lss .skill-toggle { display:grid; place-items:center; width:36px; height:40px; margin:-4px -9px; cursor:pointer; }
 #cabinet-lss .lss-skill-choice input {
   width: 18px;
   height: 18px;

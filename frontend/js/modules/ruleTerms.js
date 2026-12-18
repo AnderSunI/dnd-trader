@@ -113,8 +113,8 @@ for (const [id, title, body, color, path] of labels) {
 const byID = new Map(terms.map(item => [item[0],item]));
 export const findRule = id => byID.get(id) || exact.get(id);
 
-function ruleButton([key,,,, color,path], text, escape) {
-  return '<button type="button" class="rule-word" data-rule="' + key + '" style="--ink:' + color + '"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + path + '"/></svg>' + escape(text) + '</button>';
+function ruleButton([key,,,, color,path], text, escape, attrs = "") {
+  return '<button type="button" class="rule-word"' + attrs + ' data-rule="' + key + '" style="--ink:' + color + '"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + path + '"/></svg>' + escape(text) + '</button>';
 }
 
 export function ruleLabel(value, escape, id = value) {
@@ -128,6 +128,103 @@ export function ruleText(value, escape) {
   for (const match of text.matchAll(matcher)) {
     html += escape(text.slice(cursor, match.index));
     html += ruleButton(matchedTerm(match), match[0], escape);
+    cursor = match.index + match[0].length;
+  }
+  return html + escape(text.slice(cursor));
+}
+
+export const SKILL_LABELS = {
+  acrobatics: "Акробатика",
+  athletics: "Атлетика",
+  perception: "Восприятие",
+  survival: "Выживание",
+  performance: "Выступление",
+  intimidation: "Запугивание",
+  history: "История",
+  "sleight of hand": "Ловкость рук",
+  arcana: "Магия",
+  medicine: "Медицина",
+  deception: "Обман",
+  nature: "Природа",
+  insight: "Проницательность",
+  religion: "Религия",
+  stealth: "Скрытность",
+  persuasion: "Убеждение",
+  "animal handling": "Уход за животными",
+  investigation: "Анализ",
+};
+
+export const SKILL_BASE_STATS = {
+  athletics: "str",
+  acrobatics: "dex",
+  "sleight of hand": "dex",
+  stealth: "dex",
+  arcana: "int",
+  history: "int",
+  investigation: "int",
+  nature: "int",
+  religion: "int",
+  "animal handling": "wis",
+  insight: "wis",
+  medicine: "wis",
+  perception: "wis",
+  survival: "wis",
+  deception: "cha",
+  intimidation: "cha",
+  performance: "cha",
+  persuasion: "cha",
+};
+
+
+const skillDetails = {
+  medicine: ["Первая помощь умирающему требует действия и проверки со Сл 10. Успех стабилизирует существо без восстановления хитов. Навык также помогает распознать болезнь.", "M9 3H15V9H21V15H15V21H9V15H3V9H9Z"],
+  athletics: ["Карабкаться, плыть против течения или удерживать противника в захвате.", "M2 20 9 5 13 13 16 8 22 20ZM6 12 9 14 12 12"],
+  acrobatics: ["Сохранять равновесие на скользкой поверхности или выполнять акробатические трюки.", "M12 3a2 2 0 1 0 .01 0M3 8 12 11 21 8M12 8V14L4 20M12 14 20 20"],
+  "sleight of hand": ["Незаметно спрятать предмет или достать его из чужого кармана.", "M4 13 9 16 18 12Q23 11 21 15L12 21 3 18ZM12 3a4 4 0 1 0 .01 0"],
+  stealth: ["Спрятаться, подкрасться или пройти мимо стражи незамеченным.", "M3 17Q4 4 12 2Q20 4 21 17L12 22ZM5 15Q12 8 19 15M8 16 10 17M16 16 14 17"],
+  arcana: ["Вспомнить сведения о заклинаниях, магических предметах, символах и планах бытия.", "M12 2 20 18 3 9H21L4 18Z"],
+  history: ["Вспомнить события прошлого, легенды, войны и историю цивилизаций.", "M5 3H20Q23 3 21 8H17M17 6V20H5Q1 20 3 16H13M5 16V3M8 8H13M8 12H12"],
+  investigation: ["Сопоставить улики и сделать вывод, например определить механизм ловушки.", "M10 3a7 7 0 1 1-.01 0M15 15 22 22M7 10Q7 7 10 7"],
+  nature: ["Узнать растения и животных, вспомнить особенности местности и природных явлений.", "M12 2 5 11H9L3 18H21L15 11H19ZM12 18V22"],
+  religion: ["Узнать священный символ, вспомнить обряды, догматы и предания культов.", "M3 9 12 3 21 9ZM6 12V18M12 12V18M18 12V18M3 21H21"],
+  "animal handling": ["Успокоить животное, понять его намерения или удержать скакуна под контролем.", "M5 18Q12 5 19 18Q20 22 12 20Q4 22 5 18ZM4 9V11M9 4V7M15 4V7M20 9V11"],
+  insight: ["По речи, жестам и поведению оценить намерения собеседника.", "M3 12Q12 1 21 12Q12 23 3 12ZM12 9a3 3 0 1 0 .01 0M12 2V4M12 20V22"],
+  perception: ["Заметить движение, услышать шаги или обнаружить другие признаки опасности.", "M2 12Q12 0 22 12Q12 24 2 12ZM12 8a4 4 0 1 1-.01 0M12 11V13"],
+  survival: ["Идти по следу, находить пищу и воду, ориентироваться в дикой местности.", "M12 2a10 10 0 1 0 .01 0M17 7 14 14 7 17 10 10Z"],
+  deception: ["Скрыть правду словами или поведением, выдать себя за другого.", "M2 5 12 8 22 5Q22 18 12 22Q2 18 2 5ZM6 11 9 12M18 11 15 12M9 17Q12 14 15 17"],
+  intimidation: ["Попытаться повлиять на собеседника угрозой или демонстрацией силы.", "M3 4 8 8 12 6 16 8 21 4 19 16 12 22 5 16ZM7 11 10 13M17 11 14 13M10 17H14"],
+  performance: ["Увлечь зрителей музыкой, танцем, актёрской игрой или рассказом.", "M3 3Q4 10 12 10Q20 10 21 3L19 15Q12 24 5 15ZM8 13Q12 18 16 13"],
+  persuasion: ["Добиться согласия тактичной просьбой, доводами или дипломатией.", "M3 4H21V17H11L5 22V17H3ZM7 10 10 13 16 7"],
+};
+const skillIDs = new Set(Object.keys(SKILL_LABELS));
+const skillPattern = new RegExp("(?<![а-яё])(?:" + Object.values(SKILL_LABELS).join("|") + "|Внимательность|Расследование|Обращение с животными)(?![а-яё])(?:\\s*[+−–-]\\s*\\d+)?","giu");
+const skillAliases = new Map([["внимательность","perception"],["расследование","investigation"],["обращение с животными","animal handling"]]);
+for (const [id, title] of Object.entries(SKILL_LABELS)) {
+  const stat = exact.get(SKILL_BASE_STATS[id]);
+  const [body,path] = skillDetails[id];
+  const item = [id,null,title,body,stat[4],path];
+  exact.set(id,item);
+  exact.set(title.toLowerCase(),item);
+}
+
+export function skillLabel(id, escape, modifier, stat = SKILL_BASE_STATS[id], text = SKILL_LABELS[id]) {
+  if (!skillIDs.has(id)) return escape(text || id);
+  const score = String(modifier ?? "").trim();
+  const bonus = /^[+−–-]?\d+$/.test(score) ? ' data-bonus="' + score + '"' : "";
+  const base = Object.values(SKILL_BASE_STATS).includes(stat) || stat === "con" ? stat : SKILL_BASE_STATS[id];
+  return ruleButton(exact.get(id), text, escape, ' data-ability="' + base + '"' + bonus);
+}
+
+// Only use this in skill fields. Words such as «История» also occur in ordinary prose.
+export function skillText(value, escape) {
+  const text = String(value ?? "");
+  let html = "", cursor = 0;
+  for (const match of text.matchAll(skillPattern)) {
+    const name = match[0].replace(/\s*[+−–-]\s*\d+$/, "");
+    const key = name.toLowerCase();
+    const id = skillAliases.get(key) || exact.get(key)?.[0];
+    html += escape(text.slice(cursor,match.index));
+    html += skillLabel(id, escape, match[0].slice(name.length).replace(/\s/g,""), undefined, match[0]);
     cursor = match.index + match[0].length;
   }
   return html + escape(text.slice(cursor));

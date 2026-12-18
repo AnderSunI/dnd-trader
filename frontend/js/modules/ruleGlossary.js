@@ -1,5 +1,5 @@
 import { findRule } from "./ruleTerms.js";
-export { ruleLabel, ruleText, confirmedDamageTypes } from "./ruleTerms.js";
+export { SKILL_LABELS, SKILL_BASE_STATS, skillLabel, skillText, ruleLabel, ruleText, confirmedDamageTypes } from "./ruleTerms.js";
 
 let active, pinned, timer, hover;
 const tip = document.createElement("div");
@@ -23,6 +23,11 @@ function show(button) {
   const heading = document.createElement("strong");
   heading.append(button.firstChild.cloneNode(true), key === "die" ? button.textContent : title);
   let body = description;
+  if (button.dataset.ability) {
+    const ability = findRule(button.dataset.ability)[2];
+    const bonus = button.dataset.bonus;
+    body = ability + (bonus ? " · 1к20 " + bonus : "") + ". " + description;
+  }
   const cell = button.closest(".bestiari-ref-ability-grid > div");
   if (cell) {
     const score = cell.querySelector("strong")?.textContent;

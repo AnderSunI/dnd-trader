@@ -13,6 +13,7 @@
 // - история отделена и больше не смешивается с LSS
 // ============================================================
 
+import { SKILL_LABELS, SKILL_BASE_STATS, skillLabel as renderSkillLabel } from "./modules/ruleGlossary.js";
 import {
   apiPost,
   fetchAccount,
@@ -2433,7 +2434,7 @@ function getSaveModifier(profile, key) {
 
 function getSkillModifier(profile, skillKey) {
   const skill = getNested(profile, `skills.${skillKey}`, {});
-  const baseStat = skill?.baseStat || "int";
+  const baseStat = skill?.baseStat || SKILL_BASE_STATS[skillKey] || "int";
   const prof = toNumber(skill?.isProf, 0);
   const baseMod = getStatModifier(profile, baseStat);
   const proficiency = getProficiencyBonus(profile);
@@ -2465,49 +2466,6 @@ const STAT_DEFS = [
   { key: "wis", label: "Мудрость" },
   { key: "cha", label: "Харизма" },
 ];
-
-const SKILL_LABELS = {
-  acrobatics: "Акробатика",
-  athletics: "Атлетика",
-  perception: "Восприятие",
-  survival: "Выживание",
-  performance: "Выступление",
-  intimidation: "Запугивание",
-  history: "История",
-  "sleight of hand": "Ловкость рук",
-  arcana: "Магия",
-  medicine: "Медицина",
-  deception: "Обман",
-  nature: "Природа",
-  insight: "Проницательность",
-  religion: "Религия",
-  stealth: "Скрытность",
-  persuasion: "Убеждение",
-  "animal handling": "Уход за животными",
-  investigation: "Анализ",
-};
-
-const SKILL_BASE_STATS = {
-  athletics: "str",
-  acrobatics: "dex",
-  "sleight of hand": "dex",
-  stealth: "dex",
-  arcana: "int",
-  history: "int",
-  investigation: "int",
-  nature: "int",
-  religion: "int",
-  "animal handling": "wis",
-  insight: "wis",
-  medicine: "wis",
-  perception: "wis",
-  survival: "wis",
-  deception: "cha",
-  intimidation: "cha",
-  performance: "cha",
-  persuasion: "cha",
-};
-
 
 const STAT_LABELS = Object.fromEntries(STAT_DEFS.map(({ key, label }) => [key, label]));
 const STAT_SHORT_LABELS = {
@@ -9921,7 +9879,7 @@ function renderSkills(profile) {
                         const profMark = isSkillProficient(profile, skillKey) ? "★" : "•";
                         return `
                           <div style="margin-bottom:6px;">
-                            ${profMark} ${escapeHtml(skillLabel)}:
+                            ${profMark} ${renderSkillLabel(skillKey, escapeHtml, formatSigned(value), getSkillBaseStat(skillKey, profile), skillLabel)}:
                             <strong>${escapeHtml(formatSigned(value))}</strong>
                           </div>
                         `;
@@ -10130,31 +10088,32 @@ function renderStatsCompact(profile) {
 
 function renderSkillsFlat(profile) {
   let hasExpertise = false;
-  const skillRows = Object.entries(SKILL_BASE_STATS).map(([skillKey, baseStat]) => {
+  const skillRows = Object.entries(SKILL_BASE_STATS).map(([skillKey]) => {
     const skillLabel = SKILL_LABELS[skillKey] || capitalizeRu(skillKey);
     const value = getSkillModifier(profile, skillKey);
     const prof = isSkillProficient(profile, skillKey);
+    const baseStat = getSkillBaseStat(skillKey, profile);
     const statLabel = getStatShortLabel(baseStat);
     const source = getNested(profile, `skills.${skillKey}.source`, prof ? "manual" : "");
     const expert = Number(profile.skills?.[skillKey]?.isProf) === 2;
     if (expert) hasExpertise = true;
     const sourceTitle = prof ? getProficiencySourceLabel(source) : "";
     return `
-      <label class="lss-skill-choice">
-        <input type="checkbox" data-lss-skill-prof="${escapeHtml(skillKey)}" ${prof ? "checked" : ""}>
+      <div class="lss-skill-choice">
+        <label class="skill-toggle"><input type="checkbox" aria-label="Владение навыком ${escapeHtml(skillLabel)}" data-lss-skill-prof="${escapeHtml(skillKey)}" ${prof ? "checked" : ""}></label>
         <span>
-          <b>${escapeHtml(skillLabel)}</b>
+          ${renderSkillLabel(skillKey, escapeHtml, formatSigned(value), baseStat, skillLabel)}
           <small>${escapeHtml(statLabel)}${prof ? " · " + escapeHtml(sourceTitle) : ""}${expert ? `<span class="lss-skill-expert"> · Компетентность ×2</span>` : ""}</small>
         </span>
         <strong>${escapeHtml(formatSigned(value))}</strong>
-      </label>
+      </div>
     `;
   }).join("");
 
   return `
     <div class="cabinet-block lss-skill-panel">
       <h4>Навыки</h4>
-      <p class="muted">Нажатие на навык сразу меняет владение.</p>
+      <p class="muted">Название открывает подсказку. Галочка меняет владение.</p>
       ${hasExpertise ? `<p class="lss-skill-expert">Если снять галочку у навыка ×2, повторный выбор вернёт только обычное владение.</p>` : ""}
       <div class="lss-skill-options">${skillRows}</div>
     </div>

@@ -7,7 +7,7 @@
 // - подробные карточки, кнопка полного описания и полного статблока
 // ============================================================
 
-import { ruleLabel, ruleText, confirmedDamageTypes } from "./modules/ruleGlossary.js";
+import { skillText, ruleLabel, ruleText, confirmedDamageTypes } from "./modules/ruleGlossary.js";
 import { realmHistory } from "./realm-history.js";
 
 const BESTIARI_STATE = {
@@ -3057,14 +3057,14 @@ function renderAbilities(statblock) {
 }
 
 
-function renderNamedList(title, items, open = false) {
+function renderNamedList(title, items, open = false, renderText = escapeHtml) {
   if (!items || !items.length) return "";
   return renderBestiariDrawer(
     title,
     `<div class="bestiari-ref-named-list">
       ${items.map((item) => {
         if (typeof item === "string") {
-          return `<div><span>•</span><p>${escapeHtml(item)}</p></div>`;
+          return `<div><span>•</span><p>${renderText(item)}</p></div>`;
         }
         return `
           <div>
@@ -3115,7 +3115,7 @@ function renderStatblock(entry) {
       ${groups.map(([label],i) => `<button type="button" data-stat-group="${i}" aria-pressed="${!i}">${label}</button>`).join("")}
     </div>` : ""}
     ${groups.map(([,sections],i) => `<div class="monster-panel" ${i ? "hidden" : ""}>
-      ${sections.map(([title, items]) => renderNamedList(title, items, true)).join("")}
+      ${sections.map(([title, items]) => renderNamedList(title, items, true, title === "Навыки" ? text => skillText(text, escapeHtml) : escapeHtml)).join("")}
     </div>`).join("")}
     ${baseMeta.length ? `<div class="bestiari-ref-meta-line">${baseMeta.map(item => `<span>${escapeHtml(item)}</span>`).join("")}</div>` : ""}
   </section>`;
@@ -4264,7 +4264,7 @@ function renderBackgroundFields(data = {}, equipment = false) {
     const text = backgroundField(fields, key);
     if (!text) return "";
     return `<article class="bestiari-ref-background-field-card ${key === "equipment" ? "is-wide" : ""}">
-      <strong>${label}</strong><p>${escapeHtml(text)}</p>
+      <strong>${label}</strong><p>${key === "skill_proficiencies" ? skillText(text, escapeHtml) : escapeHtml(text)}</p>
     </article>`;
   }).join("");
   return cards ? `<div class="bestiari-ref-background-field-grid">${cards}</div>` : "";

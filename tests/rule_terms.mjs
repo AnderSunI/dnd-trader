@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 const source = readFileSync("frontend/js/modules/ruleTerms.js");
-const { ruleLabel, findRule, ruleText, confirmedDamageTypes, terms } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { SKILL_LABELS, SKILL_BASE_STATS, skillLabel, skillText, ruleLabel, findRule, ruleText, confirmedDamageTypes, terms } = await import("data:text/javascript;base64," + source.toString("base64"));
 const { entries } = JSON.parse(readFileSync("frontend/static/data/spells_bestiari_preview.json"));
 const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const seen = new Set();
@@ -50,3 +50,17 @@ assert.equal(icons.size, labels.length);
 assert.equal(ruleLabel("<unknown>", escape), "&lt;unknown&gt;");
 assert.deepEqual(check("Сила воли. Урон силовым полем."), ["force"]);
 console.log(labels.length, "class and stat labels checked");
+
+assert.equal(Object.keys(SKILL_LABELS).length, 18);
+assert.equal(SKILL_BASE_STATS.medicine, "wis");
+for (const [id,label] of Object.entries(SKILL_LABELS)) {
+  const html = skillText(label,escape);
+  assert.ok(html.includes('data-rule="' + id + '"'), label);
+  assert.ok(html.includes('data-ability="' + SKILL_BASE_STATS[id] + '"'));
+  assert.ok(!html.includes("data-bonus"));
+  assert.ok(findRule(id)[3]);
+}
+assert.match(skillText("Медицина +5, Ловкость рук −1",escape), /data-bonus="\+5".*data-bonus="−1"/);
+assert.match(skillLabel("medicine", escape, "+3","int"), /data-ability="int"/);
+assert.equal(skillText("Предыстория <b>", escape),"Предыстория &lt;b&gt;");
+console.log("18 skills checked");
