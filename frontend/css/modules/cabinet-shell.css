@@ -767,3 +767,24 @@ body.cabinet-tab-masterroom .page-shell {
     overflow-wrap: anywhere;
   }
 }
+
+@media(min-width:721px) {
+  #cabinetModal .cabinet-sidebar {
+    background:linear-gradient(#07121a77,#07121af5 25%,#09131cf5 70%,#081118ac),
+      url('/static/images/market-night.webp') 91% top / auto 360px no-repeat,
+      url('/static/images/pack-art.webp') right bottom / auto 330px no-repeat,#08151c;
+    border:1px solid #86704e; box-shadow:inset 0 0 0 4px #081218,inset 0 0 0 5px #a683493d;
+    border-radius:16px;
+  }
+  #cabinetModal .cabinet-sidebar-title {
+    text-align:center; font-size:16px; line-height:1.4; letter-spacing:.06em;
+    padding:0 0 8px; text-shadow:0 2px 6px black;
+  }
+  .cabinet-sidebar-title::before {
+    content:"";display:block;height:clamp(50px,7vh,80px);
+    background:url('/static/images/compass.svg') center/contain no-repeat;
+    filter:drop-shadow(0 2px 6px #000);
+  }
+  #cabinetModal .cabinet-tab-buttons-list .btn {text-shadow:0 1px 4px #000;}
+  #cabinetModal .cabinet-tab-buttons-list .btn.active {background:linear-gradient(90deg,#15504f,#0a292de8);border-color:#467873;box-shadow:inset 3px 0 #e6bf77;}
+}

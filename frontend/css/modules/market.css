@@ -518,16 +518,11 @@
   background:linear-gradient(110deg,#102229,#08141a 34%,#08141a 68%,#102229);
 }
 .market-banner::before {
-  background:url("/static/images/cabinet-scenes.jpg") -8px -4px / 1774px 887px no-repeat;
-  width:870px; height:140px; left:47%; top:50%; transform:translate(-50%,-50%);
-  mask-image:linear-gradient(90deg,transparent,#000 22%,#000 76%,transparent);
+  background:url("/static/images/market-night.webp") center 51% / cover no-repeat;
 }
-.market-banner::after { background:linear-gradient(0deg,#08141a 0%,transparent 18%,transparent 84%,#08141a),linear-gradient(90deg,#08141a90,transparent 35%,transparent 55%,#08141ae0 80%); }
+.market-banner::after { background:linear-gradient(0deg,#08141a 0%,transparent 18%,transparent 84%,#08141a),linear-gradient(90deg,#08141ae8,transparent 35%,transparent 55%,#08141ae0 80%); }
 .market-banner #showAuthBtn,.market-banner #cabinetBtn { min-width:198px; }
 .market-banner #guestWarning span { color:#d1dcda; font-size:13px; text-shadow:0 1px 4px #000; }
-@media(min-resolution:1.2dppx) and (min-width:781px) {
-  .market-banner::before { transform:translate(-50%,-50%) scale(.8); mask-image:linear-gradient(90deg,transparent,black 21%,black 76%,transparent),linear-gradient(transparent,black 15%,black 82%,transparent); mask-composite:intersect; }
-}
 @media(min-width:781px) and (max-width:1250px) {
   .market-banner::after { background:linear-gradient(90deg,#08141af2,transparent 32%,#08141abe 53%,#08141aeb 75%); }
 }
@@ -592,7 +587,7 @@
   :is(.market-actions,.market-banner,.market-filters) :is(button,summary) {padding:8px; font-size:14px;}
   .market-filters input {padding:8px;}
   .market-filters input::placeholder {font-size:14px;}
-  .market-banner::before {left:36%;top:0;transform:translateX(-50%);}
+  .market-banner::before {background-position:36% center;}
   .market-account {gap:6px;flex-wrap:wrap;}
   .market-actions #viewCartBtn {grid-column:1;grid-row:2;display:block;line-height:1.55;overflow-wrap:normal;}
   .market-actions #cart-total {overflow-wrap:anywhere;}

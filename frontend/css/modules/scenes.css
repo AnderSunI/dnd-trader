@@ -1,14 +1,19 @@
 /* Two columns, six panoramas each. Crop a few pixels inside every cell. */
-body[data-cabinet-active-tab="myaccount"] { --crop:-895px -4px; --scene:99.6% .5%; }
-body[data-cabinet-active-tab="inventory"] { --crop:-8px -152px; --scene:.4% 20.3%; }
-body[data-cabinet-active-tab="history"] { --crop:-895px -152px; --scene:99.6% 20.3%; }
-body[data-cabinet-active-tab="quests"] { --crop:-8px -300px; --scene:.4% 40%; }
-body[data-cabinet-active-tab="map"] { --crop:-895px -300px; --scene:99.6% 40%; }
-body[data-cabinet-active-tab="files"] { --crop:-8px -448px; --scene:.4% 59.8%; }
-body[data-cabinet-active-tab="playernotes"] { --crop:-895px -448px; --scene:99.6% 59.8%; }
-body[data-cabinet-active-tab="support"] { --crop:-8px -595px; --scene:.4% 79.6%; }
-body[data-cabinet-active-tab="project"] { --crop:-895px -595px; --scene:99.6% 79.6%; }
-body[data-cabinet-active-tab="gmnotes"] { --crop:-8px -743px; --scene:.4% 99.3%; }
+/* Keep one source pixel per device pixel at common desktop scales. */
+body { --scene-unit:1px; }
+@media(min-width:721px) and (min-resolution:1.2dppx) { body { --scene-unit:.8px; } }
+@media(min-width:721px) and (min-resolution:1.5dppx) { body { --scene-unit:.66667px; } }
+@media(min-width:721px) and (min-resolution:2dppx) { body { --scene-unit:.5px; } }
+body[data-cabinet-active-tab="myaccount"] { --crop-x:-895; --crop-y:-4; --scene:99.6% .5%; }
+body[data-cabinet-active-tab="inventory"] { --crop-x:-8; --crop-y:-152; --scene:.4% 20.3%; }
+body[data-cabinet-active-tab="history"] { --crop-x:-895; --crop-y:-152; --scene:99.6% 20.3%; }
+body[data-cabinet-active-tab="quests"] { --crop-x:-8; --crop-y:-300; --scene:.4% 40%; }
+body[data-cabinet-active-tab="map"] { --crop-x:-895; --crop-y:-300; --scene:99.6% 40%; }
+body[data-cabinet-active-tab="files"] { --crop-x:-8; --crop-y:-448; --scene:.4% 59.8%; }
+body[data-cabinet-active-tab="playernotes"] { --crop-x:-895; --crop-y:-448; --scene:99.6% 59.8%; }
+body[data-cabinet-active-tab="support"] { --crop-x:-8; --crop-y:-595; --scene:.4% 79.6%; }
+body[data-cabinet-active-tab="project"] { --crop-x:-895; --crop-y:-595; --scene:99.6% 79.6%; }
+body[data-cabinet-active-tab="gmnotes"] { --crop-x:-8; --crop-y:-743; --scene:.4% 99.3%; }
 body:is(.cabinet-tab-myaccount,.cabinet-tab-inventory,.cabinet-tab-history,.cabinet-tab-quests,.cabinet-tab-map,.cabinet-tab-files,.cabinet-tab-playernotes,.cabinet-tab-support,.cabinet-tab-project,.cabinet-tab-gmnotes) #cabinetModal {
   --art:url("/static/images/cabinet-scenes.jpg");
 }
@@ -29,9 +34,9 @@ body:is(.cabinet-tab-myaccount,.cabinet-tab-inventory,.cabinet-tab-history,.cabi
   .support-hero, .project-ref-hero
 )::before {
   content:""; position:absolute; pointer-events:none; z-index:-1;
-  right:0; top:0; width:min(100%,870px); aspect-ratio:6.2; max-height:100%;
+  right:0; top:0; width:min(100%,calc(870 * var(--scene-unit))); aspect-ratio:6.2; max-height:100%;
   border-radius:inherit;
-  background:linear-gradient(90deg,#051116 0%, #05111670 44%, #05111620 75%,#05111680),url("/static/images/cabinet-scenes.jpg") var(--crop) / 1774px 887px no-repeat;
+  background:linear-gradient(90deg,#051116 0%, #05111670 44%, #05111620 75%,#05111680),url("/static/images/cabinet-scenes.jpg") calc(var(--crop-x) * var(--scene-unit)) calc(var(--crop-y) * var(--scene-unit)) / calc(1774 * var(--scene-unit)) auto no-repeat;
   opacity:.64;
   mask-image:linear-gradient(#000 65%,transparent);
 }

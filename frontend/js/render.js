@@ -936,7 +936,7 @@ function getCompactCollectionFiltersMarkup(context = "trader", cards = false) {
     <div class="collection-toolbar compact-collection-toolbar">
       <div class="filter-group">
         <label>🔍 Поиск</label>
-        <input type="text" class="item-search-inline" placeholder="Название предмета" />
+        <input type="text" class="item-search-inline" placeholder="Название" aria-label="Название предмета" />
       </div>
 
       <div class="filter-group">
@@ -1192,73 +1192,6 @@ function bindStandaloneCollectionActions(root, traderFallback = null) {
 // ------------------------------------------------------------
 // 🧱 ITEM RENDERS
 // ------------------------------------------------------------
-function renderItemsTable(items, context, contextId) {
-  if (!items?.length) {
-    return `<div class="trader-detail-section"><p>Ничего не найдено.</p></div>`;
-  }
-
-  const amountLabel = context === "inventory" ? "Кол-во" : "Остаток";
-
-  return `
-    <div class="items-table-container compact-items-table trader-items-table-round65">
-      <table class="items-table items-table-compact-v48 items-table-round65">
-        <thead>
-          <tr>
-            <th>Предмет</th>
-            <th>Цена</th>
-            <th>Редкость</th>
-            <th>Качество</th>
-            <th>${escapeHtml(amountLabel)}</th>
-            <th>Кратко</th>
-            <th>Шт</th>
-            <th>Действия</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${(items || [])
-            .map((item) => {
-              const itemId = getItemId(item);
-              const amount =
-                context === "inventory" ? getOwnedQuantity(item) : getTraderStock(item);
-              const maxQty = Math.max(1, amount || 1);
-              const priceText =
-                context === "inventory" ? formatSellPrice(item) : formatBuyPrice(item);
-              const rareClass = rarityClass(item?.rarity);
-              const qtyDisabled = amount <= 0;
-              const itemEmoji = getItemEmoji(item);
-              const rarityLabel = normalizeRarity(item?.rarity);
-              const qualityLabel = normalizeQuality(item?.quality);
-              const category = categoryLabel(item?.category_clean || item?.category || "misc");
-              const shortDescription = getItemShortDescription(item, 120) || getItemCharacteristics(item) || "—";
-              const titleText = `${itemEmoji} ${item?.name || "Без названия"}`;
-
-              return `
-                <tr data-item-id-row="${itemId}" class="${escapeHtml(rareClass)} trader-item-row-v48 trader-item-row-round65">
-                  <td class="item-main-cell-v48 item-main-cell-round65">
-                    <div class="item-title-v48 item-title-round65 ${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity, "font-weight:800;")} title="${escapeHtml(titleText)}">
-                      ${escapeHtml(itemEmoji)} <span>${escapeHtml(item?.name || "Без названия")}</span>
-                    </div>
-                    <div class="item-category-v48 item-category-round65" title="${escapeHtml(category)}">${escapeHtml(category)}</div>
-                  </td>
-                  <td class="item-price-cell-round65 ${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity, "font-weight:800;")} title="Цена">${escapeHtml(priceText)}</td>
-                  <td class="item-rarity-cell-round65 ${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity)} title="Редкость">${escapeHtml(rarityLabel)}</td>
-                  <td class="item-quality-cell-round65 ${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity, "font-weight:700;")} title="Качество: ${escapeHtml(qualityLabel)} • Редкость: ${escapeHtml(rarityLabel)}">${escapeHtml(qualityLabel)}</td>
-                  <td class="item-stock-cell-round65" title="${escapeHtml(amountLabel)}">${escapeHtml(String(amount))}</td>
-                  <td class="item-desc-cell-v48 item-desc-cell-round65">
-                    <span title="${escapeHtml(itemParagraphs(item).join("\n") || shortDescription)}">${escapeHtml(shortDescription)}</span>
-                  </td>
-                  <td class="item-qty-cell-v48 item-qty-cell-round65">${renderQtyInput(maxQty, itemId, 1, qtyDisabled)}</td>
-                  <td class="add-cell item-actions-cell-v48 item-actions-cell-round65">${renderItemActions(item, context, contextId)}</td>
-                </tr>
-              `;
-            })
-            .join("")}
-        </tbody>
-      </table>
-    </div>
-  `;
-}
-
 function renderItemsGrid(items, context, contextId, mode = "grid") {
   if (!items?.length) {
     return `<div class="trader-detail-section"><p>Ничего не найдено.</p></div>`;
@@ -1284,7 +1217,7 @@ function renderItemsGrid(items, context, contextId, mode = "grid") {
                 <div class="stock-name" ${rarityTextStyle(item?.rarity)}>${escapeHtml(itemEmoji)} ${escapeHtml(item?.name || "Без названия")}</div>
                 <strong>${escapeHtml(priceText)}</strong>
               </header>
-              <div class="stock-grade">${["cart","reserved"].includes(context) ? escapeHtml(getTraderById(item.trader_id)?.name || "Торговец") + " · " : ""}${mode === "table" ? escapeHtml(categoryLabel(item.category_clean || item.category || "misc")) + " · " : ""}${escapeHtml(normalizeRarity(item?.rarity))} · ${escapeHtml(normalizeQuality(item?.quality))}</div>
+              <div class="stock-grade">${["cart","reserved"].includes(context) ? escapeHtml(getTraderById(item.trader_id)?.name || "Торговец") + " · " : ""}${mode === "table" ? escapeHtml(categoryLabel(item.category_clean || item.category || "misc").replace(/^\S+\s+/, "")) + " · " : ""}${escapeHtml(normalizeRarity(item?.rarity))} · ${escapeHtml(normalizeQuality(item?.quality))}</div>
               <div class="stock-note">${details === "—" ? "" : escapeHtml(details)}</div>
               <div class="stock-count">
                 <span>${({inventory:"В рюкзаке",cart:"В корзине",reserved:"В резерве"})[context] || "В наличии"} · ${escapeHtml(String(amount))}</span>
@@ -1304,60 +1237,6 @@ function renderItemsGrid(items, context, contextId, mode = "grid") {
   `;
 }
 
-function renderItemsInventoryList(items, context, contextId) {
-  if (!items?.length) {
-    return `<div class="trader-detail-section"><p>Ничего не найдено.</p></div>`;
-  }
-
-  return `
-    <div class="inventory-items-list">
-      ${(items || [])
-        .map((item) => {
-          const itemId = getItemId(item);
-          const amount =
-            context === "inventory" ? getOwnedQuantity(item) : getTraderStock(item);
-          const maxQty = Math.max(1, amount || 1);
-          const priceText =
-            context === "inventory" ? formatSellPrice(item) : formatBuyPrice(item);
-          const rareClass = rarityClass(item?.rarity);
-          const qtyDisabled = amount <= 0;
-          const itemEmoji = getItemEmoji(item);
-
-          return `
-            <div class="inventory-item" data-item-id-row="${itemId}">
-              <div class="inventory-item-info">
-                <strong class="${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity, "font-weight:800;")}>${escapeHtml(
-                  itemEmoji
-                )} ${escapeHtml(item?.name || "Без названия")}</strong>
-                <div><span class="${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity, "font-weight:800;")}>💰 ${escapeHtml(priceText)}</span></div>
-                <div class="inv-item-details">
-                  <span class="${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity)}>${escapeHtml(
-                    normalizeRarity(item?.rarity)
-                  )}</span>
-                  <span>🛠 ${escapeHtml(normalizeQuality(item?.quality))}</span>
-                  <span>${
-                    context === "inventory" ? "🎒 Количество" : "📦 Осталось"
-                  }: ${escapeHtml(String(amount))}</span>
-                </div>
-                <div class="trader-desc" style="margin-top:6px;">
-                  ${escapeHtml(getItemShortDescription(item) || getItemCharacteristics(item))}
-                </div>
-              </div>
-
-              <div class="inventory-item-controls">
-                <div class="inventory-item-qty">
-                  ${renderQtyInput(maxQty, itemId, 1, qtyDisabled)}
-                </div>
-                ${renderItemActions(item, context, contextId)}
-              </div>
-            </div>
-          `;
-        })
-        .join("")}
-    </div>
-  `;
-}
-
 function renderCollectionInto(container, items, context, contextId) {
   const wrapper = container.closest(".collection-wrapper");
   if (!wrapper) return;
@@ -1365,13 +1244,7 @@ function renderCollectionInto(container, items, context, contextId) {
   const filtered = filterCollectionItems(items, wrapper, context);
   const viewMode = wrapper.querySelector(".view-mode-inline")?.value || "table";
 
-  if (viewMode === "grid" || context === "cart" || container.closest(".shop-stock")) {
-    container.innerHTML = renderItemsGrid(filtered, context, contextId, viewMode);
-  } else if (viewMode === "inventory") {
-    container.innerHTML = renderItemsInventoryList(filtered, context, contextId);
-  } else {
-    container.innerHTML = renderItemsTable(filtered, context, contextId);
-  }
+  container.innerHTML = renderItemsGrid(filtered, context, contextId, viewMode);
 }
 
 function bindCollectionFilters(root, items, context, contextId) {
@@ -2264,24 +2137,28 @@ export function renderInventory(items) {
   const container = getInventoryContainer();
   if (!container) return;
 
+  if (!items?.length) {
+    container.innerHTML = `<div class="pack-empty"><h3>Ваш инвентарь пуст</h3><p>Купленные предметы появятся здесь.</p></div>`;
+    return;
+  }
   container.innerHTML = `
     <div class="collection-wrapper">
       ${getCompactCollectionFiltersMarkup("inventory")}
-      <div class="collection-items-container">
-        ${
-          items?.length
-            ? renderItemsInventoryList(items, "inventory", null)
-            : `<div class="trader-detail-section"><p>Инвентарь пуст.</p></div>`
-        }
-      </div>
+      <div class="collection-items-container"></div>
     </div>
   `;
-
   const wrapper = container.querySelector(".collection-wrapper");
-  const itemsContainer = container.querySelector(".collection-items-container");
-  if (wrapper && itemsContainer) {
-    bindCollectionFilters(wrapper, items || [], "inventory", null);
-  }
+  const toolbar = wrapper.querySelector(".collection-toolbar");
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.textContent = "Сбросить";
+  reset.addEventListener("click", () => {
+    toolbar.querySelectorAll("input").forEach(input => { input.value = ""; });
+    toolbar.querySelectorAll("select").forEach(select => { select.selectedIndex = 0; });
+    toolbar.querySelector("input").dispatchEvent(new Event("input"));
+  });
+  toolbar.append(reset);
+  bindCollectionFilters(wrapper, items, "inventory", null);
 
   bindStandaloneCollectionActions(container, null);
 }
