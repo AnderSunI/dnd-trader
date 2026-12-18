@@ -5774,7 +5774,36 @@ body.trader-modal-open {
 .shop-layout { grid-template-rows:auto auto auto minmax(0,1fr); }
 .shop-stock { width:100%; min-width:0; }
 
-#traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .shop-stock :is(.compact-modal-grid,.compact-collection-toolbar) {
+#traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .shop-stock .compact-collection-toolbar {
  display:grid!important;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr))!important;gap:12px!important;
 }
 .shop-stock summary { cursor:pointer; padding:8px; }
+
+.stock-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr)); gap:14px; }
+.stock-item {
+  display:grid; grid-row:span 5; grid-template-rows:subgrid; row-gap:8px;
+  min-width:0; padding:15px; border:1px solid #73614688; border-radius:14px;
+  background:linear-gradient(145deg,#172832,#0a161e 75%); color:#e7e4dc; overflow-wrap:anywhere;
+}
+.stock-item header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:start; gap:10px; }
+.stock-name { flex:1 1 130px; min-width:0; font: bold 18px/1.23 Georgia,serif; }
+.stock-item header strong { flex:none; max-width:48%; overflow-wrap:normal; color:#f2ca80; font-size:16px; font-variant-numeric:tabular-nums; }
+.stock-grade,.stock-count { color:#b5c5ca; font-size:13px; }
+.stock-note { font-size:14px; line-height:1.45; }
+.stock-count { display:flex; align-items:center; border-top:1px solid #cbad6b36; padding-top:8px; min-height:32px; }
+.stock-count span { margin-right:auto; }
+.stock-count button { background:#17323a; border:1px solid #38585d; color:#f6dbac; border-radius:8px; width:36px; height:36px; cursor:pointer; font-size:20px; }
+.stock-count button:hover { background:#245160; }
+.stock-count input { appearance:textfield; text-align:center; }
+.stock-count input::-webkit-inner-spin-button { appearance:none; }
+#traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .stock-item .item-actions {
+  display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px!important;
+}
+#traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .stock-item .btn {
+  width:100%!important;min-width:0!important;min-height:36px!important;white-space:normal!important;font-size:13px!important;
+}
+@media(max-width:600px) {
+  .stock-item {padding:12px;}
+  .stock-count button {width:42px;height:42px;}
+  #traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .stock-item .btn {min-height:44px!important;}
+}

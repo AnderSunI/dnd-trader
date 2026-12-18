@@ -897,7 +897,7 @@ function renderQtyInput(maxQty, itemId, initial = 1, disabled = false) {
   return `
     <input
       type="number"
-      class="qty-input"
+      class="qty-input" aria-label="Количество" inputmode="numeric"
       data-item-id="${itemId}"
       min="1"
       max="${safeMax}"
@@ -1114,6 +1114,14 @@ function renderItemActions(item, context, contextId) {
 }
 
 function handleCollectionActionClick(event, traderFallback = null) {
+  const adjust = event.target.closest("[data-stock-step]");
+  if (adjust) {
+    const input = adjust.closest(".stock-count").querySelector(".qty-input");
+    if (adjust.dataset.stockStep === "+") input.stepUp();
+    else input.stepDown();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  }
   const actionRoot = event.target.closest(
     ".js-buy-item, .js-buy-reserved, .js-add-cart, .js-reserve-item, .js-reserve-from-cart, .js-remove-cart, .js-unreserve, .js-sell-item, .js-remove-inventory, .js-open-desc"
   );
@@ -1277,7 +1285,7 @@ function renderItemsGrid(items, context, contextId) {
   }
 
   return `
-    <div class="traders-grid compact-modal-grid">
+    <div class="stock-grid">
       ${(items || [])
         .map((item) => {
           const itemId = getItemId(item);
@@ -1286,44 +1294,27 @@ function renderItemsGrid(items, context, contextId) {
           const maxQty = Math.max(1, amount || 1);
           const priceText =
             context === "inventory" ? formatSellPrice(item) : formatBuyPrice(item);
-          const rareClass = rarityClass(item?.rarity);
-          const qtyDisabled = amount <= 0;
           const itemEmoji = getItemEmoji(item);
 
+          const details = getItemShortDescription(item) || getItemCharacteristics(item);
           return `
-            <div class="trader-card item-card-common ${escapeHtml(
-              rareClass
-            )}" data-item-id-row="${itemId}">
-              <div class="trader-info">
-                <div class="trader-name ${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity, "font-weight:800;")}>${escapeHtml(itemEmoji)} ${escapeHtml(item?.name || "Без названия")}</div>
-                <div class="trader-type"><span class="${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity, "font-weight:800;")}>💰 ${escapeHtml(priceText)}</span></div>
-                <div class="trader-meta">
-                  <span class="meta-item ${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity)}>${escapeHtml(
-                    normalizeRarity(item?.rarity)
-                  )}</span>
-                  <span class="meta-item">🛠 ${escapeHtml(
-                    normalizeQuality(item?.quality)
-                  )}</span>
-                  <span class="meta-item">${
-                    context === "inventory" ? "🎒 Количество" : "📦 Осталось"
-                  }: ${escapeHtml(String(amount))}</span>
-                </div>
-                <div class="trader-desc">${escapeHtml(
-                  getItemShortDescription(item) || getItemCharacteristics(item)
-                )}</div>
-                <div style="margin-top:10px;">${renderQtyInput(
-                  maxQty,
-                  itemId,
-                  1,
-                  qtyDisabled
-                )}</div>
-                <div style="margin-top:10px;">${renderItemActions(
-                  item,
-                  context,
-                  contextId
-                )}</div>
+            <article class="stock-item" data-item-id-row="${itemId}">
+              <header>
+                <div class="stock-name" ${rarityTextStyle(item?.rarity)}>${escapeHtml(itemEmoji)} ${escapeHtml(item?.name || "Без названия")}</div>
+                <strong>${escapeHtml(priceText)}</strong>
+              </header>
+              <div class="stock-grade">${escapeHtml(normalizeRarity(item?.rarity))} · ${escapeHtml(normalizeQuality(item?.quality))}</div>
+              <div class="stock-note">${details === "—" ? "" : escapeHtml(details)}</div>
+              <div class="stock-count">
+                <span>${context === "inventory" ? "В рюкзаке" : "В наличии"} · ${escapeHtml(String(amount))}</span>
+                ${maxQty > 1 ? `
+                  <button type="button" aria-label="Уменьшить количество" data-stock-step="-">−</button>
+                  ${renderQtyInput(maxQty, itemId)}
+                  <button type="button" aria-label="Увеличить количество" data-stock-step="+">+</button>
+                ` : ""}
               </div>
-            </div>
+              <div class="stock-controls">${renderItemActions(item, context, contextId)}</div>
+            </article>
           `;
         })
         .join("")}
