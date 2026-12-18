@@ -1105,7 +1105,7 @@ function renderItemActions(item, context, contextId) {
         <button class="btn btn-success js-sell-item" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" ${
           disabled ? "disabled" : ""
         }>💰 Продать</button>
-        <button class="btn btn-danger js-remove-inventory" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">🗑 Удалить</button>
+        ${contextId == null ? `<button class="btn btn-danger js-remove-inventory" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">🗑 Удалить</button>` : ""}
       </div>
     `;
   }
@@ -1279,13 +1279,14 @@ function renderItemsTable(items, context, contextId) {
   `;
 }
 
-function renderItemsGrid(items, context, contextId) {
+function renderItemsGrid(items, context, contextId, mode = "grid") {
   if (!items?.length) {
     return `<div class="trader-detail-section"><p>Ничего не найдено.</p></div>`;
   }
 
   return `
-    <div class="stock-grid">
+    <div class="stock-grid stock-${mode === "table" ? "table" : mode === "inventory" ? "list" : "cards"}">
+      ${mode === "table" ? `<div class="stock-columns" aria-hidden="true"><span>Предмет</span><span>Цена за шт.</span><span>Характеристики</span><span>Количество</span><span>Действия</span></div>` : ""}
       ${(items || [])
         .map((item) => {
           const itemId = getItemId(item);
@@ -1303,7 +1304,7 @@ function renderItemsGrid(items, context, contextId) {
                 <div class="stock-name" ${rarityTextStyle(item?.rarity)}>${escapeHtml(itemEmoji)} ${escapeHtml(item?.name || "Без названия")}</div>
                 <strong>${escapeHtml(priceText)}</strong>
               </header>
-              <div class="stock-grade">${escapeHtml(normalizeRarity(item?.rarity))} · ${escapeHtml(normalizeQuality(item?.quality))}</div>
+              <div class="stock-grade">${mode === "table" ? escapeHtml(categoryLabel(item.category_clean || item.category || "misc")) + " · " : ""}${escapeHtml(normalizeRarity(item?.rarity))} · ${escapeHtml(normalizeQuality(item?.quality))}</div>
               <div class="stock-note">${details === "—" ? "" : escapeHtml(details)}</div>
               <div class="stock-count">
                 <span>${context === "inventory" ? "В рюкзаке" : "В наличии"} · ${escapeHtml(String(amount))}</span>
@@ -1383,8 +1384,8 @@ function renderCollectionInto(container, items, context, contextId) {
   const filtered = filterCollectionItems(items, wrapper, context);
   const viewMode = wrapper.querySelector(".view-mode-inline")?.value || "table";
 
-  if (viewMode === "grid") {
-    container.innerHTML = renderItemsGrid(filtered, context, contextId);
+  if (viewMode === "grid" || container.closest(".shop-stock")) {
+    container.innerHTML = renderItemsGrid(filtered, context, contextId, viewMode);
   } else if (viewMode === "inventory") {
     container.innerHTML = renderItemsInventoryList(filtered, context, contextId);
   } else {
@@ -2005,7 +2006,7 @@ function buildTraderTabs(grouped, trader) {
       <div id="sellSection">
         <h3>💰 Продажа торговцу</h3>
         <div class="collection-wrapper">
-          ${buildTraderFilterDrawerMarkup("inventory", "Фильтры продажи", "инвентарь")}
+          ${buildTraderFilterDrawerMarkup("inventory", "Фильтры и вид")}
           <div class="collection-items-container" id="sellItemsContainer"></div>
         </div>
       </div>

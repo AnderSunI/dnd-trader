@@ -5807,3 +5807,39 @@ body.trader-modal-open {
   .stock-count button {width:42px;height:42px;}
   #traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .stock-item .btn {min-height:44px!important;}
 }
+
+/* The available width depends on the portrait, not just the viewport. */
+.shop-stock .collection-items-container { container-type:inline-size; }
+.stock-columns { display:none; }
+.stock-list,.stock-table { grid-template-columns:minmax(0,1fr); gap:8px; }
+.stock-list .stock-item,.stock-table .stock-item {
+  grid-row:auto; grid-template-rows:auto; padding:12px; border-radius:9px;
+}
+.stock-list .stock-item { background:#0c1c24; }
+.stock-table .stock-item { background:#0b1921; }
+.stock-table .stock-item:nth-child(odd) { background:#10232b; }
+.stock-table .stock-count,.stock-list .stock-count { min-height:0; }
+@container (min-width:610px) {
+  :is(.stock-list,.stock-table) .stock-item {
+    grid-template-columns:minmax(0,1fr) 240px; column-gap:18px; align-items:center;
+  }
+  :is(.stock-list,.stock-table) .stock-item > :is(header,.stock-grade,.stock-note) { grid-column:1; }
+  :is(.stock-list,.stock-table) .stock-count { grid-area:1/2; border:none; padding:0; }
+  :is(.stock-list,.stock-table) .stock-controls { grid-area:2/2/4; }
+}
+@container (min-width:850px) {
+  .stock-table { gap:3px; }
+  .stock-table .stock-columns,.stock-table .stock-item {
+    display:grid; grid-template-columns:minmax(0,1.3fr) 92px minmax(0,1fr) 136px 238px;
+    column-gap:12px; padding:9px 12px; align-items:center;
+  }
+  .stock-table .stock-columns { color:#e4c28b; font-size:14px; }
+  .stock-table .stock-item header { display:contents; }
+  .stock-table .stock-name { grid-area:1/1; font-size:16px; }
+  .stock-table .stock-grade { grid-area:2/1; }
+  .stock-table header strong { grid-area:1/2/3; max-width:none; }
+  .stock-table .stock-item .stock-note { grid-area:1/3/3; }
+  .stock-table .stock-count { grid-area:1/4/3; flex-wrap:wrap; }
+  .stock-table .stock-count span { width:100%; margin-bottom:5px; }
+  .stock-table .stock-controls { grid-area:1/5/3; }
+}
