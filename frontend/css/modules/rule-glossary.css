@@ -1,8 +1,8 @@
 button.rule-word[data-rule] {
   display:inline; margin:0; padding:0; border:0; border-radius:2px; min-height:0;
-  background:none; box-shadow:none; color:var(--ink); font:inherit; font-weight:600;
+  background:none; box-shadow:none; color:#d8dfdf; font:inherit; font-weight:500;
   vertical-align:baseline; cursor:help; letter-spacing:inherit; text-transform:none;
-  text-decoration:underline dotted color-mix(in srgb,var(--ink) 48%,transparent);
+  text-decoration:underline dotted #93aead99 1px;
   text-underline-offset:.2em; white-space:normal; text-align:left;
 }
 .rule-word svg,#rule-gloss svg {
@@ -11,7 +11,17 @@ button.rule-word[data-rule] {
 }
 .rule-word[data-rule=necrotic] svg, #rule-gloss[data-rule=necrotic] svg { fill:#532784; }
 .rule-word:is([data-rule=advantage],[data-rule=disadvantage]) svg { stroke-width:3; }
-button.rule-word:is(:hover,:focus-visible,[aria-describedby]) { background:#ffffff10; text-decoration-style:solid; }
+button.rule-word svg { color:var(--ink); }
+:is(.bestiari-ref-ability-grid,.bestiari-ref-monster-core-grid) button.rule-word svg {
+  color:color-mix(in srgb,var(--ink) 68%,#afbabd);
+}
+button.rule-word:is(:focus-visible,[aria-describedby]) {
+  color:var(--ink); background:#ffffff0b; text-decoration:underline solid currentColor 1px;
+}
+button.rule-word:focus-visible { outline:2px solid #9edbd5; outline-offset:3px; }
+@media (hover:hover) {
+  button.rule-word:hover { color:var(--ink); text-decoration:underline solid currentColor 1px; }
+}
 #rule-gloss {
   position:fixed; inset:auto; margin:0; z-index:99999; padding:14px 16px;
   width:min(320px,100vw - 24px); box-sizing:border-box; border:1px solid #94754d; border-radius:10px;
@@ -20,7 +30,6 @@ button.rule-word:is(:hover,:focus-visible,[aria-describedby]) { background:#ffff
 }
 #rule-gloss strong { display:block; font:bold 18px/1.25 Georgia,serif; color:var(--ink); margin-bottom:6px; }
 
-.bestiari-ref-main-copy h3 button.rule-word { font:inherit; text-decoration:none; color:inherit; }
-.bestiari-ref-main-copy h3 button.rule-word svg { color:var(--ink); }
+.bestiari-ref-main-copy h3 button.rule-word { font:inherit; color:inherit; }
 .bestiari-ref-ability-grid button.rule-word { white-space:nowrap; min-height:32px; font-size:13px; letter-spacing:0; }
 .bestiari-ref-monster-core-grid button.rule-word { min-height:28px; font-size:12px; letter-spacing:0; }
