@@ -5731,3 +5731,19 @@ body.trader-modal-open {
   }
 }
 
+
+/* Shared goods detail in trade, cart and quick inventory */
+#itemDescriptionModal { z-index: 120000; background: #02080dc9; }
+#itemDescriptionModal .modal-content {
+  width: min(94vw, 34rem); box-sizing: border-box; max-height: 84dvh; overflow: auto;
+  margin: 8dvh auto; padding: clamp(18px,4vw,30px); border: 1px solid #806642;
+  border-radius: 16px; background: linear-gradient(135deg,#182935,#09141c 75%);
+  color: #eee7db; overflow-wrap: anywhere;
+}
+#itemDescriptionContent h2 { margin: 0 34px 6px 0; font: bold 1.55rem/1.2 Georgia,serif; }
+#itemDescriptionContent .goods-meta, #itemDescriptionContent dt { color: #bac6ca; font-size: .9rem; }
+#itemDescriptionContent dl { display:flex; flex-wrap:wrap; gap:16px 30px; border-block:1px solid #b397604d; padding:16px 0; }
+#itemDescriptionContent dd { margin:4px 0 0; color:#f1d29a; font-weight:600; }
+#itemDescriptionContent p, #itemDescriptionContent .goods-traits { white-space: pre-line; line-height:1.6; }
+#itemDescriptionModal .modal-content { position: relative; }
+#itemDescriptionModal .close { position:absolute; inset:12px 12px auto auto; width:36px; height:36px; }

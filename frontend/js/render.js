@@ -1,3 +1,5 @@
+import { ruleLabel, ruleText } from "./modules/ruleGlossary.js";
+import { findRule } from "./modules/ruleTerms.js";
 // ============================================================
 // frontend/js/render.js
 // Рендер фронта под RPG-визуал:
@@ -773,22 +775,26 @@ function getItemPriceNumeric(item, context = "trader") {
   );
 }
 
-function getItemCharacteristics(item) {
+function itemFacts(item) {
   const props = parseJsonObject(item?.properties);
-  const parts = [];
+  const fields = [
+    ["Урон", props.damage], ["Тип урона", props.damage_type], ["КД", props.ac],
+    ["Дистанция", props.range], ["Лечение", props.healing],
+    ["Вес", item?.weight], ["Слот", item?.slot],
+  ].filter(([,v]) => v != null && v !== "");
+  const traits = String(props.special_properties || "").split(/,\s*/).map(value => {
+    const key = value.trim().toLowerCase();
+    return ["light","finesse","versatile","two-handed","extra reach"].includes(key)
+      ? findRule(key)[2] : value.trim();
+  }).filter(Boolean);
+  if (item?.is_magical) traits.push("Магический");
+  if (item?.attunement) traits.push("Требует настройки");
+  return { fields, traits: [...new Set(traits)] };
+}
 
-  if (props.damage) parts.push(`Урон: ${props.damage}`);
-  if (props.damage_type) parts.push(`Тип: ${props.damage_type}`);
-  if (props.ac) parts.push(`КД: ${props.ac}`);
-  if (props.range) parts.push(`Дистанция: ${props.range}`);
-  if (props.healing) parts.push(`Лечение: ${props.healing}`);
-  if (props.special_properties) parts.push(`Свойства: ${props.special_properties}`);
-  if (item?.weight) parts.push(`Вес: ${item.weight}`);
-  if (item?.slot) parts.push(`Слот: ${item.slot}`);
-  if (item?.is_magical) parts.push("Магический");
-  if (item?.attunement) parts.push("Требует настройки");
-
-  return parts.length ? parts.join(" • ") : "—";
+function getItemCharacteristics(item) {
+  const { fields, traits } = itemFacts(item);
+  return [...fields.map(([k,v]) => k + ": " + v), ...traits].join(" • ") || "—";
 }
 
 function getItemShortDescription(item, maxLength = 110) {
@@ -801,37 +807,18 @@ function getItemShortDescription(item, maxLength = 110) {
   return `${text.slice(0, maxLength)}...`;
 }
 
-function getItemFullDescription(item) {
-  const props = parseJsonObject(item?.properties);
-  const requirements = parseJsonObject(item?.requirements);
-  const lines = [];
-
-  if (item?.description) lines.push(String(item.description));
-  if (item?.description_ru && item.description_ru !== item?.description) {
-    lines.push(String(item.description_ru));
-  }
-  if (item?.lore) lines.push(`Лор: ${item.lore}`);
-  if (item?.effect) lines.push(`Эффект: ${item.effect}`);
-  if (item?.rules_text) lines.push(`Правила: ${item.rules_text}`);
-  if (props.damage) lines.push(`Урон: ${props.damage}`);
-  if (props.damage_type) lines.push(`Тип урона: ${props.damage_type}`);
-  if (props.ac) lines.push(`КД: ${props.ac}`);
-  if (props.range) lines.push(`Дистанция: ${props.range}`);
-  if (props.healing) lines.push(`Лечение: ${props.healing}`);
-  if (props.special_properties) lines.push(`Свойства: ${props.special_properties}`);
-
-  const reqKeys = Object.keys(requirements || {});
-  if (reqKeys.length) {
-    lines.push(
-      `Требования: ${reqKeys.map((k) => `${k}: ${requirements[k]}`).join(", ")}`
-    );
-  }
-
-  if (!lines.length) {
-    lines.push("Подробное описание пока отсутствует.");
-  }
-
-  return lines.join("\n\n");
+function itemParagraphs(item) {
+  const requirements = Object.entries(parseJsonObject(item.requirements))
+    .map(([k,v]) => k + ": " + v).join(", ");
+  const seen = new Set();
+  return [["", item.description], ["", item.description_ru], ["Эффект", item.effect],
+    ["Правила", item.rules_text], ["Требования", requirements], ["Лор", item.lore]]
+    .flatMap(([label, raw]) => {
+      const text = String(raw ?? "").trim();
+      if (!text || seen.has(text)) return [];
+      seen.add(text);
+      return [label ? label + ": " + text : text];
+    });
 }
 
 // ------------------------------------------------------------
@@ -846,7 +833,7 @@ function ensureDescriptionModal() {
     modal.className = "modal";
     modal.innerHTML = `
       <div class="modal-content">
-        <span class="close">&times;</span>
+        <button type="button" class="close" aria-label="Закрыть описание">&times;</button>
         <div id="itemDescriptionContent"></div>
       </div>
     `;
@@ -886,22 +873,17 @@ function openItemDescriptionModal(item, context = "trader") {
 
   const priceText = context === "inventory" ? formatSellPrice(item) : formatBuyPrice(item);
   const rareClass = rarityClass(item?.rarity);
-  const itemEmoji = getItemEmoji(item);
-  const titleStyle = rarityTextStyle(item?.rarity, "font-weight:800;");
-
+  const { fields, traits } = itemFacts(item);
+  const paragraphs = itemParagraphs(item);
   content.innerHTML = `
-    <h2 class="${escapeHtml(rareClass)}" ${titleStyle}>${escapeHtml(itemEmoji)} ${escapeHtml(item?.name || "Без названия")}</h2>
-    <div class="item-meta-block">
-      <p><strong>💰 Цена:</strong> ${escapeHtml(priceText)}</p>
-      <p><strong>🎖 Редкость:</strong> <span class="${escapeHtml(
-        rareClass
-      )}" ${rarityTextStyle(item?.rarity)}>${escapeHtml(normalizeRarity(item?.rarity))}</span></p>
-      <p><strong>🛠 Качество:</strong> ${escapeHtml(normalizeQuality(item?.quality))}</p>
-      <p><strong>📌 Характеристики:</strong> ${escapeHtml(getItemCharacteristics(item))}</p>
-    </div>
-    <pre class="item-description-pre">${escapeHtml(getItemFullDescription(item))}</pre>
+    <h2 class="${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity)}>${escapeHtml(item.name || "Без названия")}</h2>
+    <div class="goods-meta">${escapeHtml(normalizeRarity(item.rarity))} · ${escapeHtml(normalizeQuality(item.quality))}</div>
+    <dl>${[[context === "inventory" ? "Продажа" : "Цена", priceText], ...fields].map(([key,value]) =>
+      `<div><dt>${ruleLabel(key,escapeHtml)}</dt><dd>${ruleText(value,escapeHtml)}</dd></div>`).join("")}</dl>
+    ${traits.length ? `<div class="goods-traits">${traits.map(v => ruleLabel(v,escapeHtml)).join(" · ")}</div>` : ""}
+    ${paragraphs.map(text => `<p>${ruleText(text,escapeHtml)}</p>`).join("")}
   `;
-
+  modal.querySelector(".modal-content").scrollTop = 0;
   modal.style.display = "block";
 }
 
@@ -1275,7 +1257,7 @@ function renderItemsTable(items, context, contextId) {
                   <td class="item-quality-cell-round65 ${escapeHtml(rareClass)}" ${rarityTextStyle(item?.rarity, "font-weight:700;")} title="Качество: ${escapeHtml(qualityLabel)} • Редкость: ${escapeHtml(rarityLabel)}">${escapeHtml(qualityLabel)}</td>
                   <td class="item-stock-cell-round65" title="${escapeHtml(amountLabel)}">${escapeHtml(String(amount))}</td>
                   <td class="item-desc-cell-v48 item-desc-cell-round65">
-                    <span title="${escapeHtml(getItemFullDescription(item) || shortDescription)}">${escapeHtml(shortDescription)}</span>
+                    <span title="${escapeHtml(itemParagraphs(item).join("\n") || shortDescription)}">${escapeHtml(shortDescription)}</span>
                   </td>
                   <td class="item-qty-cell-v48 item-qty-cell-round65">${renderQtyInput(maxQty, itemId, 1, qtyDisabled)}</td>
                   <td class="add-cell item-actions-cell-v48 item-actions-cell-round65">${renderItemActions(item, context, contextId)}</td>
