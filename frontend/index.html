@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/modules/cabinet-shell.css" />
   <link rel="stylesheet" href="/modules/account.css" />
   <link rel="stylesheet" href="/modules/market.css" />
-  <link rel="stylesheet" href="/modules/trader-modal.css" />
+  <link rel="stylesheet" href="/modules/trader-modal.css?v=merchant-3" />
   <link rel="stylesheet" href="/modules/inventory.css" />
   <link rel="stylesheet" href="/modules/character.css" />
   <link rel="stylesheet" href="/modules/map.css" />
@@ -128,7 +128,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/></svg>
           </label>
           <div id="authRepeat" hidden>
-            <small>От 15 символов, до 72 байт в UTF-8.</small>
+            <small>От 8 символов, до 72 байт в UTF-8.</small>
             <label>Повторите пароль<input placeholder="Повторите пароль" id="repeatPassword" type="password" autocomplete="new-password" disabled></label>
           </div>
 
@@ -366,11 +366,13 @@
 
   <script type="importmap">
     {"imports": {
-      "/js/render.js": "/js/render.js?v=merchant-2",
-      "/js/modules/ruleGlossary.js": "/js/modules/ruleGlossary.js?v=merchant-2",
-      "/js/modules/ruleTerms.js": "/js/modules/ruleTerms.js?v=merchant-2"
+      "/js/modules/uiBindings.js": "/js/modules/uiBindings.js?v=merchant-3",
+      "/js/modules/traderRestockFlow.js": "/js/modules/traderRestockFlow.js?v=merchant-3",
+      "/js/render.js": "/js/render.js?v=merchant-3",
+      "/js/modules/ruleGlossary.js": "/js/modules/ruleGlossary.js?v=merchant-3",
+      "/js/modules/ruleTerms.js": "/js/modules/ruleTerms.js?v=merchant-3"
     }}
   </script>
-  <script type="module" src="/js/app.js?v=merchant-2"></script>
+  <script type="module" src="/js/app.js?v=merchant-3"></script>
 </body>
 </html>

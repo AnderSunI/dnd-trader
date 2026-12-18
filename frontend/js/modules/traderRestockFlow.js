@@ -91,7 +91,7 @@ export async function handleGuestRestockFlow({
   renderAllLocalState,
 } = {}) {
   if (getEffectiveRole() !== "gm") {
-    showToast("В гостевом режиме restock доступен только ГМу");
+    showToast("В гостевом режиме менять запасы может только мастер");
     return;
   }
 
@@ -103,7 +103,7 @@ export async function handleGuestRestockFlow({
   });
 
   if (!updated) {
-    showToast("Торговец для restock не найден");
+    showToast("Торговец не найден");
     return;
   }
 
@@ -114,7 +114,7 @@ export async function handleGuestRestockFlow({
     mode: "guest/local",
   });
 
-  showToast(`Локальный restock выполнен (${reroll ? "реролл" : "обновление"})`);
+  showToast(reroll ? "Количество товаров определено заново" : "Запасы пополнены");
   if (activeTraderId === traderId) {
     await openTraderModal(traderId);
   } else {
@@ -142,7 +142,6 @@ export async function handleServerRestockFlow({
     await refreshTraderById(traderId);
   }
 
-  const modeLabel = reroll ? "реролл" : "обновление";
   const historyTrader = traderFromPayload && typeof traderFromPayload === "object"
     ? traderFromPayload
     : { id: traderId };
@@ -154,7 +153,7 @@ export async function handleServerRestockFlow({
     mode: "server",
   });
 
-  showToast(`Ассортимент обновлён (${modeLabel})`);
+  showToast(payload.updated_slots === 0 ? "Запасы не изменились" : reroll ? "Количество товаров определено заново" : "Запасы пополнены");
 
   if (activeTraderId === traderId) {
     await openTraderModal(traderId);

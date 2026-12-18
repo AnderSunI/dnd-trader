@@ -96,8 +96,8 @@ def create_user(db: Session, email: str, password: str) -> User:
     """
     Создать нового пользователя.
     """
-    if len(password) < 15 or len(password.encode("utf-8")) > 72 or not password.strip():
-        raise ValueError("Пароль должен содержать от 15 символов и не больше 72 байт UTF-8")
+    if len(password) < 8 or len(password.encode("utf-8")) > 72 or not password.strip():
+        raise ValueError("Пароль должен содержать от 8 символов и не больше 72 байт UTF-8")
     existing = get_user_by_email(db, email)
     if existing:
         raise ValueError("Пользователь с таким email уже существует")

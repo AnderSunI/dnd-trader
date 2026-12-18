@@ -83,20 +83,16 @@ function normalizeTraderIdForMarkup(traderId) {
 
 function buildRestockButtonsMarkup(traderId) {
   const normalizedId = normalizeTraderIdForMarkup(traderId);
-  return `
-    <div class="stock-options">
-      <button
-        class="js-restock-trader"
-        data-trader-id="${normalizedId}"
-        data-reroll="0"
-      >Обновить ассортимент</button>
-      <button
-        class="js-restock-trader"
-        data-trader-id="${normalizedId}"
-        data-reroll="1"
-      >Сменить ассортимент</button>
-    </div>
-  `;
+  const actions = [
+    ["Пополнить", "Без уменьшения запаса", "M4 10a8 8 0 1 1 1 7M4 4v6h6M12 9v6M9 12h6"],
+    ["Перебросить", "Может стать меньше", "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 7h.1M17 7h.1M12 12h.1M7 17h.1M17 17h.1"]
+  ];
+  return `<div class="stock-options" role="group" aria-label="Запасы торговца">${actions.map(([label, hint, icon], index) => `
+    <button type="button" class="js-restock-trader" data-trader-id="${normalizedId}" data-reroll="${index}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true"><path d="${icon}"/></svg>
+      <span>${label}<small>${hint}</small></span>
+    </button>`).join("")}</div>`;
+
 }
 
 // ------------------------------------------------------------
@@ -1034,6 +1030,18 @@ function filterCollectionItems(items, wrapper, context = "trader") {
 // ------------------------------------------------------------
 // 🎮 ITEM ACTIONS
 // ------------------------------------------------------------
+const marketPaths = {
+  coin: "M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20ZM12 6l5 6-5 6-5-6Z",
+  cart: "M2 3h3l3 13h11l3-10H6M10 20h.1M18 20h.1",
+  reserve: "M6 3h12v18l-6-4-6 4Z",
+  book: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
+  remove: "M3 6h18M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7M14 10v7",
+  filter: "M3 6h18M3 12h18M3 18h18M8 3v6M16 9v6M9 15v6"
+};
+function marketIcon(key) {
+  return `<svg class="market-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${marketPaths[key]}"/></svg>`;
+}
+
 function renderItemActions(item, context, contextId) {
   const itemId = getItemId(item);
   const traderId = getItemTraderId(item, contextId);
@@ -1047,15 +1055,15 @@ function renderItemActions(item, context, contextId) {
         <button class="btn btn-success js-buy-item" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" ${
           disabled ? "disabled" : ""
         }>
-          🛒 ${disabled ? "Нет в наличии" : "Купить"}
+          ${marketIcon("coin")} ${disabled ? "Нет в наличии" : "Купить"}
         </button>
         <button class="btn btn-primary js-add-cart" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" ${
           disabled ? "disabled" : ""
-        }>🎒 В корзину</button>
+        }>${marketIcon("cart")} В корзину</button>
         <button class="btn btn-warning js-reserve-item" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" ${
           disabled ? "disabled" : ""
-        }>📌 Резерв</button>
-        <button class="btn js-open-desc" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" data-context="trader">📖 Описание</button>
+        }>${marketIcon("reserve")} Резерв</button>
+        <button class="btn js-open-desc" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" data-context="trader">${marketIcon("book")} Описание</button>
       </div>
     `;
   }
@@ -1084,11 +1092,11 @@ function renderItemActions(item, context, contextId) {
     const disabled = owned <= 0;
     return `
       <div class="item-actions item-actions-stack">
-        <button class="btn js-open-desc" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" data-context="inventory">📖 Описание</button>
+        <button class="btn js-open-desc" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" data-context="inventory">${marketIcon("book")} Описание</button>
         <button class="btn btn-success js-sell-item" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" ${
           disabled ? "disabled" : ""
-        }>💰 Продать</button>
-        ${contextId == null ? `<button class="btn btn-danger js-remove-inventory" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">🗑 Удалить</button>` : ""}
+        }>${marketIcon("coin")} Продать</button>
+        ${contextId == null ? `<button class="btn btn-danger js-remove-inventory" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">${marketIcon("remove")} Удалить</button>` : ""}
       </div>
     `;
   }
@@ -1616,11 +1624,9 @@ function buildTraderHeader(trader, tabsMarkup = "") {
   const hasImage = Boolean(imageUrl);
 
   const relationshipProgress = getTraderRelationshipProgress(trader);
-  const repStars = getReputationStars(Math.round(relationshipProgress.percent / 20));
   const repTitle = getTraderRelationshipLabel(trader);
   const skillTitle = trader?.skill_label || getTraderLevelLabel(trader?.trader_level || trader?.level || 1);
   const currentDiscount = getTraderDiscountDisplay(trader);
-  const traderEmoji = getTraderEmoji(trader?.type);
   const restockButtonsMarkup = buildRestockButtonsMarkup(trader?.id);
   const traderLevel = Number(trader?.trader_level || trader?.level || 1) || 1;
   const walletLabel = trader?.money_label || trader?.gold_label || trader?.gold || "—";
@@ -1629,22 +1635,16 @@ function buildTraderHeader(trader, tabsMarkup = "") {
   ensureTraderAtmosphereStyles();
 
   return `
-    <div class="shop-layout${hasImage ? " with-portrait" : ""}">
-        ${
-          hasImage
-            ? `
-          <aside class="shop-portrait">
-            <div class="trader-modal-image-wrap">
-              <img class="trader-modal-image" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(
-                  trader?.name || "Торговец"
-                )}" loading="eager" decoding="async" />
-            </div>
+    <div class="shop-layout with-portrait">
+        <aside class="merchant-side">
+          <div class="shop-portrait">
+            ${hasImage ? `<div class="trader-modal-image-wrap">
+              <img class="trader-modal-image" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(trader?.name || "Торговец")}" decoding="async" />
+            </div>` : ""}
             <div class="shop-standing">${escapeHtml(repTitle)} · ${escapeHtml(String(relationshipProgress.percent))}%</div>
-          </aside>
-        `
-            : ""
-        }
-
+          </div>
+          ${restockButtonsMarkup}
+        </aside>
         <section class="merchant-heading">
           ${buildTraderModalChrome(trader)}
           <div class="shop-identity">
@@ -1652,22 +1652,16 @@ function buildTraderHeader(trader, tabsMarkup = "") {
               <div role="heading" aria-level="2">${escapeHtml(trader?.name || "Безымянный торговец")}</div>
             </div>
 
-            <div class="trader-meta trader-modal-meta">
-              <span class="meta-item">${escapeHtml(traderEmoji)} ${escapeHtml(trader?.type || "—")}</span>
-              <span class="meta-item">${getRegionEmoji()} ${escapeHtml(trader?.region || "—")}</span>
-              <span class="meta-item">${getSettlementEmoji()} ${escapeHtml(trader?.settlement || "—")}</span>
-              <span class="meta-item">⭐ ${escapeHtml(repStars)}</span>
+            <div class="merchant-location">
+              <strong>${escapeHtml(trader?.type || "Торговец")}</strong>
+              ${[trader?.settlement,trader?.region].filter(Boolean).map(place=>`<span>${escapeHtml(place)}</span>`).join("")}
             </div>
-
           </div>
         </section>
         <div class="shop-terms">
-          <div><span>Торговец · ур. ${escapeHtml(String(traderLevel))}</span><strong>${escapeHtml(skillTitle)}</strong></div>
-          <div><span>Скидка в цене</span><strong>${escapeHtml(String(currentDiscount))}%</strong></div>
-          <div><span>Золото торговца</span><strong>${escapeHtml(String(walletLabel))}</strong></div>
-        </div>
-        <div class="shop-story">
-          ${restockButtonsMarkup}
+          <div><span>Уровень ${escapeHtml(String(traderLevel))}</span><strong>${escapeHtml(skillTitle)}</strong></div>
+          <div><span>Скидка</span><strong>${escapeHtml(String(currentDiscount))}%</strong></div>
+          <div><span>Кошелёк торговца</span><strong>${escapeHtml(String(walletLabel))}</strong></div>
         </div>
         <div class="shop-stock">
       <div class="trader-modal-tabs-flow">
@@ -1719,29 +1713,14 @@ function buildTraderInfo(trader) {
       <strong>Отношения · ${escapeHtml(repTitle)}</strong>
       <span>${escapeHtml(String(relationshipProgress.current))} из ${escapeHtml(String(relationshipProgress.max))}${relationshipProgress.toNext ? ` · до следующего уровня ${escapeHtml(String(relationshipProgress.toNext))}` : ""}</span>
     </div>
-    ${buildTraderCounterPanel(trader)}
-    <div class="trader-detail-section">
-      <h4>Описание</h4>
-      <p>${escapeHtml(trader?.description || "Описание отсутствует")}</p>
-    </div>
-
-    <div class="trader-detail-section">
-      <h4>Специализация</h4>
-      <p>${escapeHtml(
-        parseJsonArray(trader?.specialization).join(", ") ||
-          safe(trader?.specialization, "—")
-      )}</p>
-    </div>
-
-    <div class="trader-detail-section">
-      <h4>Особенности</h4>
-      <p>${escapeHtml(safe(trader?.personality, "—"))}</p>
-    </div>
-
-    <div class="trader-detail-section">
-      <h4>Слухи и задания</h4>
-      <p>${escapeHtml(safe(trader?.rumors, "—"))}</p>
-    </div>
+    <article class="merchant-story">
+      ${trader.description ? `<p>${escapeHtml(trader.description)}</p>` : ""}
+      <div class="merchant-specialties">${parseJsonArray(trader.specialization).map(value =>
+        `<span>${escapeHtml(String(value).replace(/^профессия:\s*/i,""))}</span>`).join("") || escapeHtml(safe(trader.specialization,""))}</div>
+      ${[["Характер",trader.personality],["Слухи и задания",trader.rumors]].filter(([,v])=>v).map(([label,v])=>
+        `<section><h4>${label}</h4><p>${escapeHtml(String(v))}</p></section>`).join("")}
+      <details><summary>Заметки у прилавка</summary>${buildTraderCounterPanel(trader)}</details>
+    </article>
   `;
 }
 
@@ -1750,7 +1729,7 @@ function buildTraderFilterDrawerMarkup(context = "trader", title = "Фильтр
   return `
     <details class="trader-filter-drawer">
       <summary>
-        <span>⚙️ ${escapeHtml(title)}</span>
+        <span>${marketIcon("filter")} ${escapeHtml(title)}</span>
         ${countLabel ? `<strong>${escapeHtml(countLabel)}</strong>` : ""}
       </summary>
       ${getCompactCollectionFiltersMarkup(context, context !== "cart")}
