@@ -1,14 +1,14 @@
 /* Two columns, six panoramas each. Crop a few pixels inside every cell. */
-body[data-cabinet-active-tab="myaccount"] { --scene:99.6% .5%; }
-body[data-cabinet-active-tab="inventory"] { --scene:.4% 20.3%; }
-body[data-cabinet-active-tab="history"] { --scene:99.6% 20.3%; }
-body[data-cabinet-active-tab="quests"] { --scene:.4% 40%; }
-body[data-cabinet-active-tab="map"] { --scene:99.6% 40%; }
-body[data-cabinet-active-tab="files"] { --scene:.4% 59.8%; }
-body[data-cabinet-active-tab="playernotes"] { --scene:99.6% 59.8%; }
-body[data-cabinet-active-tab="support"] { --scene:.4% 79.6%; }
-body[data-cabinet-active-tab="project"] { --scene:99.6% 79.6%; }
-body[data-cabinet-active-tab="gmnotes"] { --scene:.4% 99.3%; }
+body[data-cabinet-active-tab="myaccount"] { --crop:-895px -4px; --scene:99.6% .5%; }
+body[data-cabinet-active-tab="inventory"] { --crop:-8px -152px; --scene:.4% 20.3%; }
+body[data-cabinet-active-tab="history"] { --crop:-895px -152px; --scene:99.6% 20.3%; }
+body[data-cabinet-active-tab="quests"] { --crop:-8px -300px; --scene:.4% 40%; }
+body[data-cabinet-active-tab="map"] { --crop:-895px -300px; --scene:99.6% 40%; }
+body[data-cabinet-active-tab="files"] { --crop:-8px -448px; --scene:.4% 59.8%; }
+body[data-cabinet-active-tab="playernotes"] { --crop:-895px -448px; --scene:99.6% 59.8%; }
+body[data-cabinet-active-tab="support"] { --crop:-8px -595px; --scene:.4% 79.6%; }
+body[data-cabinet-active-tab="project"] { --crop:-895px -595px; --scene:99.6% 79.6%; }
+body[data-cabinet-active-tab="gmnotes"] { --crop:-8px -743px; --scene:.4% 99.3%; }
 body:is(.cabinet-tab-myaccount,.cabinet-tab-inventory,.cabinet-tab-history,.cabinet-tab-quests,.cabinet-tab-map,.cabinet-tab-files,.cabinet-tab-playernotes,.cabinet-tab-support,.cabinet-tab-project,.cabinet-tab-gmnotes) #cabinetModal {
   --art:url("/static/images/cabinet-scenes.jpg");
 }
@@ -29,9 +29,9 @@ body:is(.cabinet-tab-myaccount,.cabinet-tab-inventory,.cabinet-tab-history,.cabi
   .support-hero, .project-ref-hero
 )::before {
   content:""; position:absolute; pointer-events:none; z-index:-1;
-  right:0; top:0; width:min(100%,900px); aspect-ratio:6; max-height:100%;
+  right:0; top:0; width:min(100%,870px); aspect-ratio:6.2; max-height:100%;
   border-radius:inherit;
-  background:linear-gradient(90deg,#051116 0%, #05111670 44%, #05111620 75%,#05111680),url("/static/images/cabinet-scenes.jpg") var(--scene) / 202% 623% no-repeat;
+  background:linear-gradient(90deg,#051116 0%, #05111670 44%, #05111620 75%,#05111680),url("/static/images/cabinet-scenes.jpg") var(--crop) / 1774px 887px no-repeat;
   opacity:.64;
   mask-image:linear-gradient(#000 65%,transparent);
 }
