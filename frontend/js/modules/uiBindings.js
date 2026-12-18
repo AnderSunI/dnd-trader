@@ -83,7 +83,7 @@ export function bindAuthButtons({ getEl, handleLogout, handleLogin, handleRegist
     getEl("doLogin").hidden = next;
     getEl("doRegister").hidden = !next;
     getEl("authTitle").textContent = next ? "Создание аккаунта" : "Вход в аккаунт";
-    getEl("authSwitch").textContent = next ? "Уже есть аккаунт? Войти" : "Зарегистрироваться";
+    getEl("authSwitch").textContent = next ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться";
   }
   getEl("showAuthBtn")?.addEventListener("click", () => { setMode(false); dialog.showModal(); });
   getEl("logoutBtn")?.addEventListener("click", handleLogout);

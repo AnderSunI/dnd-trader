@@ -111,17 +111,29 @@
     <!-- АВТОРИЗАЦИЯ -->
     <dialog id="authContainer" aria-labelledby="authTitle">
       <div class="auth-scene">
-        <div class="auth-brand">D&amp;D <span>Trader</span></div>
+        <div class="auth-brand">
+          <div class="auth-sign">
+            <svg viewBox="0 0 80 96" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="40" cy="50" r="34"/><path d="M40 1V26M40 76V95M0 50H13M67 50H80M30 11H50M34 6H46"/>
+              <path fill="currentColor" d="M15 68V47L22 34L29 47V54H33V36L40 19L47 36V54H51V47L58 34L65 47V68H46V61Q40 49 34 61V68Z"/>
+            </svg>
+            <strong>D&amp;D<br><span>Trader</span></strong>
+            <small>Цифровая платформа для настольных ролевых приключений</small>
+          </div>
+        </div>
         <form id="accountAccess">
           <button type="button" id="authClose" aria-label="Закрыть">×</button>
           <h2 id="authTitle">Вход в аккаунт</h2>
           <label>Электронная почта<input id="loginEmail" type="email" placeholder="name@example.com" autocomplete="username" required autofocus></label>
-          <label>Пароль<input id="loginPassword" type="password" autocomplete="current-password" required></label>
+          <label>Пароль<span class="auth-secret"><input placeholder="Введите пароль" id="loginPassword" type="password" autocomplete="current-password" required></span></label>
+          <label class="auth-reveal" title="Показать пароль"><input type="checkbox" id="authReveal" aria-label="Показать пароль">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/></svg>
+          </label>
           <div id="authRepeat" hidden>
-            <small>От 12 символов, до 72 байт в UTF-8. Кириллица обычно занимает 2 байта на букву.</small>
-            <label>Повторите пароль<input id="repeatPassword" type="password" autocomplete="new-password" disabled></label>
+            <small>От 12 символов, до 72 байт в UTF-8.</small>
+            <label>Повторите пароль<input placeholder="Повторите пароль" id="repeatPassword" type="password" autocomplete="new-password" disabled></label>
           </div>
-          <label class="auth-reveal"><input type="checkbox" id="authReveal"> Показать пароль</label>
+
           <p role="status" id="authMessage"></p>
           <button id="doLogin" type="submit">Войти</button>
           <button id="doRegister" type="submit" hidden>Создать аккаунт</button>
