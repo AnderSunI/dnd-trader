@@ -1794,11 +1794,13 @@ async function loadTraders() {
   rerenderTraders();
 }
 
-async function loadInventoryFromServer() {
+async function loadInventoryFromServer(traderId = STATE.activeTraderId) {
   if (!STATE.token) return;
 
   try {
-    const data = await fetchPlayerInventory();
+    const token = STATE.token;
+    const data = await fetchPlayerInventory(traderId);
+    if (token !== STATE.token || traderId !== STATE.activeTraderId) return;
     STATE.inventory = normalizeApiList(data, "items").map((item) => normalizeInventoryItem(item));
     updateUserMoneyFromPayload(data);
     syncGlobalStateBridges();
@@ -2042,6 +2044,7 @@ function bindRoleSwitchButton() {
 // 4) восстанавливаем UI-предпочтения (вкладки/вид)
 window.openTraderModal = createOpenTraderModalAction({
   state: STATE,
+  loadInventoryFromServer,
   refreshTraderById,
   syncGlobalStateBridges,
   renderOpenTraderModal,

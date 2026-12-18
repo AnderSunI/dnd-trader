@@ -74,3 +74,25 @@ class TraderRoutes(unittest.IsolatedAsyncioTestCase):
     async def test_missing_and_invalid_id(self):
         self.assertEqual((await self.get("/traders/999"))["status"], "error")
         await self.get("/traders/unknown", 422)
+
+    async def test_shop_quote_matches_actual_trade(self):
+        from app.models import User
+        from app.services.inventory import buy_item, sell_item
+        with Session(self.engine) as db:
+            db.add_all([
+                User(id=1, email="shop@example.invalid", hashed_password="unused"),
+                Trader(id=1, name="Iris", type="herbs", reputation=6000, gold=50),
+                Item(id=1, name="Mint", category="plants", price_gold=2, price_copper=7),
+                TraderItem(trader_id=1, item_id=1, quantity=5, price_gold=3, price_copper=9),
+            ])
+            db.commit()
+        shop = (await self.get("/traders/1"))["trader"]
+        self.assertEqual(shop["discount_percent"], 20)
+        quote = shop["items"][0]
+        with Session(self.engine) as db:
+            args = dict(db=db, user_id=1, trader_id=1, item_id=1)
+            for key, action in [("buy", buy_item), ("sell", sell_item)]:
+                result = action(**args)
+                for unit in ("gold", "silver", "copper"):
+                    field = f"{key}_price_{unit}"
+                    self.assertEqual(quote[field], result["unit_" + field])

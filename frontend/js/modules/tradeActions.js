@@ -310,7 +310,9 @@ export function createTradeActions(deps) {
 
     const selectedTraderId = normalizeTraderId(traderIdOverride ?? item.trader_id ?? state.activeTraderId);
     const trader = selectedTraderId != null ? getTraderById(selectedTraderId) : null;
+    if (!trader) throw new Error("Торговец для продажи не выбран");
     const totalCp = getSellTotalCp(item, qty);
+    if (getTraderMoneyCp(trader) < totalCp) throw new Error("У торговца недостаточно золота");
 
     state.guestMoneyCp = Math.max(0, getCurrentMoneyCp() + totalCp);
     persistGuestMoney();

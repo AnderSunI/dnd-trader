@@ -415,10 +415,11 @@ def create_traders_router(
             trader_reputation=reputation,
         )
 
+        # Repurchase uses the item base, independent of this shop's asking price.
         sell_price = calculate_sell_price_split(
-            base_gold=base_gold,
-            base_silver=base_silver,
-            base_copper=base_copper,
+            base_gold=safe_int(item.price_gold, 0),
+            base_silver=safe_int(item.price_silver, 0),
+            base_copper=safe_int(item.price_copper, 0),
             trader_reputation=reputation,
         )
 

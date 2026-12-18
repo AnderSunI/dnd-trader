@@ -98,6 +98,7 @@ export function bindTraderDelegation({ openTraderModal, restockTrader }) {
 
 export function createOpenTraderModalAction({
   state,
+  loadInventoryFromServer,
   refreshTraderById,
   syncGlobalStateBridges,
   renderOpenTraderModal,
@@ -107,7 +108,9 @@ export function createOpenTraderModalAction({
     state.activeTraderId = Number(traderId);
 
     if (state.token) {
-      await refreshTraderById(traderId);
+      const selected = state.activeTraderId;
+      await Promise.all([refreshTraderById(selected), loadInventoryFromServer(selected)]);
+      if (state.activeTraderId !== selected) return;
     }
 
     syncGlobalStateBridges();
