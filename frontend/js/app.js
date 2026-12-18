@@ -1271,6 +1271,8 @@ function syncMoneyControls() {
   const goldValue = getCurrentMoneyGoldValue();
   const moneyLabel = getCurrentMoneyLabel();
   const testMoneyMode = canEditTestMoney();
+  const wallet = getEl("testWallet");
+  if (wallet) wallet.hidden = !testMoneyMode;
 
   if (playerGoldInput) {
     playerGoldInput.value = String(goldValue);
@@ -1679,7 +1681,7 @@ function updateUserUI() {
   const gmBadge = getEl("gmBadge");
 
   const effectiveRole = getEffectiveRole();
-  const roleText = effectiveRole === "gm" ? "🎭 ГМ" : "👤 Игрок";
+  const roleText = effectiveRole === "gm" ? "Мастер" : "Игрок";
 
   if (STATE.user) {
     guestWarning?.classList.add("hidden");

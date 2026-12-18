@@ -20,6 +20,19 @@ export function bindToolbarButtons({
   loadTraders,
   loadInventoryFromServer,
 }) {
+  const tools = getEl("marketTools");
+  if (tools) {
+    document.addEventListener("click", event => {
+      if (tools.open && (!tools.contains(event.target) || event.target.closest("button"))) tools.open = false;
+    });
+    tools.addEventListener("keydown", event => {
+      if (event.key === "Escape" && tools.open) {
+        tools.open = false;
+        tools.querySelector("summary").focus();
+      }
+    });
+  }
+
   getEl("viewCartBtn")?.addEventListener("click", () => {
     renderCart(state.cart);
     updateCartCounter();

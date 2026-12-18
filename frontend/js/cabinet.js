@@ -1091,6 +1091,7 @@ function updateCabinetViewState(isOpen = false) {
     "cabinet-tab-inventory",
     "cabinet-tab-myaccount",
     "cabinet-tab-project",
+    "cabinet-tab-support",
     "cabinet-tab-lss",
     "cabinet-tab-history",
     "cabinet-tab-quests",

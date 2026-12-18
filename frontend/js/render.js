@@ -2241,15 +2241,10 @@ function buildTraderCard(trader) {
   const repTitle = getTraderRelationshipLabel(trader);
   const repStars = getReputationStars(Math.round(relationshipProgress.percent / 20));
   const traderEmoji = getTraderEmoji(trader?.type);
-  const preview = specializationPreview(trader);
+  const preview = specializationPreview(trader).replace(/^профессия:\s*/i, "");
   const traderLevel = Number(trader?.trader_level || trader?.level || 1) || 1;
   const traderLevelLabel = getTraderLevelLabel(traderLevel);
   const buyDiscount = getTraderDiscountDisplay(trader);
-  const sellBonus = Number.isFinite(Number(trader?.sell_bonus_percent))
-    ? Math.max(0, Number(trader.sell_bonus_percent))
-    : getTraderSellBonusPercent(trader?.reputation);
-  const reputationTone = getTraderRelationshipTone(trader);
-
   return `
     <article
       class="trader-card trader-card-clickable"
@@ -2261,7 +2256,7 @@ function buildTraderCard(trader) {
       ${
         hasImage
           ? `<div class="trader-card-image-wrap">
-              <img class="trader-card-image" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(
+              <img class="trader-card-image" loading="lazy" decoding="async" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(
                 trader?.name || "Торговец"
               )}">
             </div>`
@@ -2269,27 +2264,18 @@ function buildTraderCard(trader) {
       }
 
       <div class="trader-info">
-        <div class="trader-meta trader-card-topline">
-          <span class="trader-quality">${escapeHtml(getTraderLevelLabel(traderLevel))}</span>
-          <span class="meta-item">lvl ${escapeHtml(String(traderLevel))}</span>
-          <span class="meta-item trader-reputation-chip trader-reputation-chip-${escapeHtml(reputationTone)}">${escapeHtml(String(buyDiscount))}%</span>
+        <div class="shop-heading">
+          <div class="trader-type">${escapeHtml(trader?.type || "Торговец")}</div>
+          <div class="trader-name">${escapeHtml(trader?.name || "Безымянный торговец")}</div>
         </div>
-        <div class="trader-name">${escapeHtml(traderEmoji)} ${escapeHtml(trader?.name || "Безымянный торговец")}</div>
-        <div class="trader-type">${escapeHtml(trader?.type || "—")}</div>
-
-        <div class="trader-meta">
-          <span class="meta-item">${getRegionEmoji()} ${escapeHtml(trader?.region || "—")}</span>
-          <span class="meta-item">${getSettlementEmoji()} ${escapeHtml(trader?.settlement || "—")}</span>
-          <span class="meta-item">⭐ ${escapeHtml(repStars)}</span>
+        <div class="shop-place">${escapeHtml([trader?.settlement,trader?.region].filter(Boolean).join(" · "))}</div>
+        <div class="shop-rank">
+          <span>${escapeHtml(traderLevelLabel)} · ур. ${escapeHtml(String(traderLevel))}</span>
+          <span title="${escapeHtml(repTitle)}" aria-label="Репутация: ${escapeHtml(repTitle)}">${escapeHtml(repStars)}</span>
         </div>
-
-        <div class="trader-desc">
-          ${escapeHtml(trader?.description || "Описание отсутствует")}
-        </div>
-
-        <div class="trader-meta trader-meta-footer">
-          <span class="meta-item">🎯 ${escapeHtml(preview)}</span>
-        </div>
+        <div class="trader-desc">${escapeHtml(trader?.description || "")}</div>
+        <div class="shop-goods">${escapeHtml(preview)}</div>
+        <div class="shop-bottom"><span>Скидка ${escapeHtml(String(buyDiscount))}%</span><span>Открыть лавку ›</span></div>
       </div>
     </article>
   `;

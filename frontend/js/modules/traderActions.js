@@ -19,11 +19,30 @@ const FILTER_CONTROL_IDS = [
 ];
 
 export function bindFilterEvents(getEl, rerenderTraders) {
-  FILTER_CONTROL_IDS.forEach((id) => {
-    const el = getEl(id);
-    if (!el) return;
-    el.addEventListener("input", rerenderTraders);
-    el.addEventListener("change", rerenderTraders);
+  const toggle = getEl("moreFilters");
+  const options = getEl("marketOptions");
+  const controls = FILTER_CONTROL_IDS.map(id => getEl(id)).filter(Boolean);
+  const defaults = new Map(controls.map(el => [el, el.tagName === "SELECT" ? el.options[0]?.value : el.defaultValue]));
+  function refresh() {
+    if (toggle && options) {
+      const count = controls.filter(el => options.contains(el) && el.value !== defaults.get(el)).length;
+      toggle.textContent = "Фильтры" + (count ? " · " + count : "");
+    }
+    rerenderTraders();
+  }
+  toggle?.addEventListener("click", () => {
+    options.hidden = !options.hidden;
+    toggle.setAttribute("aria-expanded", String(!options.hidden));
+  });
+  getEl("resetMarket")?.addEventListener("click", () => {
+    for (const el of controls) {
+      el.value = defaults.get(el);
+    }
+    refresh();
+  });
+  controls.forEach(el => {
+    el.addEventListener("input", refresh);
+    el.addEventListener("change", refresh);
   });
 }
 

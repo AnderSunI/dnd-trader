@@ -1,0 +1,52 @@
+/* Two columns, six panoramas each. Crop a few pixels inside every cell. */
+body[data-cabinet-active-tab="myaccount"] { --scene:99.6% .5%; }
+body[data-cabinet-active-tab="inventory"] { --scene:.4% 20.3%; }
+body[data-cabinet-active-tab="history"] { --scene:99.6% 20.3%; }
+body[data-cabinet-active-tab="quests"] { --scene:.4% 40%; }
+body[data-cabinet-active-tab="map"] { --scene:99.6% 40%; }
+body[data-cabinet-active-tab="files"] { --scene:.4% 59.8%; }
+body[data-cabinet-active-tab="playernotes"] { --scene:99.6% 59.8%; }
+body[data-cabinet-active-tab="support"] { --scene:.4% 79.6%; }
+body[data-cabinet-active-tab="project"] { --scene:99.6% 79.6%; }
+body[data-cabinet-active-tab="gmnotes"] { --scene:.4% 99.3%; }
+body:is(.cabinet-tab-myaccount,.cabinet-tab-inventory,.cabinet-tab-history,.cabinet-tab-quests,.cabinet-tab-map,.cabinet-tab-files,.cabinet-tab-playernotes,.cabinet-tab-support,.cabinet-tab-project,.cabinet-tab-gmnotes) #cabinetModal {
+  --art:url("/static/images/cabinet-scenes.jpg");
+}
+/* Each section keeps its own header and controls. Personal banners override default art. */
+#cabinetModal :is(
+  .account-reference-hero:not(.has-profile-banner), .inventory-ref-hero,
+  .cab-journal-heading, .map-reference-head, .files-ref-hero,
+  .notes-ref-panel-head:has(#playerNotesHeading), .gm-notes-header,
+  .support-hero, .project-ref-hero
+) {
+  position:relative;
+  isolation:isolate;
+}
+#cabinetModal :is(
+  .account-reference-hero:not(.has-profile-banner), .inventory-ref-hero,
+  .cab-journal-heading, .map-reference-head, .files-ref-hero,
+  .notes-ref-panel-head:has(#playerNotesHeading), .gm-notes-header,
+  .support-hero, .project-ref-hero
+)::before {
+  content:""; position:absolute; pointer-events:none; z-index:-1;
+  right:0; top:0; width:min(100%,900px); aspect-ratio:6; max-height:100%;
+  border-radius:inherit;
+  background:linear-gradient(90deg,#051116 0%, #05111670 44%, #05111620 75%,#05111680),url("/static/images/cabinet-scenes.jpg") var(--scene) / 202% 623% no-repeat;
+  opacity:.64;
+  mask-image:linear-gradient(#000 65%,transparent);
+}
+#cabinetModal :is(.cab-journal-heading,.map-reference-head,.files-ref-hero,.inventory-ref-hero)::before {
+  mask-image:linear-gradient(90deg,transparent,#000 38%,#000 85%,#0008);
+}
+@media(max-width:720px){
+  #cabinetModal .cabinet-tab-buttons .btn.cabinet-mobile-tabs {
+    background-image:linear-gradient(90deg,#051116f5, #05111660 70%, #0616199c),var(--art);
+    /* Switch atlas cells instantly so other scenes never flash in between. */
+    transition-property:color,border-color,box-shadow;
+    background-position:center,var(--scene);
+    background-size:cover,202% 623%;
+    text-shadow:0 2px 6px #000;
+  }
+  #cabinetModal :is(.cab-journal-heading,.map-reference-head,.files-ref-hero,.inventory-ref-hero,
+    .notes-ref-panel-head:has(#playerNotesHeading),.gm-notes-header,.support-hero,.project-ref-hero,.account-reference-hero:not(.has-profile-banner))::before { content:none; }
+}
