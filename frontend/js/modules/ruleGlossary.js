@@ -28,6 +28,7 @@ function show(button) {
     body = "Число кубов — " + n + ". Граней у каждого — " + sides + ". Сумма без модификаторов — от " + n + " до " + n*sides + ".";
   }
   tip.replaceChildren(heading, body);
+  tip.dataset.rule = key;
   tip.style.setProperty("--ink", color);
   (button.closest("dialog") || document.body).append(tip);
   tip.showPopover?.();

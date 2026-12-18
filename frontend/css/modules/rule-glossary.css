@@ -9,6 +9,7 @@
   display:inline-block; width:1.04em; height:1.04em; margin-right:.2em; vertical-align:-.15em;
   fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round;
 }
+.rule-word[data-rule=necrotic] svg, #rule-gloss[data-rule=necrotic] svg { fill:#532784; }
 .rule-word:is([data-rule=advantage],[data-rule=disadvantage]) svg { stroke-width:3; }
 .spell-sheet .rule-word:is(:hover,:focus-visible,[aria-describedby]) { background:#ffffff10; text-decoration-style:solid; }
 #rule-gloss {
