@@ -1,0 +1,20 @@
+.spell-sheet button.rule-word {
+  display:inline; margin:0; padding:0; border:0; border-radius:2px; min-height:0;
+  background:none; box-shadow:none; color:var(--ink); font:inherit; font-weight:600;
+  vertical-align:baseline; cursor:help; letter-spacing:inherit; text-transform:none;
+  text-decoration:underline dotted color-mix(in srgb,var(--ink) 48%,transparent);
+  text-underline-offset:.2em; white-space:normal; text-align:left;
+}
+.rule-word svg,#rule-gloss svg {
+  display:inline-block; width:1.04em; height:1.04em; margin-right:.2em; vertical-align:-.15em;
+  fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round;
+}
+.rule-word:is([data-rule=advantage],[data-rule=disadvantage]) svg { stroke-width:3; }
+.spell-sheet .rule-word:is(:hover,:focus-visible,[aria-describedby]) { background:#ffffff10; text-decoration-style:solid; }
+#rule-gloss {
+  position:fixed; inset:auto; margin:0; z-index:99999; padding:14px 16px;
+  width:min(320px,100vw - 24px); box-sizing:border-box; border:1px solid #94754d; border-radius:10px;
+  background:linear-gradient(135deg,#20353b,#0b171b); color:#e2e8e5; box-shadow:0 10px 32px #000b;
+  font:15px/1.48 system-ui; text-align:left;
+}
+#rule-gloss strong { display:block; font:bold 18px/1.25 Georgia,serif; color:var(--ink); margin-bottom:6px; }

@@ -7,6 +7,7 @@
 // - подробные карточки, кнопка полного описания и полного статблока
 // ============================================================
 
+import { ruleText } from "./modules/ruleGlossary.js";
 import { realmHistory } from "./realm-history.js";
 
 const BESTIARI_STATE = {
@@ -3351,7 +3352,7 @@ function renderSpellSection(entry) {
   const tiles = [...fields].filter(([, value]) => value && value !== "—").map(([label, value]) => ({label, value}));
   const classes = renderTagGroup(data.classes?.length ? data.classes : rules.classes, "bestiari-ref-spell-class-tags");
   const subclasses = renderTagGroup(data.subclasses, "bestiari-ref-spell-subclass-tags");
-  const flow = lines => lines.map(text => `<p>${escapeHtml(text)}</p>`).join("");
+  const flow = lines => lines.map(text => `<p>${ruleText(text, escapeHtml)}</p>`).join("");
   return `<section class="spell-sheet">
     ${renderBestiariInfoGrid(tiles, "spell-facts")}
     ${components && components !== "—" ? `<div class="spell-material"><strong>Компоненты</strong> ${escapeHtml(components)}</div>` : ""}
