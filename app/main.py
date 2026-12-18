@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
+from .auth_limits import login_limit, registration_limit
 from .auth import (
     authenticate_user,
     create_access_token,
@@ -353,7 +354,7 @@ app.include_router(
 app.include_router(create_gm_router(get_db=get_db))
 
 
-@app.post("/register")
+@app.post("/register", dependencies=[Depends(registration_limit)])
 def register_legacy(
     payload: JsonAuthRequest,
     db: Session = Depends(get_db),
@@ -375,7 +376,7 @@ def register_legacy(
     }
 
 
-@app.post("/login")
+@app.post("/login", dependencies=[Depends(login_limit)])
 def login_legacy(
     payload: JsonAuthRequest,
     db: Session = Depends(get_db),

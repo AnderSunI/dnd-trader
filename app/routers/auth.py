@@ -7,6 +7,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
+from ..auth_limits import login_limit, registration_limit
 from ..auth import (
     authenticate_user,
     create_access_token,
@@ -87,7 +88,7 @@ def create_auth_router() -> APIRouter:
     # 🔐 OAuth2 token endpoint
     # ========================================================
 
-    @router.post("/token")
+    @router.post("/token", dependencies=[Depends(login_limit)])
     def issue_token(
         form_data: OAuth2PasswordRequestForm = Depends(),
         db: Session = Depends(get_db),
@@ -126,7 +127,7 @@ def create_auth_router() -> APIRouter:
     # 📝 Register
     # ========================================================
 
-    @router.post("/register")
+    @router.post("/register", dependencies=[Depends(registration_limit)])
     def register(
         payload: RegisterRequest,
         db: Session = Depends(get_db),
@@ -161,7 +162,7 @@ def create_auth_router() -> APIRouter:
     # 🔓 Login JSON endpoint
     # ========================================================
 
-    @router.post("/login")
+    @router.post("/login", dependencies=[Depends(login_limit)])
     def login(
         payload: LoginRequest,
         db: Session = Depends(get_db),

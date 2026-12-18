@@ -95,8 +95,8 @@ export function bindAuthButtons({ getEl, handleLogout, handleLogin, handleRegist
     event.preventDefault();
     message.textContent = "";
     if (getEl("doLogin").disabled || getEl("doRegister").disabled) return;
-    if (register && ([...password.value].length < 12 || new TextEncoder().encode(password.value).length > 72)) {
-      message.textContent = "Нужно от 12 символов и не больше 72 байт.";
+    if (register && ([...password.value].length < 15 || new TextEncoder().encode(password.value).length > 72)) {
+      message.textContent = "Нужно от 15 символов и не больше 72 байт.";
       return;
     }
     if (register && password.value !== repeat.value) {
