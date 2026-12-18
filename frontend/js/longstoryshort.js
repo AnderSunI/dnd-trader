@@ -7421,15 +7421,15 @@ function renderLssImportAuditPanel(profile) {
   if (!audit) return "";
   const counts = audit.counts || {};
   const blocked = !audit.ready_for_combat;
-  const statusLabel = blocked ? `Не готов к бою • блокеров ${audit.blocking_keys?.length || 0}` : (counts.warning ? "Готов, но нужна проверка" : "Профиль собран");
+  const statusLabel = blocked ? `До боя исправьте ошибки (${audit.blocking_keys?.length || 0})` : (counts.warning ? "Готов, но нужна проверка" : "Профиль собран");
   const statusColor = blocked ? "rgba(232,95,95,.22)" : (counts.warning ? "rgba(228,176,75,.18)" : "rgba(91,190,145,.18)");
   const statusIcon = blocked ? "×" : (counts.warning ? "!" : "✓");
   const level5 = compiled.identity.level === 5;
   return `
-    <details class="cabinet-block" style="padding:12px; background:${statusColor};" ${counts.error || level5 ? "open" : ""}>
+    <details class="cabinet-block lss-sheet-check" style="padding:12px; background:${statusColor};" ${counts.error || level5 ? "open" : ""}>
       <summary style="cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:10px; list-style:none;">
-        <span style="font-weight:900;">${statusIcon} Проверка исполняемого профиля</span>
-        <span class="meta-item">${escapeHtml(statusLabel)} • v23</span>
+        <span style="font-weight:900;">${statusIcon} Проверка листа</span>
+        <span class="meta-item">${escapeHtml(statusLabel)}</span>
       </summary>
       <div class="muted" style="font-size:12px; margin-top:8px;">LSS не меняет лист молча: раса, класс и экипировка собираются как источники; спорная КД и неструктурированные свойства требуют подтверждения.</div>
       <div style="display:grid; gap:7px; margin-top:10px;">
@@ -7958,13 +7958,13 @@ function renderLssSheetChecklist(profile) {
   add(has(info.charClass) ? "ok" : "bad", "Класс", has(info.charClass) ? "выбран" : "без класса конструктор не поймёт механику");
   add(has(info.race) ? "ok" : "warn", "Раса", has(info.race) ? "выбрана" : "можно заполнить позже");
   add(toNumber(unwrapValue(info.level, 0), 0) > 0 ? "ok" : "bad", "Уровень", `ур. ${Math.max(1, toNumber(unwrapValue(info.level, 1), 1))}`);
-  add(toNumber(unwrapValue(vitality["hp-max"], 0), 0) > 0 ? "ok" : "bad", "HP", toNumber(unwrapValue(vitality["hp-max"], 0), 0) > 0 ? "есть максимум" : "нужен максимум хитов");
-  add(toNumber(unwrapValue(vitality.ac, 0), 0) > 0 ? "ok" : "warn", "КБ", toNumber(unwrapValue(vitality.ac, 0), 0) > 0 ? "есть" : "поставь базовую защиту");
+  add(toNumber(unwrapValue(vitality["hp-max"], 0), 0) > 0 ? "ok" : "bad", "Хиты", toNumber(unwrapValue(vitality["hp-max"], 0), 0) > 0 ? "есть максимум" : "нужен максимум хитов");
+  add(toNumber(unwrapValue(vitality.ac, 0), 0) > 0 ? "ok" : "warn", "КД", toNumber(unwrapValue(vitality.ac, 0), 0) > 0 ? "есть" : "поставь базовую защиту");
 
   const guide = getLssClassGuide(unwrapValue(info.charClass, ""));
   if (guide) {
     const weakStats = (guide.primaryStats || []).filter((key) => getStatScore(profile, key) < 12);
-    add(weakStats.length ? "warn" : "ok", "Важные характеристики", weakStats.length ? `низко: ${formatStatList(weakStats)}` : "основа выглядит живой");
+    add(weakStats.length ? "warn" : "ok", "Характеристики", weakStats.length ? `низко: ${formatStatList(weakStats)}` : "в норме");
   } else {
     add("warn", "Проводник класса", "выбери класс из подсказки для автопомощи");
   }
@@ -7972,16 +7972,11 @@ function renderLssSheetChecklist(profile) {
   const icon = { ok: "✓", warn: "!", bad: "×" };
   const color = { ok: "#86efac", warn: "#facc15", bad: "#fb7185" };
 
+  const ready = checks.filter(check => check.status === "ok").length;
   return `
-    <div class="lss-constructor-checklist" style="margin:0 0 12px 0; padding:12px; border:1px solid rgba(117,203,198,.22); border-radius:14px; background:rgba(5,12,18,.48);">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
-        <div>
-          <div style="font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted, #9fb0b8);">Проверка листа</div>
-          <div style="font-weight:900; color:var(--gold, #d6b36a);">Что уже собрано</div>
-        </div>
-        <div class="muted" style="font-size:12px; max-width:360px;">Это не валидатор всех правил D&D, а навигатор: показывает, что новичок мог забыть перед игрой.</div>
-      </div>
-      <div class="profile-grid" style="gap:8px;">
+    <details class="lss-constructor-checklist" ${ready < checks.length ? "open" : ""}>
+      <summary>Проверка полей листа · ${ready} из ${checks.length}</summary>
+      <div class="profile-grid">
         ${checks.map((check) => `
           <div class="meta-item" style="white-space:normal; display:flex; gap:8px; align-items:flex-start;">
             <span style="color:${color[check.status]}; font-weight:900;">${icon[check.status]}</span>
@@ -7989,7 +7984,7 @@ function renderLssSheetChecklist(profile) {
           </div>
         `).join("")}
       </div>
-    </div>
+    </details>
   `;
 }
 
@@ -8112,7 +8107,7 @@ function renderLssMulticlassAdditionalRow(row, index, enabled = true) {
   const subclassName = row?.subclass_name || "";
   const requirement = guide ? getLssMulticlassRequirementResult(LSS_STATE.profile || {}, row) : { ok: false, text: "класс не найден" };
   return `
-    <div class="lss-multiclass-row" data-lss-multiclass-row="${index}" style="display:grid; grid-template-columns:minmax(170px,1.1fr) 82px minmax(180px,1fr) auto; gap:8px; align-items:end; padding:9px; border:1px solid rgba(117,203,198,.16); border-radius:12px; background:rgba(4,10,16,.34);">
+    <div class="lss-multiclass-row" data-lss-multiclass-row="${index}" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr)); gap:8px; align-items:end; padding:9px; border:1px solid rgba(117,203,198,.16); border-radius:12px; background:rgba(4,10,16,.34);">
       <div class="filter-group"><label>Класс</label><select data-lss-multiclass-class ${enabled ? "" : "disabled"}>${getLssClassSelectOptionsHtml(className)}</select></div>
       <div class="filter-group"><label>Уровни</label><input data-lss-multiclass-level type="number" min="1" max="20" value="${escapeHtml(String(row?.level || 1))}" ${enabled ? "" : "disabled"}></div>
       <div class="filter-group"><label>Подкласс</label><select data-lss-multiclass-subclass ${enabled ? "" : "disabled"}>${getLssSubclassSelectOptionsHtml(className, subclassName)}</select></div>
@@ -8196,7 +8191,7 @@ function renderMulticlassPanel(profile) {
       </div>
       <input id="lssEdit_multiclass" type="hidden" value="${escapeHtml(contract.legacy_text || "")}">
       <div style="display:grid; gap:8px;">
-        <div style="display:grid; grid-template-columns:minmax(200px,1fr) 90px minmax(220px,1.2fr); gap:8px; align-items:end; padding:9px; border:1px solid rgba(199,162,91,.24); border-radius:12px; background:rgba(22,17,8,.24);">
+        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); gap:8px; align-items:end; padding:9px; border:1px solid rgba(199,162,91,.24); border-radius:12px; background:rgba(22,17,8,.24);">
           <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Стартовый класс:</strong>&nbsp;${escapeHtml(primary.class_name || "не выбран")}<br><span class="muted">Даёт стартовые спасброски и полный набор владений.</span></div>
           <div class="filter-group"><label>Уровни</label><input id="lssMultiPrimaryLevel" type="number" min="1" max="20" value="${escapeHtml(String(primary.level || 1))}" ${enabled ? "" : "disabled"}></div>
           <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Требования:</strong>&nbsp;${primaryRequirement ? `${primaryRequirement.ok ? "✓" : "!"} ${escapeHtml(primaryRequirement.text)}` : "выбери класс"}</div>
@@ -8252,31 +8247,17 @@ function renderEditPanel(profile) {
 
   return `
     <div class="cabinet-block lss-editor-shell" id="lssEditPanel" style="${LSS_STATE.editPanelOpen ? "" : "display:none;"} margin-bottom:12px;">
-      <div class="flex-between" style="align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
-        <div>
-          <h4 style="margin:0 0 6px 0;">Конструктор LSS</h4>
-          <div class="muted" style="font-size:0.82rem;">Конструктор: выбираем основу, а механика подтягивается из LSS-cache, совместимого с данными Бестиария.</div>
-        </div>
-        <div class="lss-jump-rail">
-          <button class="btn btn-secondary" type="button" data-lss-jump="lssEditIdentity">Основа</button>
-          <button class="btn btn-secondary" type="button" data-lss-jump="lssEditVitals">Бой</button>
-          <button class="btn btn-secondary" type="button" data-lss-jump="lssEditPortrait">Портрет</button>
-          <button class="btn btn-secondary" type="button" data-lss-jump="lssEditStory">Лор</button>
-          <button class="btn btn-secondary" type="button" data-lss-jump="lssEditNotes">Заметки</button>
-        </div>
-      </div>
-
+      <h3>Редактор персонажа</h3>
+      <nav class="lss-jump-rail" aria-label="Разделы редактора">
+        ${[["Identity", "Основа"], ["Vitals", "Бой"], ["Portrait", "Портрет"], ["Story", "История"],
+          ["Loadout", "Снаряжение"], ["Notes", "Заметки"], ["Actions", "К сохранению"]]
+          .map(([id, title]) => `<button class="btn btn-secondary" type="button" data-lss-jump="lssEdit${id}">${title}</button>`).join("")}
+      </nav>
       ${renderLssSheetChecklist(p)}
 
       <div class="lss-editor-grid">
-        <section class="lss-editor-section" id="lssEditIdentity">
-          <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-            <div>
-              <div class="muted" style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em;">Паспорт</div>
-              <div style="font-weight:800; margin-top:4px;">Основа персонажа</div>
-            </div>
-            <span class="meta-item">ядро листа</span>
-          </div>
+        <details class="lss-editor-section" id="lssEditIdentity" open>
+          <summary>Основа персонажа</summary>
           <div class="profile-grid">
             <div class="filter-group"><label>Имя</label><input id="lssEdit_name" type="text" maxlength="60" data-lss-text="name" value="${escapeHtml(safeText(unwrapValue(p.name, ""), ""))}" /></div>
             <div class="filter-group"><label>Класс</label><select id="lssEdit_charClass" data-lss-text="short">${getLssClassSelectOptionsHtml(unwrapValue(info.charClass, ""))}</select></div>
@@ -8294,14 +8275,17 @@ function renderEditPanel(profile) {
             <div class="filter-group"><label>Подраса / вариант</label><select id="lssEdit_subrace" data-lss-text="short">${getLssSubraceSelectOptionsHtml(unwrapValue(info.race, ""), unwrapValue(info.subrace, ""))}</select><div id="lssEditSubraceHint">${renderLssSubraceHint(unwrapValue(info.race, ""), unwrapValue(info.subrace, ""))}</div></div>
             ${renderDraconicAncestryField("lssEdit_draconicAncestry", unwrapValue(info.race, ""), unwrapValue(info.subrace, ""), unwrapValue(info.draconicAncestry, ""))}
             <div class="filter-group"><label>Предыстория</label><select id="lssEdit_background" data-lss-text="short">${getLssBackgroundSelectOptionsHtml(unwrapValue(info.background, ""))}</select></div>
-            <div class="filter-group lss-ref-field-main"><label>Мировоззрение / моральная ось</label>${renderLssAlignmentGrid("lssEdit_alignment", unwrapValue(info.alignment, ""))}</div>
+            <div class="filter-group lss-ref-field-main"><label>Мировоззрение</label>${renderLssAlignmentGrid("lssEdit_alignment", unwrapValue(info.alignment, ""))}</div>
             <div class="filter-group"><label>Размер</label><select id="lssEdit_size">${getSizeOptionsHtml(unwrapValue(info.size, "medium"))}</select></div>
             <div class="filter-group"><label>Опыт</label><input id="lssEdit_experience" ${numericInputAttrs(0)} value="${escapeHtml(safeText(unwrapValue(info.experience, "0"), "0"))}" /></div>
           </div>
-          ${renderMulticlassPanel(p)}
-          ${renderLssMechanicsSources(p)}
-          ${renderLssClassGuidanceCard(unwrapValue(info.charClass, ""), { mode: "edit" })}
-          ${renderLssRulesProgressionPanel("edit")}
+          <details class="lss-guide-fold" ${unwrapValue(info.multiclassEnabled, false) ? "open" : ""}>
+            <summary>Мультикласс</summary>
+            ${renderMulticlassPanel(p)}
+          </details>
+          <details class="lss-guide-fold"><summary>Источники бонусов</summary>${renderLssMechanicsSources(p)}</details>
+          <details class="lss-guide-fold"><summary>Подсказки по классу</summary>${renderLssClassGuidanceCard(unwrapValue(info.charClass, ""), { mode: "edit" })}</details>
+          <details class="lss-guide-fold"><summary>Особенности по уровням</summary>${renderLssRulesProgressionPanel("edit")}</details>
           ${renderLssAsiFeatPanel("edit")}
 
           <div class="profile-grid" style="margin-top:12px;">
@@ -8312,16 +8296,10 @@ function renderEditPanel(profile) {
             <div class="filter-group"><label>Кожа</label><input id="lssEdit_skin" type="text" value="${escapeHtml(safeText(unwrapValue(subInfo.skin, ""), ""))}" /></div>
             <div class="filter-group"><label>Волосы</label><input id="lssEdit_hair" type="text" value="${escapeHtml(safeText(unwrapValue(subInfo.hair, ""), ""))}" /></div>
           </div>
-        </section>
+        </details>
 
-        <section class="lss-editor-section" id="lssEditVitals">
-          <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-            <div>
-              <div class="muted" style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em;">Бой</div>
-              <div style="font-weight:800; margin-top:4px;">Живучесть и темп</div>
-            </div>
-            <span class="meta-item">HP / AC / Init</span>
-          </div>
+        <details class="lss-editor-section" id="lssEditVitals">
+          <summary>Бой и характеристики</summary>
           <div class="profile-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));">
             <div class="filter-group"><label>HP текущие</label><input id="lssEdit_hpCurrent" ${numericInputAttrs(0)} value="${escapeHtml(safeText(unwrapValue(vitality["hp-current"], "0"), "0"))}" /></div>
             <div class="filter-group"><label>HP максимум</label><input id="lssEdit_hpMax" ${numericInputAttrs(1)} value="${escapeHtml(safeText(unwrapValue(vitality["hp-max"], "1"), "1"))}" /></div>
@@ -8389,15 +8367,10 @@ function renderEditPanel(profile) {
               <div class="filter-group"><label>Медь</label><input id="lssEdit_coin_cp" ${numericInputAttrs(0)} value="${escapeHtml(String(coins.cp))}" /></div>
             </div>
           </div>
-        </section>
+        </details>
 
-        <section class="lss-editor-section" id="lssEditPortrait">
-          <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-            <div>
-              <div class="muted" style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em;">Портрет</div>
-              <div style="font-weight:800; margin-top:4px;">Внешний вид персонажа</div>
-            </div>
-          </div>
+        <details class="lss-editor-section" id="lssEditPortrait">
+          <summary>Портрет</summary>
           <div class="profile-grid" style="align-items:start;">
             <div>
               ${
@@ -8431,16 +8404,10 @@ function renderEditPanel(profile) {
               <div class="muted" style="margin-top:10px;">Можно вставить ссылку на картинку или выбрать локальный файл. Локальное фото сохранится в браузере.</div>
             </div>
           </div>
-        </section>
+        </details>
 
-        <section class="lss-editor-section" id="lssEditStory">
-          <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-            <div>
-              <div class="muted" style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em;">Лор</div>
-              <div style="font-weight:800; margin-top:4px;">История и личность</div>
-            </div>
-            <span class="meta-item">RP слой</span>
-          </div>
+        <details class="lss-editor-section" id="lssEditStory">
+          <summary>История и личность</summary>
           <div class="filter-group"><label>Внешность</label><textarea id="lssEdit_appearance" rows="4">${escapeHtml(safeText(p.appearance, ""))}</textarea></div>
           <div class="filter-group" style="margin-top:12px;"><label>Предыстория / лор</label><textarea id="lssEdit_backgroundText" rows="4">${escapeHtml(safeText(p.background, ""))}</textarea></div>
           <div class="profile-grid" style="margin-top:12px;">
@@ -8449,15 +8416,10 @@ function renderEditPanel(profile) {
             <div class="filter-group"><label>Привязанности</label><textarea id="lssEdit_bonds" rows="4">${escapeHtml(safeText(p.bonds, ""))}</textarea></div>
             <div class="filter-group"><label>Изъяны</label><textarea id="lssEdit_flaws" rows="4">${escapeHtml(safeText(p.flaws, ""))}</textarea></div>
           </div>
-        </section>
+        </details>
 
-        <section class="lss-editor-section" id="lssEditLoadout">
-          <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-            <div>
-              <div class="muted" style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em;">Лист</div>
-              <div style="font-weight:800; margin-top:4px;">Снаряжение и особенности</div>
-            </div>
-          </div>
+        <details class="lss-editor-section" id="lssEditLoadout">
+          <summary>Снаряжение и особенности</summary>
           <div class="profile-grid">
             <div class="filter-group"><label>Снаряжение</label><textarea id="lssEdit_equipment" rows="4">${escapeHtml(safeText(p.equipment, ""))}</textarea></div>
             <div class="filter-group"><label>Владения / языки</label><textarea id="lssEdit_proficiencies" rows="4">${escapeHtml(safeText(p.prof, ""))}</textarea></div>
@@ -8465,23 +8427,18 @@ function renderEditPanel(profile) {
             <div class="filter-group"><label>Цели / задачи</label><textarea id="lssEdit_goals" rows="4">${escapeHtml(safeText(p.quests, ""))}</textarea></div>
           </div>
           <div class="filter-group" style="margin-top:12px;"><label>Особенности / классовые черты</label><textarea id="lssEdit_features" rows="4">${escapeHtml(safeText(p.attacks, ""))}</textarea></div>
-        </section>
+        </details>
 
-        <section class="lss-editor-section" id="lssEditNotes">
-          <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-            <div>
-              <div class="muted" style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em;">Заметки</div>
-              <div style="font-weight:800; margin-top:4px;">Свободные поля</div>
-            </div>
-          </div>
+        <details class="lss-editor-section" id="lssEditNotes">
+          <summary>Заметки</summary>
           <div class="profile-grid">
             <div class="filter-group"><label>Заметка 1</label><textarea id="lssEdit_notes1" rows="4">${escapeHtml(safeText(p["notes-1"], ""))}</textarea></div>
             <div class="filter-group"><label>Заметка 2</label><textarea id="lssEdit_notes2" rows="4">${escapeHtml(safeText(p["notes-2"], ""))}</textarea></div>
           </div>
-        </section>
+        </details>
       </div>
 
-      <div class="modal-actions" style="margin-top:12px;">
+      <div class="modal-actions" id="lssEditActions" style="margin-top:12px;">
         <button class="btn btn-success" type="button" id="lssSaveEditBtn">Сохранить персонажа в профиль</button>
         <button class="btn btn-secondary" type="button" id="lssSaveAsNewBottomBtn">Сохранить как нового</button>
         <button class="btn btn-secondary" type="button" data-lss-jump-top="1">Наверх</button>
@@ -8941,28 +8898,32 @@ function bindLssInputGuards() {
   bindAutoInitiative("lssEdit_stat_dex", "lssEdit_initiative", "lssEdit_initiativeAuto");
 }
 
-function validateQuickCreateForm() {
+function validateQuickCreateForm(onFirstError) {
   const errors = [];
+  function report(id, message) {
+    if (!errors.length) onFirstError?.(getSection(id));
+    errors.push(message);
+  }
   const name = sanitizePlainText(getSection("lssQuickCreateName")?.value || "", { max: 60, allowNumbers: false });
   const level = clampNumber(getSection("lssQuickCreateLevel")?.value, 1, 20, 1);
   const hp = clampNumber(getSection("lssQuickCreateHp")?.value, 1, 999, 10);
   const hpMax = clampNumber(getSection("lssQuickCreateHpMax")?.value, 1, 999, hp);
   const ac = clampNumber(getSection("lssQuickCreateAc")?.value, 1, 40, 10);
 
-  if (!name) errors.push("имя без цифр и мусора");
-  if (hp > hpMax) errors.push("текущие HP не могут быть выше максимума");
-  if (level < 1 || level > 20) errors.push("уровень должен быть 1–20");
-  if (ac < 1 || ac > 40) errors.push("КБ должна быть в разумном диапазоне");
+  if (!name) report("lssQuickCreateName", "имя без цифр и мусора");
+  if (hp > hpMax) report("lssQuickCreateHp", "текущие HP не могут быть выше максимума");
+  if (level < 1 || level > 20) report("lssQuickCreateLevel", "уровень должен быть 1–20");
+  if (ac < 1 || ac > 40) report("lssQuickCreateAc", "КБ должна быть в разумном диапазоне");
 
   const expectedSourceBonuses = getCurrentSourceAbilityBonuses("quick");
   const expectedSourceKey = getSourceBonusKey("quick");
   if (hasAbilityBonuses(expectedSourceBonuses) && LSS_STATE.quickAppliedAbilityBonusRecord?.selection_key !== expectedSourceKey) {
-    errors.push("примени показанные бонусы расы/подрасы кнопкой «Применить бонусы к статам»");
+    report("lssQuickApplySourceBonusesBtn", "примени показанные бонусы расы/подрасы кнопкой «Применить бонусы к статам»");
   }
 
   STAT_DEFS.forEach(({ key, label }) => {
     const score = clampNumber(getSection(`lssQuickCreateStat_${key}`)?.value, 1, 30, 10);
-    if (score < 1 || score > 30) errors.push(`${label}: значение 1–30`);
+    if (score < 1 || score > 30) report(`lssQuickCreateStat_${key}`, `${label}: значение 1–30`);
   });
 
   return errors;
@@ -9307,8 +9268,35 @@ function bindLssActions() {
 
   if (quickCreateBtn && quickCreateBtn.dataset.bound !== "1") {
     quickCreateBtn.dataset.bound = "1";
+    const formRoot = quickCreateBtn.closest(".lss-ref-starter-card");
+    const panels = [...formRoot.querySelectorAll("[data-create-panel]")];
+    const steps = [...formRoot.querySelectorAll("[data-create-step]")];
+    const back = formRoot.querySelector("[data-create-back]");
+    const next = formRoot.querySelector("[data-create-next]");
+    let current = 0;
+    function showStep(index) {
+      if (!panels[index]) return;
+      current = index;
+      panels.forEach((panel, i) => { panel.hidden = i !== index; });
+      steps.forEach((step, i) => {
+        if (i === index) step.setAttribute("aria-current", "step");
+        else step.removeAttribute("aria-current");
+      });
+      back.hidden = index === 0;
+      next.hidden = index === panels.length - 1;
+      quickCreateBtn.hidden = !next.hidden;
+      steps[index].focus({ preventScroll: true });
+      formRoot.scrollIntoView({ block: "start" });
+    }
+    steps.forEach((step, i) => step.addEventListener("click", () => showStep(i)));
+    back.addEventListener("click", () => showStep(current - 1));
+    next.addEventListener("click", () => showStep(current + 1));
     quickCreateBtn.addEventListener("click", async () => {
-      const quickErrors = validateQuickCreateForm();
+      const quickErrors = validateQuickCreateForm(field => {
+        const panel = field?.closest("[data-create-panel]");
+        if (panel) showStep(panels.indexOf(panel));
+        field?.focus();
+      });
       if (quickErrors.length) {
         showToast(`Проверь создание: ${quickErrors[0]}`);
         return;
@@ -9591,7 +9579,9 @@ function bindLssActions() {
     btn.dataset.bound = "1";
     btn.addEventListener("click", () => {
       const targetId = btn.dataset.lssJump || "";
-      getSection(targetId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      const target = getSection(targetId);
+      if (target?.matches("details")) target.open = true;
+      target?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   });
 
@@ -9686,14 +9676,20 @@ function renderEmptyState() {
   return `
     <div class="cabinet-block lss-ref-empty-state lss-ref-create-state" style="display:block;">
       <div class="lss-ref-empty-copy" style="max-width:none; padding:14px 18px 10px; border-right:0; border-bottom:1px solid rgba(117,203,198,.12); margin-bottom:14px;">
-        <div class="lss-ref-kicker">LSS constructor</div>
-        <h3 style="margin-bottom:6px;">Создай игрового персонажа</h3>
-        <p style="max-width:880px; margin-bottom:0;">Выбери класс, расу и предысторию персонажа.</p>
+        <div class="flex-between"><h3>Новый персонаж</h3>
+        <button class="btn btn-secondary" type="button" id="lssEmptyImportBtn">Загрузить JSON</button></div>
       </div>
 
       <div class="lss-ref-starter-card" style="max-width:none;">
-        <div class="lss-ref-starter-grid lss-ref-starter-grid-wide" style="align-items:start;">
+        <nav class="lss-create-nav" aria-label="Шаги создания персонажа">
+          ${["Основа", "Параметры", "Бонусы", "Бой"].map((label, index) =>
+            `<button type="button" data-create-step="${index}" ${index === 0 ? 'aria-current="step"' : ""}>${index + 1}. ${label}</button>`
+          ).join("")}
+        </nav>
+        <section data-create-panel="0">
+<div class="lss-ref-starter-grid lss-ref-starter-grid-wide" style="align-items:start;">
           <div class="filter-group lss-ref-field-main"><label>Имя персонажа</label><input id="lssQuickCreateName" type="text" autocomplete="off" maxlength="60" data-lss-text="name" placeholder="Например: Торен"></div>
+            <div class="filter-group"><label>Уровень</label><input id="lssQuickCreateLevel" ${numericInputAttrs(1, 20)} value="1"></div>
           <div class="filter-group"><label>Класс</label><select id="lssQuickCreateClass" data-lss-text="short">${getLssClassSelectOptionsHtml("")}</select></div>
           <div class="filter-group"><label>Подкласс</label><select id="lssQuickCreateSubclass" data-lss-text="short">${getLssSubclassSelectOptionsHtml("", "")}</select><div id="lssQuickSubclassHint">${renderLssSubclassHint("", "", 1)}</div></div>
           <div class="filter-group"><label>Раса</label><select id="lssQuickCreateRace" data-lss-text="short">${getLssRaceSelectOptionsHtml("")}</select></div>
@@ -9703,29 +9699,10 @@ function renderEmptyState() {
           <div class="filter-group"><label>Предыстория</label><select id="lssQuickCreateBackground" data-lss-text="short">${getLssBackgroundSelectOptionsHtml("")}</select></div>
         </div>
 
-        <div class="lss-ref-create-core-grid">
-          <div class="filter-group" style="margin:0;"><label>Мировоззрение / моральная ось</label>${renderLssAlignmentGrid("lssQuickCreateAlignment", "")}</div>
-          <div class="lss-ref-starter-grid">
-            <div class="filter-group"><label>Уровень</label><input id="lssQuickCreateLevel" ${numericInputAttrs(1, 20)} value="1"></div>
-            <div class="filter-group"><label>Опыт</label><input id="lssQuickCreateExperience" ${numericInputAttrs(0)} value="0"></div>
-            <div class="filter-group"><label>Бонус владения</label><input id="lssQuickCreateProficiency" ${numericInputAttrs(0)} value="2"></div>
-            <div class="filter-group"><label>HP текущие</label><input id="lssQuickCreateHp" ${numericInputAttrs(1)} value="10"></div>
-            <div class="filter-group"><label>HP максимум</label><input id="lssQuickCreateHpMax" ${numericInputAttrs(1)} value="10"></div>
-            <div class="filter-group"><label>Временные HP</label><input id="lssQuickCreateHpTemp" ${numericInputAttrs(0)} value="0"></div>
-            <div class="filter-group"><label>Кость хитов класса</label><select id="lssQuickCreateHitDie">${getHitDieOptionsHtml("d8")}</select></div>
-            <div class="filter-group"><label>Кости отдыха</label><input id="lssQuickCreateHitDiceCurrent" ${numericInputAttrs(0)} value="1"></div>
-            <div class="filter-group"><label>КБ</label><input id="lssQuickCreateAc" ${numericInputAttrs(1)} value="10"></div>
-            <div class="filter-group"><label>Инициатива <small>авто от Ловкости</small></label><input id="lssQuickCreateInitiative" type="number" inputmode="numeric" value="0" data-auto-value="0"><small class="muted">Можно править вручную.</small></div>
-            <div class="filter-group"><label>Скорость, фт.</label><input id="lssQuickCreateSpeed" ${numericInputAttrs(0)} value="30"></div>
-          </div>
-        </div>
-
-        ${renderLssClassGuidanceCard("", { mode: "quick" })}
-        ${renderLssSourceBonusesPanel("quick")}
-        ${renderLssRulesProgressionPanel("quick")}
-        ${renderLssAsiFeatPanel("quick")}
-        ${renderHpRulePanel({ info: { level: { value: 1 } }, vitality: { "hit-die": { value: "d8" }, "hp-mode": { value: "average" }, "hp-max": { value: 10 } }, stats: { con: { score: 10 } } }, "quick")}
-        ${renderStatsRulePanel({ info: { statsMethod: { value: "standard-array" } } }, "quick")}
+          <div class="filter-group" style="margin:0;"><label>Мировоззрение</label>${renderLssAlignmentGrid("lssQuickCreateAlignment", "")}</div>        <details class="lss-guide-fold"><summary>Подсказки по классу</summary>${renderLssClassGuidanceCard("", { mode: "quick" })}</details>
+        </section>
+        <section data-create-panel="1" hidden>
+${renderStatsRulePanel({ info: { statsMethod: { value: "standard-array" } } }, "quick")}
 
         <div class="lss-ref-starter-stats">
           ${STAT_DEFS.map(({ key, label }) => `
@@ -9735,17 +9712,32 @@ function renderEmptyState() {
             </div>
           `).join("")}
         </div>
-
+        </section>
+        <section data-create-panel="2" hidden>
+${renderLssSourceBonusesPanel("quick")}        ${renderLssAsiFeatPanel("quick")}        <details class="lss-guide-fold"><summary>Особенности по уровням</summary>${renderLssRulesProgressionPanel("quick")}</details>
+        </section>
+        <section data-create-panel="3" hidden>
+<div class="lss-create-numbers">            <div class="filter-group"><label>Опыт</label><input id="lssQuickCreateExperience" ${numericInputAttrs(0)} value="0"></div>
+            <div class="filter-group"><label>Бонус владения</label><input id="lssQuickCreateProficiency" ${numericInputAttrs(0)} value="2"></div>
+            <div class="filter-group"><label>Хиты сейчас</label><input id="lssQuickCreateHp" ${numericInputAttrs(1)} value="10"></div>
+            <div class="filter-group"><label>Максимум хитов</label><input id="lssQuickCreateHpMax" ${numericInputAttrs(1)} value="10"></div>
+            <div class="filter-group"><label>Временные хиты</label><input id="lssQuickCreateHpTemp" ${numericInputAttrs(0)} value="0"></div>
+            <div class="filter-group"><label>Кость хитов класса</label><select id="lssQuickCreateHitDie">${getHitDieOptionsHtml("d8")}</select></div>
+            <div class="filter-group"><label>Кости отдыха</label><input id="lssQuickCreateHitDiceCurrent" ${numericInputAttrs(0)} value="1"></div>
+            <div class="filter-group"><label>КД</label><input id="lssQuickCreateAc" ${numericInputAttrs(1)} value="10"></div>
+            <div class="filter-group"><label>Инициатива <small>авто от Ловкости</small></label><input id="lssQuickCreateInitiative" type="number" inputmode="numeric" value="0" data-auto-value="0"><small class="muted">Можно править вручную.</small></div>
+            <div class="filter-group"><label>Скорость, фт.</label><input id="lssQuickCreateSpeed" ${numericInputAttrs(0)} value="30"></div>
+</div>        ${renderHpRulePanel({ info: { level: { value: 1 } }, vitality: { "hit-die": { value: "d8" }, "hp-mode": { value: "average" }, "hp-max": { value: 10 } }, stats: { con: { score: 10 } } }, "quick")}
+        </section>
         <div class="modal-actions lss-ref-starter-actions">
-          <button class="btn btn-success" type="button" id="lssQuickCreateBtn">Создать и сохранить персонажа</button>
-          <button class="btn btn-primary" type="button" id="lssEmptyImportBtn">Загрузить JSON</button>
+          <button type="button" class="btn btn-secondary" data-create-back hidden>Назад</button>
+          <button type="button" class="btn btn-primary" data-create-next>Далее</button>
+          <button type="button" class="btn btn-success" id="lssQuickCreateBtn" hidden>Создать и сохранить</button>
         </div>
-        <div class="muted">После создания откроется конструктор. Авторизованный пользователь получит персонажа в “Мой аккаунт → Персонажи” и в пуле Master Room.</div>
       </div>
     </div>
   `;
 }
-
 
 function renderDiceDock() {
   if (!LSS_STATE.profile || !LSS_STATE.dicePanelOpen) return "";
@@ -9949,12 +9941,12 @@ function renderWeapons(profile) {
   const weapons = Array.isArray(profile?.weaponsList) ? profile.weaponsList : [];
 
   return `
-    <div class="cabinet-block">
-      <h3>Оружие и боевые приёмы</h3>
+    <div class="cabinet-block lss-attacks">
+      <h4>Оружие и боевые приёмы</h4>
       ${
         weapons.length
           ? `
-            <div class="inventory-list">
+            <div class="lss-attack-list">
               ${weapons
                 .map((weapon) => {
                   const name = normalizeWeaponName(weapon);
@@ -9964,22 +9956,18 @@ function renderWeapons(profile) {
                   const ability = String(weapon?.ability || "").toUpperCase();
 
                   return `
-                    <div class="inventory-item">
-                      <div class="inventory-item-info">
+                    <article class="lss-attack-card">
+                      <div>
                         <strong>${escapeHtml(String(name))}</strong>
-                        <div class="inv-item-details">
-                          <span>Атака: ${escapeHtml(formatSigned(mod))}</span>
-                          <span>Урон: ${escapeHtml(String(dmg))}</span>
-                          ${ability ? `<span>Хар-ка: ${escapeHtml(ability)}</span>` : ""}
-                          ${weapon?.isProf ? `<span>Владение</span>` : ""}
-                        </div>
-                        ${
-                          notes
-                            ? `<div class="muted" style="margin-top:6px;">${escapeHtml(String(notes))}</div>`
-                            : ""
-                        }
+                        <div class="muted">${[
+                          ability && (STAT_LABELS[ability.toLowerCase()] || ability),
+                          weapon?.isProf && "Владение",
+                        ].filter(Boolean).map(escapeHtml).join(" · ")}</div>
                       </div>
-                    </div>
+                      <div><small>Атака</small><b>${escapeHtml(formatSigned(mod))}</b></div>
+                      <div><small>Урон</small><b>${escapeHtml(String(dmg))}</b></div>
+                      ${notes ? `<p class="muted">${escapeHtml(String(notes))}</p>` : ""}
+                    </article>
                   `;
                 })
                 .join("")}
@@ -9992,112 +9980,109 @@ function renderWeapons(profile) {
 }
 
 function renderFeatures(profile) {
-  return `
-    <div class="cabinet-block">
-      <h3>Классовые / видовые особенности</h3>
-      <div class="lss-rich-block">
-        ${renderRichText(profile?.attacks, "Особенности пока не заполнены.")}
-      </div>
-    </div>
-  `;
+  const compiled = profile?.__lssCompiled || compileLssRuntimeProfile(profile, profile?.__lssRoot || null);
+  const progression = compiled?.progression || {};
+  const groups = new Map();
+  function addFeature(group, name, level, descriptions) {
+    if (!name) return;
+    if (!groups.has(group)) groups.set(group, []);
+    const body = [...new Set(descriptions.filter(text => typeof text === "string" && text.trim() && text !== name))];
+    const title = `<span>${escapeHtml(String(name))}</span>${level ? `<small>ур. ${escapeHtml(String(level))}</small>` : ""}`;
+    groups.get(group).push(body.length
+      ? `<details><summary>${title}</summary>${body.map(text => `<p>${escapeHtml(text)}</p>`).join("")}</details>`
+      : `<div class="lss-feature-line">${title}</div>`);
+  }
+
+  for (const feat of progression.feats || []) {
+    addFeature("Выбранные черты", feat.name, feat.level,
+      (feat.effects || []).map(effect => effect.raw || effect.name));
+  }
+  for (const feature of [...(progression.class_features || []), ...(progression.subclass_features || [])]) {
+    addFeature(feature.source_name || "Класс и подкласс", feature.name, feature.level, [feature.raw]);
+  }
+  const shownBonuses = new Set();
+  for (const effect of compiled?.combat?.source_effects?.all || []) {
+    if (!["race", "subrace"].includes(effect.source_type)) continue;
+    const stat = STAT_LABELS[effect.ability];
+    let name = effect.name;
+    if (stat && effect.type === "ability_bonus" && Number.isFinite(effect.value)) {
+      const key = JSON.stringify([effect.source_type, effect.source_id, effect.ability, effect.value, effect.level, effect.raw]);
+      if (shownBonuses.has(key)) continue;
+      shownBonuses.add(key);
+      name = `${stat} ${formatSigned(effect.value)}`;
+    }
+    addFeature(effect.source_name || "Раса и подраса", name, effect.level, [effect.raw]);
+  }
+  const notes = renderRichText(profile?.attacks, "");
+  return `<div class="lss-features">
+    ${Array.from(groups, ([name, rows]) => `<section class="cabinet-block">
+      <h4>${escapeHtml(name)}</h4>${rows.slice(0, 7).join("")}
+      ${rows.length > 7 ? `<details class="lss-feature-more"><summary>Ещё особенностей · ${rows.length - 7}</summary>${rows.slice(7).join("")}</details>` : ""}
+    </section>`).join("") || "<p>В листе нет распознанных особенностей.</p>"}
+    ${notes && notes !== "<p></p>" ? `<details class="cabinet-block lss-feature-notes" ${groups.size ? "" : "open"}>
+      <summary>Заметки из листа</summary><div class="lss-rich-block">${notes}</div>
+    </details>` : ""}
+  </div>`;
 }
 
-function renderAppearance(profile) {
-  const appearance = profile?.appearance;
-  const subInfo = profile?.subInfo || {};
+function renderPersonality(profile) {
+  const appearance = [
+    ["age", "Возраст"], ["height", "Рост"], ["weight", "Вес"],
+    ["eyes", "Глаза"], ["skin", "Кожа"], ["hair", "Волосы"],
+  ].map(([key, label]) => {
+    const value = unwrapValue(profile?.subInfo?.[key], "—");
+    return `<div><dt>${label}</dt><dd>${escapeHtml(String(value ?? "").trim() || "—")}</dd></div>`;
+  }).join("");
 
-  return `
-    <div class="cabinet-block">
-      <h3>Внешность</h3>
-      <div class="profile-grid" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px;">
-        <div class="stat-box lss-mini-box"><div class="muted">Возраст</div><div style="font-size:16px;font-weight:800;">${escapeHtml(String(unwrapValue(subInfo?.age, "—")))}</div></div>
-        <div class="stat-box lss-mini-box"><div class="muted">Рост</div><div style="font-size:16px;font-weight:800;">${escapeHtml(String(unwrapValue(subInfo?.height, "—")))}</div></div>
-        <div class="stat-box lss-mini-box"><div class="muted">Вес</div><div style="font-size:16px;font-weight:800;">${escapeHtml(String(unwrapValue(subInfo?.weight, "—")))}</div></div>
-        <div class="stat-box lss-mini-box"><div class="muted">Глаза</div><div style="font-size:14px;font-weight:800;">${escapeHtml(String(unwrapValue(subInfo?.eyes, "—")))}</div></div>
-      </div>
+  const traits = [["ideals", "Идеалы"], ["bonds", "Привязанности"], ["flaws", "Изъяны"]]
+    .map(([key, label]) => `<div><dt>${label}</dt><dd>${renderRichText(profile?.[key], "—")}</dd></div>`)
+    .join("");
 
-      <div style="display:grid; grid-template-columns:minmax(0,1.15fr) minmax(260px,0.85fr); gap:12px; margin-top:12px; align-items:start;">
-        <div class="lss-rich-block">
-          <h4>Общее описание</h4>
-          ${renderRichText(appearance, "Описание внешности отсутствует.")}
-        </div>
-        <div style="display:flex; flex-direction:column; gap:12px; min-width:0;">
-          <div class="lss-rich-block">
-            <h4>Кожа</h4>
-            <p>${escapeHtml(String(unwrapValue(subInfo?.skin, "—")))}</p>
-          </div>
-          <div class="lss-rich-block">
-            <h4>Волосы</h4>
-            <p>${escapeHtml(String(unwrapValue(subInfo?.hair, "—")))}</p>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
+  return `<div class="lss-personality">
+    <section class="cabinet-block">
+      <h4>Внешность</h4>
+      <dl class="lss-appearance-facts">${appearance}</dl>
+      ${renderRichText(profile?.appearance, "")}
+    </section>
+    <section class="cabinet-block">
+      <h4>Характер</h4>
+      ${renderRichText(profile?.personality, "")}
+      <dl class="lss-trait-list">${traits}</dl>
+    </section>
+    <section class="cabinet-block lss-life-story">
+      <h4>Предыстория</h4>
+      ${renderSheetText(profile?.background, "Предыстория не заполнена.")}
+    </section>
+  </div>`;
 }
 
-function renderBackground(profile) {
-  return `
-    <div class="cabinet-block">
-      <h3>Предыстория и характер</h3>
-      <div style="display:flex; flex-direction:column; gap:12px; min-width:0;">
-        <div style="display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:12px; align-items:start;">
-          <div class="lss-rich-block">
-            <h4>Предыстория</h4>
-            ${renderRichText(profile?.background, "Предыстория не заполнена.")}
-          </div>
-          <div class="lss-rich-block">
-            <h4>Личность</h4>
-            ${renderRichText(profile?.personality, "Не заполнено")}
-          </div>
-        </div>
-        <div class="profile-grid" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px;">
-          <div class="lss-rich-block">
-            <h4>Идеалы</h4>
-            ${renderRichText(profile?.ideals, "Не заполнено")}
-          </div>
-          <div class="lss-rich-block">
-            <h4>Привязанности</h4>
-            ${renderRichText(profile?.bonds, "Не заполнено")}
-          </div>
-          <div class="lss-rich-block">
-            <h4>Изъяны</h4>
-            ${renderRichText(profile?.flaws, "Не заполнено")}
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
+function renderSheetText(value, fallback) {
+  const content = renderRichText(value, fallback);
+  const doc = extractTipTapDoc(value);
+  const plain = doc ? getRichTextPlainLines(doc).join(" ") : String(unwrapValue(value, ""));
+  if (plain.length <= 420) return content;
+  const preview = plain.trim().slice(0, 160).replace(/\s+\S*$/, "");
+  return `<details class="lss-sheet-text">
+    <summary><span>${escapeHtml(preview)}…</span><b>Читать полностью ▾</b><b>Свернуть ▴</b></summary>
+    ${content}
+  </details>`;
+}
+
+function renderJournalSections(sections) {
+  return `<div class="lss-journal">${sections.map(({ title, value }) => `
+    <section class="cabinet-block">
+      <h4>${escapeHtml(title)}</h4>
+      ${renderSheetText(value, "Не заполнено")}
+    </section>`).join("")}</div>`;
 }
 
 function renderAlliesAndGoals(profile) {
-  const prof = profile?.prof;
-  const allies = profile?.allies;
-  const goals = profile?.quests;
-
-  return `
-    <div class="cabinet-block">
-      <h3>Союзники, владения и цели</h3>
-      <div class="profile-grid">
-        <div class="lss-rich-block">
-          <h4>Владения и языки</h4>
-          ${renderRichText(prof, "Не заполнено")}
-        </div>
-
-        <div class="lss-rich-block">
-          <h4>Союзники и организации</h4>
-          ${renderRichText(allies, "Не заполнено")}
-        </div>
-
-        <div class="lss-rich-block">
-          <h4>Цели и задачи</h4>
-          ${renderRichText(goals, "Не заполнено")}
-        </div>
-      </div>
-    </div>
-  `;
+  return renderJournalSections([
+    { title: "Цели и задачи", value: profile?.quests },
+    { title: "Союзники и организации", value: profile?.allies },
+    { title: "Владения и языки", value: profile?.prof },
+  ]);
 }
-
 
 const LSS_TAB_DEFS = [
   { key: "overview", label: "Обзор", icon: "⌘" },
@@ -10112,44 +10097,14 @@ const LSS_TAB_DEFS = [
 ];
 
 
-function renderQuickSummary(profile) {
-  const vitality = profile?.vitality || {};
-  const conditions = joinNonEmpty([
-    unwrapValue(profile?.conditions, ""),
-    unwrapValue(vitality?.conditions, ""),
-  ]);
-  const coins = parseCoins(profile);
-
-  return `
-    <div class="cabinet-block" style="padding:12px;">
-      <h3 style="margin:0 0 10px 0;">Краткая сводка</h3>
-      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(118px,1fr)); gap:8px;">
-        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">Хиты</div><div style="font-size:18px;font-weight:800; margin-top:6px;">${escapeHtml(String(unwrapValue(vitality["hp-current"], "—")))} / ${escapeHtml(String(unwrapValue(vitality["hp-max"], "—")))}</div></div>
-        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">КБ</div><div style="font-size:18px;font-weight:800; margin-top:6px;">${escapeHtml(String(unwrapValue(vitality?.ac, "—")))}</div></div>
-        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">Инициатива</div><div style="font-size:18px;font-weight:800; margin-top:6px;">${escapeHtml(formatSigned(getInitiativeModifier(profile)))}</div></div>
-        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">Скорость</div><div style="font-size:18px;font-weight:800; margin-top:6px;">${escapeHtml(String(unwrapValue(vitality?.speed, "—")))}</div></div>
-        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">Мастерство</div><div style="font-size:18px;font-weight:800; margin-top:6px;">${escapeHtml(formatSigned(getProficiencyBonus(profile)))}</div></div>
-        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">Пассивное восприятие</div><div style="font-size:18px;font-weight:800; margin-top:6px;">${escapeHtml(String(getPassivePerception(profile)))}</div></div>
-      </div>
-      ${(conditions || coins) ? `
-        <div class="trader-meta" style="margin-top:10px; gap:6px;">
-          ${conditions ? `<span class="meta-item">⚠️ ${escapeHtml(conditions)}</span>` : ""}
-          ${coins ? Object.entries(coins).filter(([, value]) => String(value || "").trim()).map(([key, value]) => `<span class="meta-item">${escapeHtml(String(key).toUpperCase())}: ${escapeHtml(String(value))}</span>`).join("") : ""}
-        </div>
-      ` : ""}
-    </div>
-  `;
-}
-
-
 function renderStatsCompact(profile) {
   return `
     <div class="cabinet-block" style="padding:12px;">
       <div class="flex-between" style="align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-        <h3 style="margin:0;">Характеристики</h3>
-        <div class="muted" style="font-size:12px;">значение • модификатор • спасбросок</div>
+        <h4 style="margin:0;">Характеристики</h4>
+        <div class="muted" style="font-size:12px;">Бонус мастерства <strong>${escapeHtml(formatSigned(getProficiencyBonus(profile)))}</strong></div>
       </div>
-      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(132px,1fr)); gap:8px;">
+      <div class="lss-ability-cards">
         ${STAT_DEFS.map(({ key, label }) => {
           const score = getStatScore(profile, key);
           const mod = getStatModifier(profile, key);
@@ -10157,13 +10112,13 @@ function renderStatsCompact(profile) {
           const profMark = hasSaveProficiency(profile, key) ? "★" : "•";
 
           return `
-            <div class="stat-box" style="min-height:auto; padding:10px 11px; border-radius:14px;">
-              <div class="flex-between" style="align-items:flex-start; gap:8px;">
-                <div style="font-weight:800; line-height:1.1;">${escapeHtml(label)}</div>
-                <span class="quality-badge" style="padding:2px 7px; min-height:auto;">${escapeHtml(formatSigned(mod))}</span>
+            <div class="stat-box">
+              <strong>${escapeHtml(label)}</strong>
+              <div class="lss-ability-values">
+                <b>${escapeHtml(String(score))}</b>
+                <span title="Модификатор">${escapeHtml(formatSigned(mod))}</span>
               </div>
-              <div style="font-size:24px; font-weight:900; margin-top:8px; line-height:1;">${escapeHtml(String(score))}</div>
-              <div class="muted" style="margin-top:6px; font-size:12px;">${profMark} спасбросок ${escapeHtml(formatSigned(save))}</div>
+              <small class="muted">${profMark} Спасбросок ${escapeHtml(formatSigned(save))}</small>
             </div>
           `;
         }).join("")}
@@ -10174,37 +10129,34 @@ function renderStatsCompact(profile) {
 
 
 function renderSkillsFlat(profile) {
+  let hasExpertise = false;
   const skillRows = Object.entries(SKILL_BASE_STATS).map(([skillKey, baseStat]) => {
     const skillLabel = SKILL_LABELS[skillKey] || capitalizeRu(skillKey);
     const value = getSkillModifier(profile, skillKey);
     const prof = isSkillProficient(profile, skillKey);
     const statLabel = getStatShortLabel(baseStat);
     const source = getNested(profile, `skills.${skillKey}.source`, prof ? "manual" : "");
-    const sourceIcon = getProficiencySourceIcon(source, prof);
-    const sourceTitle = getProficiencySourceLabel(source || (prof ? "manual" : ""));
+    const expert = Number(profile.skills?.[skillKey]?.isProf) === 2;
+    if (expert) hasExpertise = true;
+    const sourceTitle = prof ? getProficiencySourceLabel(source) : "";
     return `
-      <label class="inline-checkbox" title="${escapeHtml(skillLabel)} • ${escapeHtml(sourceTitle || "клик = ручное владение")}" style="display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:'check name value' 'check meta value'; column-gap:9px; row-gap:2px; align-items:center; min-height:46px; padding:8px 10px; border-radius:13px; border:1px solid ${prof ? "rgba(117,203,198,.42)" : "rgba(255,255,255,0.06)"}; background:${prof ? "linear-gradient(135deg, rgba(117,203,198,.28), rgba(117,203,198,.12))" : "rgba(255,255,255,0.03)"}; cursor:pointer;">
-        <input type="checkbox" data-lss-skill-prof="${escapeHtml(skillKey)}" ${prof ? "checked" : ""} style="grid-area:check;">
-        <span style="grid-area:name; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:800;">${escapeHtml(skillLabel)}</span>
-        <span class="muted" style="grid-area:meta; font-size:12px; display:flex; gap:6px; align-items:center; min-width:0; overflow:hidden;"><b>${escapeHtml(statLabel)}</b>${sourceIcon ? `<span title="Источник: ${escapeHtml(sourceTitle)}">${escapeHtml(sourceIcon)}</span>` : ""}</span>
-        <strong style="grid-area:value; font-size:16px; text-align:right;">${escapeHtml(formatSigned(value))}</strong>
+      <label class="lss-skill-choice">
+        <input type="checkbox" data-lss-skill-prof="${escapeHtml(skillKey)}" ${prof ? "checked" : ""}>
+        <span>
+          <b>${escapeHtml(skillLabel)}</b>
+          <small>${escapeHtml(statLabel)}${prof ? " · " + escapeHtml(sourceTitle) : ""}${expert ? `<span class="lss-skill-expert"> · Компетентность ×2</span>` : ""}</small>
+        </span>
+        <strong>${escapeHtml(formatSigned(value))}</strong>
       </label>
     `;
   }).join("");
 
   return `
-    <div class="cabinet-block" style="padding:12px;">
-      <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-        <div>
-          <h3 style="margin:0 0 4px 0;">Навыки</h3>
-          <div class="muted" style="font-size:12px;">клик по навыку сразу переключает ручное владение; источник показан значком</div>
-        </div>
-        <span class="meta-item">⚙ ручное • 📜 предыстория • 🎓 класс</span>
-      </div>
-
-      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:8px; align-items:start;">
-        ${skillRows}
-      </div>
+    <div class="cabinet-block lss-skill-panel">
+      <h4>Навыки</h4>
+      <p class="muted">Нажатие на навык сразу меняет владение.</p>
+      ${hasExpertise ? `<p class="lss-skill-expert">Если снять галочку у навыка ×2, повторный выбор вернёт только обычное владение.</p>` : ""}
+      <div class="lss-skill-options">${skillRows}</div>
     </div>
   `;
 }
@@ -10230,25 +10182,21 @@ function renderStatesAndResources(profile) {
     unwrapValue(profile?.conditions, ""),
     unwrapValue(vitality?.conditions, ""),
   ]);
-  const deathSuccesses = unwrapValue(vitality?.deathSuccesses, 0);
-  const deathFails = unwrapValue(vitality?.deathFails, 0);
   const coins = parseCoins(profile);
 
   return `
     <div class="cabinet-block" style="padding:12px; min-height:auto;">
-      <h4 style="margin:0 0 10px 0;">Состояния и ресурсы</h4>
-      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(112px,1fr)); gap:8px;">
-        <div class="stat-box lss-mini-box"><div class="muted">Врем. HP</div><div style="font-size:16px;font-weight:800;">${escapeHtml(String(unwrapValue(vitality["hp-temp"], "0")))}</div></div>
+      <h4 style="margin:0 0 10px 0;">Ресурсы и состояния</h4>
+      <div class="lss-rest-dice">
         <div class="stat-box lss-mini-box"><div class="muted">Кость класса</div><div style="font-size:16px;font-weight:800;">${escapeHtml(String(unwrapValue(vitality["hit-die"], "—")))}</div></div>
         <div class="stat-box lss-mini-box"><div class="muted">Кости отдыха</div><div style="font-size:16px;font-weight:800;">${escapeHtml(String(unwrapValue(vitality["hp-dice-current"], "0")))}</div></div>
-        <div class="stat-box lss-mini-box"><div class="muted">Смерть</div><div style="font-size:16px;font-weight:800;">${escapeHtml(String(deathSuccesses))} / ${escapeHtml(String(deathFails))}</div></div>
       </div>
       ${(conditions || coins) ? `
         <div class="trader-meta" style="margin-top:10px; gap:6px;">
           ${conditions ? `<span class="meta-item">⚠️ ${escapeHtml(conditions)}</span>` : ""}
           ${coins ? Object.entries(coins).filter(([, value]) => String(value || "").trim()).map(([key, value]) => `<span class="meta-item">${escapeHtml(String(key).toUpperCase())}: ${escapeHtml(String(value))}</span>`).join("") : ""}
         </div>
-      ` : `<div class="muted" style="margin-top:10px; font-size:12px;">Состояния и ресурсы не заданы.</div>`}
+      ` : ``}
     </div>
   `;
 }
@@ -10280,7 +10228,6 @@ function renderOverviewTab(profile) {
     <div class="lss-ref-overview-grid">
       <div class="lss-ref-overview-main">
         ${renderLssImportAuditPanel(profile)}
-        ${renderQuickSummary(profile)}
         ${renderStatsCompact(profile)}
       </div>
       <aside class="lss-ref-overview-side">
@@ -10311,8 +10258,8 @@ function renderActiveLssTab(profile) {
     case "attacks":
       return `
         ${renderWeapons(profile)}
-        <div class="cabinet-block">
-          <h3>Атаки и боевые заметки</h3>
+        <div class="cabinet-block lss-attacks">
+          <h4>Боевые заметки</h4>
           <div class="lss-rich-block">${renderRichText(profile?.attacks, "Нет дополнительных заметок по атакам.")}</div>
         </div>
       `;
@@ -10326,10 +10273,7 @@ function renderActiveLssTab(profile) {
     case "equipment":
       return renderEquipment(profile);
     case "personality":
-      return `
-        ${renderAppearance(profile)}
-        ${renderBackground(profile)}
-      `;
+      return renderPersonality(profile);
     case "goals":
       return renderAlliesAndGoals(profile);
     case "notes":
@@ -10390,41 +10334,46 @@ function searchLssItemCatalog(query = LSS_STATE.itemCatalogQuery, category = LSS
 function renderLssItemSourceBadges(source, instance = null) {
   const badges = [
     source?.rarity_display || source?.rarity,
-    source?.ui_category,
-    source?.display_group,
+    source?.ui_category !== "Остальное" && source?.ui_category,
+    source?.display_group !== "Предмет" && source?.display_group,
     source?.attunement_required ? "Требует настройки" : "",
-    instance?.equipped ? "Экипировано" : "",
+
     instance?.attuned ? "Настроено" : "",
   ].filter(Boolean);
-  return badges.map((label) => `<span class="meta-item">${escapeHtml(label)}</span>`).join("");
+  return [...new Set(badges)].map((label) => `<span class="meta-item">${escapeHtml(label)}</span>`).join("");
+}
+
+function renderCardDescription(text, title = "Описание предмета") {
+  if (!text) return "";
+  const body = `<p class="lss-card-description">${escapeHtml(String(text))}</p>`;
+  return String(text).length > 160 ? `<details><summary>${escapeHtml(title)}</summary>${body}</details>` : body;
 }
 
 function renderLssStructuredInventory(profile) {
   const inventory = getLssInventory(profile);
   if (!inventory.length) {
-    return `<div class="muted">Структурированный инвентарь пуст. Ниже выбери предмет из распарсенного каталога.</div>`;
+    return `<div class="muted">Вещей пока нет. Добавьте предмет из каталога.</div>`;
   }
-  return `<div style="display:grid; gap:9px;">
-    ${inventory.map((instance) => {
+  function renderItem(instance) {
       const source = getLssInventoryItemSource(instance);
       const active = isLssItemEffectActive(instance, source);
       const passiveCount = normalizeArray(source?.mechanics?.passives || []).length;
       const actionCount = normalizeArray(source?.mechanics?.granted_actions || []).length;
       const bonusCount = normalizeArray(source?.mechanics?.bonuses || []).length;
       return `<article class="lss-rich-block" style="padding:10px 12px; border-color:${active ? "rgba(117,203,198,.35)" : "rgba(255,255,255,.08)"};">
-        <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap;">
+        <div class="lss-gear-head">
           <div style="min-width:0; flex:1;">
-            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><strong>${escapeHtml(instance.name)}</strong><span class="muted">${escapeHtml(LSS_ITEM_SLOT_LABELS[instance.slot] || instance.slot)}</span></div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><strong>${escapeHtml(instance.name)}${instance.quantity > 1 ? ` ×${instance.quantity}` : ""}</strong><span class="muted">${escapeHtml(LSS_ITEM_SLOT_LABELS[instance.slot] || instance.slot)}</span></div>
             <div class="trader-meta" style="gap:5px; margin-top:6px;">${renderLssItemSourceBadges(source, instance)}</div>
           </div>
-          <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+          <div class="lss-gear-actions">
             ${source?.equip?.equippable || source?.weapon || source?.armor || source?.attunement_required ? `<button class="btn btn-secondary" type="button" data-lss-item-equip="${escapeHtml(instance.instance_id)}">${instance.equipped ? "Снять" : "Экипировать"}</button>` : ""}
             ${source?.attunement_required ? `<button class="btn btn-secondary" type="button" data-lss-item-attune="${escapeHtml(instance.instance_id)}">${instance.attuned ? "Снять настройку" : "Настроиться"}</button>` : ""}
             ${lssItemRequiresParserReview(source) ? `<button class="btn btn-secondary" type="button" data-lss-item-approve="${escapeHtml(instance.instance_id)}">${instance.automation_approved ? "Отключить автоматику" : "Подтвердить механику"}</button>` : ""}
             <button class="btn btn-secondary" type="button" data-lss-item-remove="${escapeHtml(instance.instance_id)}">Удалить</button>
           </div>
         </div>
-        ${source?.summary ? `<div style="font-size:13px; line-height:1.4; margin-top:8px;">${escapeHtml(source.summary)}</div>` : ""}
+        ${renderCardDescription(source?.summary)}
         <div class="trader-meta" style="gap:6px; margin-top:8px;">
           ${source?.armor ? `<span class="meta-item">КД: ${escapeHtml(String(source.armor.armor_class_text || source.armor.armor_class || source.armor.ac_bonus || "см. описание"))}</span>` : ""}
           ${source?.weapon?.damage ? `<span class="meta-item">Урон: ${escapeHtml(String(source.weapon.damage.raw || source.weapon.damage.dice || "—"))}</span>` : ""}
@@ -10437,8 +10386,14 @@ function renderLssStructuredInventory(profile) {
         ${instance.equipped && source?.attunement_required && !instance.attuned ? `<div class="muted" style="font-size:12px; margin-top:8px;">Эффекты отключены: требуется настройка.</div>` : ""}
         ${instance.equipped && lssItemRequiresParserReview(source) && !instance.automation_approved ? `<div class="muted" style="font-size:12px; margin-top:8px;">Карточка доступна, но КД, атаки, пассивы и действия не применяются до ручного подтверждения.</div>` : ""}
       </article>`;
-    }).join("")}
-  </div>`;
+  }
+  return [true, false].map(equipped => {
+    const items = inventory.filter(item => item.equipped === equipped);
+    return items.length ? `<section class="lss-gear-group">
+      <h4>${equipped ? "Экипировано" : "Рюкзак"}</h4>
+      <div class="lss-gear-items">${items.map(renderItem).join("")}</div>
+    </section>` : "";
+  }).join("");
 }
 
 function renderLssEquipmentSourceSummary(profile) {
@@ -10447,19 +10402,19 @@ function renderLssEquipmentSourceSummary(profile) {
   const calculated = ac.calculated === null ? "—" : String(ac.calculated);
   return `<div class="cabinet-block" style="padding:12px;">
     <div class="flex-between" style="gap:10px; align-items:flex-start; flex-wrap:wrap;">
-      <div><h3 style="margin:0;">Источники экипировки</h3><div class="muted" style="font-size:12px; margin-top:4px;">Каталог → экземпляр → экипировано/настроено → итоговые значения.</div></div>
+      <h4 style="margin:0;">Снаряжение</h4>
       <div class="trader-meta" style="gap:6px;">
-        <span class="meta-item">Предметов ${compiled.inventory.length}</span>
+        <span class="meta-item">Позиций ${compiled.inventory.length}</span>
         <span class="meta-item">Экипировано ${compiled.equipped_count}</span>
         <span class="meta-item">Настройка ${compiled.attuned_count}/3</span>
-        <span class="meta-item">Parser-gate ${compiled.review_blocked_count || 0}</span>
+        ${compiled.review_blocked_count ? `<span class="meta-item">Нужна проверка · ${compiled.review_blocked_count}</span>` : ""}
       </div>
     </div>
-    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin-top:10px;">
+    <div class="lss-gear-stats">
       <div class="stat-box lss-mini-box"><div class="muted">КД в листе</div><div style="font-size:18px;font-weight:900;">${escapeHtml(String(ac.sheet ?? "—"))}</div></div>
       <div class="stat-box lss-mini-box"><div class="muted">КД экипировки</div><div style="font-size:18px;font-weight:900;">${escapeHtml(calculated)}</div></div>
-      <div class="stat-box lss-mini-box"><div class="muted">Оружие из предметов</div><div style="font-size:18px;font-weight:900;">${escapeHtml(String(compiled.weapons.length))}</div></div>
-      <div class="stat-box lss-mini-box"><div class="muted">Действия предметов</div><div style="font-size:18px;font-weight:900;">${escapeHtml(String(compiled.actions.length))}</div></div>
+      <div class="stat-box lss-mini-box"><div class="muted">Оружие</div><div style="font-size:18px;font-weight:900;">${escapeHtml(String(compiled.weapons.length))}</div></div>
+      <div class="stat-box lss-mini-box"><div class="muted">Действия</div><div style="font-size:18px;font-weight:900;">${escapeHtml(String(compiled.actions.length))}</div></div>
     </div>
     ${ac.calculated !== null && Number(ac.sheet) !== Number(ac.calculated) ? `<div class="lss-rich-block" style="padding:9px 11px; margin-top:10px; border-style:dashed;"><strong>КД отличается:</strong> лист ${escapeHtml(String(ac.sheet))}, экипировка ${escapeHtml(String(ac.calculated))}. <button class="btn btn-secondary" type="button" data-lss-item-apply-ac style="margin-left:8px;">Применить расчёт</button><div class="muted" style="font-size:12px; margin-top:5px;">Импортированный лист не переписывается автоматически, чтобы не задвоить «Доспех мага», щит или домашний эффект.</div></div>` : ""}
     ${compiled.warnings.length ? `<details style="margin-top:10px;"><summary style="cursor:pointer;">Предупреждения (${compiled.warnings.length})</summary><div style="display:grid; gap:6px; margin-top:8px;">${compiled.warnings.map((warning) => `<div class="meta-item" style="white-space:normal; justify-content:flex-start;">${escapeHtml(warning)}</div>`).join("")}</div></details>` : ""}
@@ -10474,15 +10429,15 @@ function renderLssItemCatalog(profile) {
   return `<details class="cabinet-block" style="padding:12px;" ${LSS_STATE.itemCatalogQuery ? "open" : ""}>
     <summary style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:10px; list-style:none;"><strong>Добавить из каталога</strong><span class="meta-item">${escapeHtml(String(LSS_STATE.itemCatalog.length))} предметов</span></summary>
     <div class="muted" style="font-size:12px; margin-top:8px;">${escapeHtml(status === "loaded" ? sourceSummary : status === "loading" ? "Каталог загружается…" : "Каталог не найден по static-путям")}</div>
-    <div style="display:grid; grid-template-columns:minmax(220px,1fr) minmax(180px,.45fr); gap:8px; margin-top:10px;">
+    <div class="lss-gear-search">
       <input id="lssItemCatalogSearch" class="input" type="search" autocomplete="off" placeholder="Меч, доспех, амулет…" value="${escapeHtml(LSS_STATE.itemCatalogQuery || "")}">
       <select id="lssItemCatalogCategory" class="input"><option value="all">Все категории</option>${categories.map(([name, count]) => `<option value="${escapeHtml(name)}" ${LSS_STATE.itemCatalogCategory === name ? "selected" : ""}>${escapeHtml(name)} (${count})</option>`).join("")}</select>
     </div>
-    <div id="lssItemCatalogResults" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:8px; margin-top:10px;">
+    <div id="lssItemCatalogResults" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:8px; margin-top:10px;">
       ${matches.map((item) => `<article class="lss-rich-block" style="padding:10px 12px;">
         <div class="flex-between" style="align-items:flex-start; gap:8px;"><strong style="overflow-wrap:anywhere;">${escapeHtml(item.name)}</strong><span class="meta-item">${escapeHtml(item.rarity_display)}</span></div>
         <div class="trader-meta" style="gap:5px; margin-top:6px;">${renderLssItemSourceBadges(item)}</div>
-        ${item.summary ? `<div class="muted" style="font-size:12px; line-height:1.4; margin-top:7px;">${escapeHtml(String(item.summary).slice(0, 260))}${String(item.summary).length > 260 ? "…" : ""}</div>` : ""}
+        ${renderCardDescription(item.summary)}
         <button class="btn btn-primary" type="button" data-lss-item-add="${escapeHtml(item.id)}" style="margin-top:9px;">＋ В инвентарь</button>
       </article>`).join("") || `<div class="muted">Ничего не найдено.</div>`}
     </div>
@@ -10494,17 +10449,19 @@ function renderEquipment(profile) {
   const coins = parseCoins(profile);
 
   return `
+    <div class="lss-gear">
     ${renderLssEquipmentSourceSummary(profile)}
     <div class="cabinet-block" style="padding:12px;">
-      <div class="flex-between" style="gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px;"><h3 style="margin:0;">Структурированный инвентарь</h3>${coins ? `<div class="trader-meta" style="gap:6px;">${Object.entries(coins).filter(([, value]) => String(value || "").trim()).map(([key, value]) => `<span class="meta-item">${escapeHtml(key.toUpperCase())}: ${escapeHtml(String(value))}</span>`).join("")}</div>` : ""}</div>
-      ${renderLssStructuredInventory(profile)}
+      <div class="flex-between" style="gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px;"><h4 style="margin:0;">Инвентарь</h4>${coins ? `<div class="trader-meta" style="gap:6px;">${Object.entries(coins).filter(([, value]) => String(value || "").trim()).map(([key, value]) => `<span class="meta-item">${escapeHtml(key.toUpperCase())}: ${escapeHtml(String(value))}</span>`).join("")}</div>` : ""}</div>
+      <div class="lss-gear-groups">${renderLssStructuredInventory(profile)}</div>
     </div>
     ${renderLssItemCatalog(profile)}
     <details class="cabinet-block" style="padding:12px;">
-      <summary style="cursor:pointer; font-weight:800;">Старое текстовое снаряжение</summary>
+      <summary style="cursor:pointer; font-weight:800;">Записи о снаряжении</summary>
       <div class="lss-rich-block" style="margin-top:10px;">${renderRichText(equipment, "Снаряжение не заполнено.")}</div>
-      <div class="muted" style="font-size:12px; margin-top:8px;">Этот текст сохранён без потерь, но сам по себе не меняет КД, атаки или ресурсы.</div>
+      <div class="muted" style="font-size:12px; margin-top:8px;">Записи не меняют КД, атаки и ресурсы.</div>
     </details>
+    </div>
   `;
 }
 
@@ -10523,33 +10480,9 @@ function getNoteBlocks(profile) {
 
 function renderNotes(profile) {
   const notes = getNoteBlocks(profile);
-
-  return `
-    <div class="cabinet-block" style="padding:12px;">
-      <h3 style="margin:0 0 10px 0;">Заметки персонажа</h3>
-      ${
-        notes.length
-          ? `
-            ${bridgeStatus}
-        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:10px;">
-              ${notes
-                .map(
-                  (note) => `
-                    <div class="lss-rich-block" style="padding:10px 12px;">
-                      <h4 style="margin:0 0 8px 0;">${escapeHtml(note.title)}</h4>
-                      ${renderRichText(note.value, "Пусто")}
-                    </div>
-                  `
-                )
-                .join("")}
-            </div>
-          `
-          : `<p>Заметки пока не заполнены.</p>`
-      }
-    </div>
-  `;
+  return notes.length ? renderJournalSections(notes)
+    : `<div class="cabinet-block lss-journal-empty">Заметок пока нет. Их можно добавить в редакторе персонажа.</div>`;
 }
-
 
 function renderSpellcasting(profile) {
   const ability = getSpellcastingAbility(profile);
@@ -10559,26 +10492,29 @@ function renderSpellcasting(profile) {
 
   return `
     <div class="cabinet-block" style="padding:12px;">
-      <h3 style="margin:0 0 10px 0;">Заклинания</h3>
+      <h4 style="margin:0 0 10px;">Заклинания</h4>
 
-      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px;">
-        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">Базовая характеристика</div><div style="font-size:17px;font-weight:800; margin-top:6px;">${escapeHtml(ability)}</div></div>
-        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">Атака заклинанием</div><div style="font-size:17px;font-weight:800; margin-top:6px;">${escapeHtml(formatSigned(attack))}</div></div>
-        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">СЛ спасброска</div><div style="font-size:17px;font-weight:800; margin-top:6px;">${escapeHtml(String(saveDc))}</div></div>
+      <div class="lss-casting-stats">
+        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">База</div><div style="font-size:17px;font-weight:800; margin-top:6px;">${escapeHtml(ability)}</div></div>
+        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">Атака</div><div style="font-size:17px;font-weight:800; margin-top:6px;">${escapeHtml(formatSigned(attack))}</div></div>
+        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">СЛ</div><div style="font-size:17px;font-weight:800; margin-top:6px;">${escapeHtml(String(saveDc))}</div></div>
       </div>
 
       <div style="margin-top:12px;">
-        <div style="font-weight:800; margin-bottom:8px;">Ячейки заклинаний</div>
+        <div style="font-weight:800; margin-bottom:8px;">Осталось ячеек</div>
         ${
           slots.length
             ? `
-              <div style="display:grid; margin-top:0; grid-template-columns:repeat(auto-fit,minmax(104px,1fr)); gap:8px;">
+              <div style="display:grid; margin-top:0; grid-template-columns:repeat(auto-fit,minmax(min(100%,112px),1fr)); gap:8px;">
                 ${slots
                   .map(
                     (slot) => `
                       <div class="stat-box lss-mini-box" style="padding:9px 10px; min-height:auto;">
                         <div class="muted">${escapeHtml(String(slot.level))}-й круг</div>
-                        <div style="font-size:15px;font-weight:800;">${escapeHtml(String(Math.max(0, slot.total - slot.filled)))} / ${escapeHtml(String(slot.total))}</div>
+                        <div class="lss-slot-count">
+                          <strong>${escapeHtml(String(Math.max(0, slot.total - slot.filled)))} / ${escapeHtml(String(slot.total))}</strong>
+                          ${Number.isInteger(slot.total) && slot.total > 0 && slot.total <= 9 ? `<span aria-hidden="true">${Array.from({ length: slot.total }, (_, i) => `<i class="${i < slot.total - slot.filled ? "available" : ""}"></i>`).join("")}</span>` : ""}
+                        </div>
                       </div>
                     `
                   )
@@ -10641,12 +10577,12 @@ function isSpellAlreadyInProfile(profile, spell) {
 
 function renderParsedSpellCatalogResults(profile, query = LSS_STATE.spellCatalogQuery) {
   const suggestions = getSpellCatalogSuggestions(profile, query);
-  if (!suggestions.length) return `<div class="muted" style="padding:10px 2px;">По запросу ничего не найдено в нашем parsed-каталоге.</div>`;
+  if (!suggestions.length) return `<div class="muted" style="padding:10px 2px;">По запросу ничего не найдено.</div>`;
   return suggestions.map(({ spell, name, spellLevel }) => {
     const exists = isSpellAlreadyInProfile(profile, spell);
     const classes = normalizeArray(spell.classes).slice(0, 4).join(", ");
     return `
-      <div class="lss-rich-block" style="padding:9px 10px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center;">
+      <div class="lss-rich-block lss-spell-result">
         <div style="min-width:0;">
           <div style="font-weight:900; overflow-wrap:anywhere;">${escapeHtml(name)}</div>
           <div class="muted" style="font-size:12px; margin-top:3px;">${spellLevel === 0 ? "заговор" : `${escapeHtml(String(spellLevel))} круг`}${spell.school ? ` • ${escapeHtml(String(spell.school))}` : ""}${classes ? ` • ${escapeHtml(classes)}` : ""}</div>
@@ -10664,15 +10600,14 @@ function renderParsedSpellCatalogResults(profile, query = LSS_STATE.spellCatalog
 function renderParsedSpellCatalog(profile) {
   const indexes = getLssSpellCatalogIndexes();
   const statusLabel = LSS_STATE.parsedSpellCatalogStatus === "loaded"
-    ? `parsed-каталог: ${indexes.entries.length}`
+    ? `всего ${indexes.entries.length}`
     : LSS_STATE.parsedSpellCatalogStatus === "rules-fallback"
-      ? `compact rules: ${indexes.entries.length}`
+      ? `базовый набор · ${indexes.entries.length}`
       : LSS_STATE.parsedSpellCatalogStatus === "loading" ? "каталог загружается…" : "каталог не найден";
   return `
     <details class="cabinet-block" id="lssParsedSpellCatalogPanel" open style="padding:12px; margin-top:12px;">
-      <summary style="cursor:pointer; font-weight:900; color:var(--gold,#d6b36a);">Наши парсенные заклинания <span class="muted" style="font-weight:600;">• ${escapeHtml(statusLabel)}</span></summary>
+      <summary style="cursor:pointer; font-weight:900; color:var(--gold,#d6b36a);">Каталог заклинаний <span class="muted" style="font-weight:600;">• ${escapeHtml(statusLabel)}</span></summary>
       <div style="margin-top:10px;">
-        <div class="muted" style="font-size:12px; margin-bottom:8px;">Источник: ${escapeHtml(LSS_STATE.parsedSpellCatalogSource || "—")}. Добавленные карточки сразу уходят в combat profile и Master Room.</div>
         <input id="lssSpellCatalogSearch" class="input" type="search" autocomplete="off" placeholder="Название, школа, класс…" value="${escapeHtml(LSS_STATE.spellCatalogQuery || "")}" style="width:100%; margin-bottom:10px;">
         <div id="lssSpellCatalogResults" style="display:grid; gap:8px; max-height:520px; overflow:auto; padding-right:4px;">
           ${renderParsedSpellCatalogResults(profile)}
@@ -10749,7 +10684,18 @@ function removeProfileSpell(spellId) {
 }
 
 function renderSpellCards(profile) {
-  const expanded = getSpellCardsExpanded(profile).map(normalizeSpellCard);
+  // Imported annotations may exist only on the original card.
+  const importedNotes = new Map();
+  for (const original of normalizeArray(profile?.__lssRoot?.spellCards)) {
+    if (original?.id && typeof original.notes === "string") {
+      importedNotes.set(String(original.id), original.notes);
+    }
+  }
+  const expanded = getSpellCardsExpanded(profile).map((card, index) => ({
+    ...normalizeSpellCard(card, index),
+    concentration: card?.concentration === true,
+    notes: card?.notes ?? importedNotes.get(String(card?.catalog_id || card?.id)) ?? card?.meta ?? "",
+  }));
   const prepared = getPreparedSpellIds(profile).map(String);
   const book = getBookSpellIds(profile).map(String);
   const bridge = profile?.spellsMeta?.externalBridge || {};
@@ -10763,13 +10709,13 @@ function renderSpellCards(profile) {
     : "";
 
   const cardsBlock = expanded.length ? `
-    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:10px;">
+    <div class="lss-spell-grid">
       ${expanded.map((spell) => {
         const canonicalId = String(spell.catalogId || spell.id || spell.externalId);
         const isPrepared = spell.prepared || prepared.includes(canonicalId) || (spell.externalId && prepared.includes(String(spell.externalId)));
         return `
-          <div class="lss-rich-block" style="padding:10px 12px; display:flex; flex-direction:column; min-height:180px;">
-            <div class="flex-between" style="align-items:flex-start; gap:8px; margin-bottom:8px;">
+          <div class="lss-rich-block lss-spell-card">
+            <div class="flex-between" style="align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
               <h4 style="margin:0; overflow-wrap:anywhere;">${escapeHtml(String(spell.name))}</h4>
               ${isPrepared ? `<span class="quality-badge" style="padding:2px 7px; min-height:auto;">подготовлено</span>` : `<span class="meta-item" style="padding:2px 7px; min-height:auto;">в книге</span>`}
             </div>
@@ -10778,13 +10724,14 @@ function renderSpellCards(profile) {
               ${spell.school ? `<span>${escapeHtml(String(spell.school))}</span>` : ""}
               ${spell.time ? `<span>${escapeHtml(String(spell.time))}</span>` : ""}
               ${spell.range ? `<span>${escapeHtml(String(spell.range))}</span>` : ""}
+              ${spell.concentration && !/концентрац|concentration/i.test(spell.duration) ? `<span class="lss-focus-tag">Концентрация</span>` : ""}
               ${spell.duration ? `<span>${escapeHtml(String(spell.duration))}</span>` : ""}
             </div>
             ${spell.components ? `<div class="muted" style="margin-bottom:8px; font-size:12px;">${escapeHtml(String(spell.components))}</div>` : ""}
-            ${spell.description ? `<div style="font-size:14px; line-height:1.45; flex:1;">${escapeHtml(String(spell.description))}</div>` : `<div class="muted" style="flex:1;">Описание пока не загружено.</div>`}
+            ${spell.description ? renderCardDescription(spell.description, "Описание заклинания") : `<div class="muted">Нет описания.</div>`}
             ${spell.notes ? `<div class="muted" style="margin-top:8px; font-size:11px;">${escapeHtml(String(spell.notes))}</div>` : ""}
             <div style="display:flex; gap:7px; flex-wrap:wrap; margin-top:10px;">
-              <button class="btn btn-secondary" type="button" data-lss-spell-toggle-prepared="${escapeHtml(canonicalId)}">${isPrepared ? "Убрать из подготовленных" : "Подготовить"}</button>
+              <button class="btn btn-secondary" type="button" data-lss-spell-toggle-prepared="${escapeHtml(canonicalId)}">${isPrepared ? "Снять подготовку" : "Подготовить"}</button>
               <button class="btn btn-secondary" type="button" data-lss-spell-remove="${escapeHtml(canonicalId)}">Удалить</button>
             </div>
           </div>`;
@@ -10794,7 +10741,7 @@ function renderSpellCards(profile) {
   return `
     <div class="cabinet-block" style="padding:12px;">
       <div class="flex-between" style="align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-        <h3 style="margin:0;">Карточки заклинаний</h3>
+        <h4 style="margin:0;">Книга заклинаний</h4>
         <div class="trader-meta" style="gap:6px;">
           <span class="meta-item">Карточек: ${escapeHtml(String(expanded.length))}</span>
           <span class="meta-item">Подготовлено: ${escapeHtml(String(prepared.length))}</span>

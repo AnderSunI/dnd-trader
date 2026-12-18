@@ -873,8 +873,16 @@ body.has-bestiari-table-fullscreen {
 }
 
 @media (max-width: 760px) {
-  #cabinet-bestiari .bestiari-ref-class-table-title,
-  #cabinet-codex .bestiari-ref-class-table-title,
+  :is(#cabinet-bestiari, #cabinet-codex) .bestiari-ref-class-table-title {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  :is(#cabinet-bestiari, #cabinet-codex) .bestiari-ref-class-table-fullscreen-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+  }
   .bestiari-class-table-lightbox-head {
     flex-direction: column;
   }

@@ -134,193 +134,242 @@ body.cabinet-tab-masterroom .page-shell {
   align-items: start;
 }
 
-.cabinet-sidebar {
-  scrollbar-width: thin;
-  scrollbar-color: #53767c transparent;
+#cabinetModal {
+  --cab-card: linear-gradient(150deg, #101317, #0b1217 65%, #081318);
+  --cab-selected: linear-gradient(180deg, #136f69, #033738 45%, #084b4b 78%, #166b68);
+  --cab-heading: Georgia, "Times New Roman", serif;
+  --cab-body: "Segoe UI", system-ui, sans-serif;
+  --cab-bg: #030e11;
+  --cab-surface: #051117;
+  --cab-raised: #0a171e;
+  --cab-border: #665748;
+  --cab-text: #f4efe6;
+  --cab-muted: #c3c9ce;
+  --cab-accent: #3de0e5;
+  --cab-item-title: #e7d4a9;
+  --cab-gold-edge: #b79976;
+  --cab-brass: #e3c294;
+}
+
+.cabinet-main { min-width: 0; }
+
+#cabinetModal .cabinet-sidebar {
   position: sticky;
   top: 0;
-  padding: 18px 14px 16px;
-  border-radius: 28px;
-  background:
-    radial-gradient(circle at top left, rgba(214, 181, 122, 0.10), transparent 18%),
-    radial-gradient(circle at bottom center, rgba(134, 203, 211, 0.07), transparent 18%),
-    linear-gradient(180deg, rgba(13, 22, 28, 0.97), rgba(6, 11, 16, 0.995));
-  border: 1px solid rgba(214, 181, 122, 0.16);
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,0.04),
-    inset 0 0 0 1px rgba(89, 126, 137, 0.06),
-    0 18px 36px rgba(3, 7, 10, 0.34);
+  padding: 8px;
+  border: 1px solid var(--cab-border);
+  border-radius: 10px;
+  background: linear-gradient(160deg, #070d0f, #0c1518 40%, #0a1318);
+  scrollbar-color: var(--cab-border) transparent;
 }
 
 .cabinet-sidebar-title {
-  margin-bottom: 14px;
-  color: #d6b57a;
-  font-size: 0.96rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.cabinet-tab-buttons {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+  color: var(--cab-brass);
+  font: bold 20px/42px var(--cab-heading);
+  padding-left: 8px;
+  border-bottom: 1px solid var(--cab-gold-edge);
+  margin-bottom: 8px;
 }
 
 .cabinet-tab-buttons-list {
+  display: grid;
+  gap: 3px;
+}
+
+#cabinetModal .cabinet-tab-buttons .btn {
   display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-#cabinetModal.cabinet-rail-collapsed .cabinet-sidebar-title,
-#cabinetModal.cabinet-rail-collapsed .cabinet-sidebar-footer,
-#cabinetModal.cabinet-rail-collapsed .cabinet-rail-btn-inner span:not(.cabinet-rail-btn-icon) {
-  display: none;
-}
-
-#cabinetModal.cabinet-rail-collapsed .cabinet-tab-buttons .btn {
-  justify-content: center;
-  min-height: 46px;
-  padding: 10px 8px;
-}
-
-.cabinet-sidebar-footer {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(214, 181, 122, 0.10);
-}
-
-.cabinet-sidebar-footer .btn {
+  box-sizing: border-box;
   width: 100%;
-  justify-content: center;
-}
-
-.cabinet-tab-buttons .btn {
-  width: 100%;
+  min-height: clamp(38px, 5dvh, 46px);
+  padding: 6px 10px;
+  align-items: center;
   justify-content: flex-start;
   text-align: left;
-  color: #ccbda0;
-  background:
-    linear-gradient(180deg, rgba(25, 36, 44, 0.98), rgba(10, 17, 22, 0.995));
-  border: 1px solid rgba(214, 181, 122, 0.10);
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,0.04),
-    0 10px 18px rgba(6, 10, 14, 0.18);
-  min-height: 50px;
-  font-size: 0.84rem;
-  padding: 11px 13px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cab-text);
+  font: 500 15px/1.25 var(--cab-body);
+  letter-spacing: normal;
+  box-shadow: none;
+  transform: none;
 }
 
-.cabinet-tab-buttons .btn:hover {
-  color: #ebf7f8;
-  border-color: rgba(134, 203, 211, 0.22);
-  background:
-    linear-gradient(180deg, rgba(26, 43, 50, 0.96), rgba(12, 21, 27, 0.98));
+#cabinetModal .cabinet-tab-buttons .btn:hover {
+  background: var(--cab-raised);
 }
 
-.cabinet-main {
+#cabinetModal .cabinet-tab-buttons .btn:focus-visible {
+  outline: 2px solid var(--cab-accent);
+  outline-offset: 1px;
+}
+
+#cabinetModal .cabinet-tab-buttons .btn.active {
+  border-color: var(--cab-accent);
+  background: var(--cab-selected);
+  box-shadow: inset 3px 0 var(--cab-accent);
+  color: #fff;
+  font-weight: 650;
+}
+
+#cabinetModal .cabinet-tab-buttons .cabinet-rail-toggle-btn {
+  position: absolute;
+  top: 11px;
+  right: 9px;
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  justify-content: center;
+  border-color: var(--cab-border);
+  color: var(--cab-muted);
+  font-size: 23px;
+}
+
+.cabinet-rail-btn-inner {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.cabinet-rail-btn-icon {
+  display: inline-flex;
+  color: var(--cab-brass);
+}
+
+.active .cabinet-rail-btn-icon { color: var(--cab-accent); }
+
+@media (min-width: 1181px) {
+  #cabinetModal.cabinet-rail-collapsed .cabinet-sidebar-title,
+  #cabinetModal.cabinet-rail-collapsed .cabinet-rail-btn-text {
+    display: none;
+  }
+
+  #cabinetModal.cabinet-rail-collapsed .cabinet-tab-buttons .btn {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  #cabinetModal.cabinet-rail-collapsed .cabinet-tab-buttons .cabinet-rail-toggle-btn {
+    position: static;
+    width: 100%;
+    margin-bottom: 6px;
+  }
+}
+
+/* Shared components. Modules own layout, the shell owns colours and states. */
+#cabinetModal .cabinet-modal-content {
+  background: linear-gradient(135deg, #0a1318, var(--cab-bg) 55%);
+}
+
+#cabinetModal .cab-panel {
+  background: linear-gradient(165deg, #08141b, var(--cab-surface) 70%);
+  border: 1px solid var(--cab-border);
+  border-radius: 9px;
+  box-shadow: none;
+  padding: 12px 14px;
   min-width: 0;
+  overflow: visible;
 }
 
-/* -------- active cabinet button -------- */
-
-.cabinet-tab-buttons .btn.active,
-.cabinet-tab-buttons .btn.active:hover,
-.cabinet-tab-buttons .btn.active:focus {
-  background:
-    linear-gradient(180deg, rgba(34, 89, 97, 0.98), rgba(17, 50, 57, 0.99)) !important;
-  color: #eef8f8 !important;
-  border-color: rgba(134, 203, 211, 0.24) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,0.10),
-    0 0 0 1px rgba(96, 164, 175, 0.10),
-    0 10px 22px rgba(4, 9, 13, 0.26);
+@media (min-width: 1181px) {
+  #cabinetModal .cab-panel:has(.cab-title) { padding-right: 44px; }
 }
 
-.cabinet-tab-buttons .btn.active *,
-.cabinet-tab-buttons .btn.active .muted,
-.cabinet-tab-buttons .btn.active .meta-item {
-  color: #eef8f8 !important;
+#cabinetModal .cab-journal-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 0;
 }
 
-.cabinet-tab-buttons .btn.active,
-.cabinet-rail-btn.active {
-  color: #eef7f7;
-  border-color: rgba(134, 203, 211, 0.24);
-  background:
-    radial-gradient(circle at left center, rgba(134, 203, 211, 0.16), transparent 24%),
-    linear-gradient(180deg, rgba(27, 61, 68, 0.96), rgba(15, 35, 41, 0.99));
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,0.06),
-    0 12px 24px rgba(9, 18, 23, 0.22),
-    0 0 24px rgba(69, 136, 149, 0.10);
+#cabinetModal .cab-title {
+  color: var(--cab-brass);
+  font: 600 clamp(24px, 2vw, 32px)/1.15 var(--cab-heading);
+  margin: 0;
+  text-align: left;
 }
 
-/* Старые дефолтные белые/серые кнопки больше не должны пробиваться в канон-зонах. */
-
-
-/* ---------------------------------------------------------------------------
-   02. CABINET RAIL CANON — стрелка реально сжимает левый столбец
-   --------------------------------------------------------------------------- */
-#cabinetModal.cabinet-rail-collapsed .cabinet-sidebar {
-  overflow: hidden !important;
+#cabinetModal :is(.cab-actions .btn, .inventory-ref-wide-btn) {
+  min-height: 36px;
+  padding: 7px 11px;
+  border-radius: 6px;
+  font: 600 14px/1.25 var(--cab-body);
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
+  color: var(--cab-text);
+  background: var(--cab-raised);
+  border: 1px solid #73818a;
+  box-shadow: none;
+  transform: none;
 }
 
-#cabinetModal.cabinet-rail-collapsed .cabinet-sidebar-title,
-#cabinetModal.cabinet-rail-collapsed .cabinet-sidebar-footer,
-#cabinetModal.cabinet-rail-collapsed .cabinet-rail-btn-inner span:not(.cabinet-rail-btn-icon) {
-  display: none !important;
+#cabinetModal .cab-actions .btn-primary {
+  background: var(--cab-selected);
+  border-color: var(--cab-accent);
+  color: white;
 }
 
-#cabinetModal.cabinet-rail-collapsed .cabinet-tab-buttons,
-#cabinetModal.cabinet-rail-collapsed .cabinet-tab-buttons-list,
-#cabinetModal.cabinet-rail-collapsed .cabinet-rail-btn-inner {
-  align-items: center !important;
-  justify-content: center !important;
+#cabinetModal .cab-actions .btn-danger {
+  color: #ffc4bf;
+  background: #46292c;
+  border-color: #bf7676;
 }
 
-/* ==========================================================================
-   4. Кнопка сворачивания рейки и collapsed-режим
-   ========================================================================== */
+#cabinetModal .cab-actions .btn-success {
+  color: #b7efcc;
+  background: #203d34;
+  border-color: #68a482;
+}
 
-.cabinet-rail-toggle-btn {
-  width: 100%;
-  justify-content: center;
+#cabinetModal :is(.cab-actions .btn, .inventory-ref-wide-btn):enabled:hover {
+  filter: brightness(1.17);
+}
+
+#cabinetModal :is(.cab-actions .btn, .inventory-ref-wide-btn):disabled {
+  opacity: .58;
+  cursor: not-allowed;
+}
+
+#cabinetModal .cab-fields .filter-group > :is(label,span) {
+  font: 600 13px/1.3 system-ui, sans-serif;
+  color: var(--cab-muted);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+#cabinetModal .cab-fields :is(input, select, .files-ref-search-box) {
+  box-sizing: border-box;
+  background: var(--cab-raised);
+  border: 1px solid #676b6b;
+  border-radius: 6px;
   min-height: 38px;
-  margin-bottom: 8px;
-  color: #9ee8ef;
-  border-color: rgba(134, 203, 211, 0.24);
-  background:
-    linear-gradient(180deg, rgba(22, 42, 50, 0.96), rgba(8, 15, 20, 0.99));
+  min-width: 0;
+  width: 100%;
+  color: var(--cab-text);
+  padding: 6px 10px;
+  font-size: 14px;
+  color-scheme: dark;
 }
 
-.cabinet-rail-toggle-btn span {
-  font-size: 1.3rem;
-  line-height: 1;
+#cabinetModal .cab-fields input::placeholder {
+  color: var(--cab-muted);
+  opacity: 1;
 }
 
-#cabinetModal.cabinet-rail-collapsed .cabinet-rail-btn-inner {
-  justify-content: center;
+#cabinetModal :is(.cab-actions .btn, .inventory-ref-wide-btn):focus-visible,
+#cabinetModal .cab-fields :is(input, select):focus-visible,
+#cabinetModal .files-ref-search-box:focus-within {
+  outline: 2px solid var(--cab-accent);
+  outline-offset: 2px;
 }
 
-#cabinetModal.cabinet-rail-collapsed .cabinet-rail-btn-icon {
-  font-size: 1.08rem;
-}
-
-#cabinetModal.cabinet-rail-collapsed .cabinet-rail-toggle-btn,
-#cabinetModal.cabinet-rail-collapsed .cabinet-rail-btn {
-  width: 48px !important;
-  min-width: 48px !important;
-  min-height: 44px !important;
-  padding: 0 !important;
-  justify-content: center !important;
-  border-radius: 14px !important;
-}
-
-#cabinetModal.cabinet-rail-collapsed .cabinet-rail-btn-icon {
-  width: auto !important;
-  font-size: 1rem !important;
+@media (max-width: 720px) {
+  #cabinetModal .cab-panel { padding: 10px; }
+  #cabinetModal :is(.cab-actions .btn, .inventory-ref-wide-btn) { min-height: 44px; }
+  #cabinetModal .cab-fields :is(input, select) { min-height: 44px; font-size: 16px; }
 }
 
 /* ==========================================================================
@@ -395,32 +444,6 @@ body.cabinet-tab-masterroom .page-shell {
   gap: 6px;
   flex-wrap: wrap;
 }
-
-.cabinet-rail-btn {
-  width: 100%;
-  min-height: 50px;
-  padding: 11px 13px;
-  justify-content: flex-start;
-  text-align: left;
-  border-radius: 16px;
-  font-size: 0.86rem;
-  font-weight: 800;
-  line-height: 1.05;
-}
-
-.cabinet-rail-btn-inner {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-}
-
-.cabinet-rail-btn-icon {
-  width: 16px;
-  text-align: center;
-  font-size: 0.92rem;
-}
-
 /* ==========================================================================
    7. Плавающая навигация/прокрутка кабинета
    ========================================================================== */
@@ -679,7 +702,7 @@ body.cabinet-tab-masterroom .page-shell {
 }
 
 
-#cabinetModal .cabinet-mobile-tabs {
+#cabinetModal .cabinet-tab-buttons .cabinet-mobile-tabs {
   display: none;
 }
 
@@ -694,13 +717,17 @@ body.cabinet-tab-masterroom .page-shell {
 }
 
 @media (max-width: 1180px) {
+  #cabinetModal .cabinet-layout {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
   #cabinetModal .cabinet-sidebar {
     position: static;
     margin-right: 36px;
   }
 
   #cabinetModal .cabinet-sidebar-title,
-  #cabinetModal .cabinet-rail-toggle-btn {
+  #cabinetModal .cabinet-tab-buttons .cabinet-rail-toggle-btn {
     display: none;
   }
 
@@ -708,7 +735,7 @@ body.cabinet-tab-masterroom .page-shell {
     display: block;
   }
 
-  #cabinetModal .cabinet-mobile-tabs {
+  #cabinetModal .cabinet-tab-buttons .cabinet-mobile-tabs {
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -721,21 +748,22 @@ body.cabinet-tab-masterroom .page-shell {
 
   #cabinetModal .cabinet-mobile-tabs-open .cabinet-tab-buttons-list {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(139px, 100%), 1fr));
     gap: 5px;
     margin-top: 8px;
   }
 
   #cabinetModal .cabinet-tab-buttons-list .btn {
-    min-height: 40px;
-    padding: 6px 9px;
+    min-height: 44px;
+    font-size: 14px;
+    padding: 6px 3px;
   }
 
-  #cabinetModal.cabinet-rail-collapsed .cabinet-mobile-tabs-open .cabinet-tab-buttons-list span.cabinet-rail-btn-text {
-    display: inline !important;
+  .cabinet-rail-btn-inner {
+    gap: 5px;
   }
 
-  #cabinetModal.cabinet-rail-collapsed .cabinet-mobile-tabs-open .cabinet-tab-buttons-list {
-    align-items: stretch !important;
+  .cabinet-rail-btn-text {
+    overflow-wrap: anywhere;
   }
 }

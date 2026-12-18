@@ -375,6 +375,9 @@ function normalizeQuestItem(item, index = 0) {
       : "quest",
     title: safeText(item.title || item.name || item.quest_name, "Без названия"),
     description: safeText(item.description || item.text || item.content || item.summary, ""),
+    ...(item.image || item.cover || item.art || item.thumbnail
+      ? { image: safeText(item.image || item.cover || item.art || item.thumbnail, "").trim() }
+      : {}),
     reward: safeText(item.reward, ""),
     status: ["active", "completed", "failed", "hidden"].includes(status)
       ? status
@@ -857,31 +860,21 @@ function selectQuestEntry(questId) {
   QUESTS_STATE.ui.selectedId = questId || null;
 }
 
-function getQuestGoals(item) {
-  const checkpoints = Array.isArray(item?.checkpoints) ? item.checkpoints : [];
-  if (checkpoints.length) return checkpoints;
-  const description = safeText(item?.description, "").trim();
-  if (!description) return [];
-  return description
-    .split(/[.;\n\r]+/)
-    .map((part, index) => ({
-      id: `${item.id || "quest"}_goal_${index}`,
-      text: part.trim(),
-      done: false,
-    }))
-    .filter((goal) => goal.text)
-    .slice(0, 4);
-}
-
 function renderQuestArtwork(item, variant = "card") {
   const title = safeText(item?.title, "Задание");
   const type = safeText(item?.type, "quest");
   const icon = typeIcon(type);
-  const image = safeText(item?.image || item?.cover || item?.art || item?.thumbnail || "", "").trim();
-  const style = image ? ` style="background-image:url('${escapeHtml(image)}')"` : "";
-
+  const image = item.image;
+  if (!image) return "";
+  try {
+    const url = new URL(image, document.baseURI);
+    if (!["http:", "https:"].includes(url.protocol) && !image.startsWith("data:image/")) return "";
+  } catch {
+    return "";
+  }
   return `
-    <div class="quest-ref-art quest-ref-art-${escapeHtml(variant)} ${image ? "has-image" : "is-placeholder"}"${style} aria-label="Иллюстрация: ${escapeHtml(title)}">
+    <div class="quest-ref-art quest-ref-art-${escapeHtml(variant)} has-image">
+      <img src="${escapeHtml(image)}" alt="${escapeHtml(title)}" loading="lazy" referrerpolicy="no-referrer">
       <div class="quest-ref-art-overlay"></div>
       <div class="quest-ref-art-icon">${escapeHtml(icon)}</div>
       <span>${escapeHtml(typeLabel(type))}</span>
@@ -893,7 +886,14 @@ function renderQuestArtwork(item, variant = "card") {
 // 🎨 RENDER HELPERS
 // ------------------------------------------------------------
 function renderSummaryBar() {
-  return `<header class="cabinet-block quest-journal-heading" data-cabinet-always-open="1"><h2>Задания</h2></header>`;
+  return `<header class="cabinet-block cab-panel cab-journal-heading" data-cabinet-always-open="1"><h2 class="cab-title">Задания</h2>
+    <div class="quest-ref-toolbar-actions cab-actions">
+          ${isGm()
+            ? `<button class="btn btn-primary" type="button" id="questsToggleFormBtn">${QUESTS_STATE.ui.formOpen ? "Скрыть форму" : "＋ Новая запись"}</button>`
+            : ""}
+          <button class="btn" type="button" id="questsRefreshBtn">Обновить</button>
+        </div>
+  </header>`;
 }
 
 function renderFilters() {
@@ -907,20 +907,11 @@ function renderFilters() {
   ];
 
   return `
-    <section class="quest-ref-toolbar quest-ref-toolbar-v39 cabinet-block" data-cabinet-always-open="1">
-      <div class="quest-ref-toolbar-head quest-ref-toolbar-head-v39">
-        <div class="quest-ref-toolbar-actions">
-          ${isGm()
-            ? `<button class="btn btn-primary" type="button" id="questsToggleFormBtn">${QUESTS_STATE.ui.formOpen ? "Скрыть форму" : "＋ Новая запись"}</button>`
-            : ""}
-          <button class="btn" type="button" id="questsRefreshBtn">Обновить</button>
-        </div>
-      </div>
-
+    <section class="quest-ref-toolbar cab-panel cab-fields cabinet-block" data-cabinet-always-open="1">
       <div class="quest-ref-filter-grid quest-ref-filter-grid-v39">
         <label class="filter-group quest-ref-filter-field quest-ref-filter-search">
           <span>Поиск</span>
-          <input id="questsSearchInput" type="text" placeholder="Название, тег, награда..." value="${escapeHtml(QUESTS_STATE.filters.search)}" />
+          <input id="questsSearchInput" type="text" placeholder="Что найти?" title="Название, тег или награда" value="${escapeHtml(QUESTS_STATE.filters.search)}" />
         </label>
 
         <label class="filter-group quest-ref-filter-field">
@@ -1040,55 +1031,20 @@ function renderForm() {
   `;
 }
 
-function renderCheckpoints(item) {
-  if (!item.checkpoints?.length) return "";
-
-  const progress = getQuestProgress(item);
-
-  return `
-    <div class="quest-ref-checkpoints">
-      <div class="quest-ref-checkpoints-head">
-        <span>Чекпоинты</span>
-        <strong>${escapeHtml(progress.label)}</strong>
-      </div>
-      <div class="quest-ref-progress-line quest-ref-progress-line-small">
-        <span style="width:${escapeHtml(String(progress.percent))}%"></span>
-      </div>
-      <div class="quest-ref-checkpoint-list">
-        ${item.checkpoints
-          .map(
-            (cp) => `
-              <label class="quest-ref-checkpoint ${cp.done ? "quest-ref-checkpoint-done" : ""}">
-                <input
-                  type="checkbox"
-                  class="quest-checkpoint-toggle"
-                  data-quest-id="${escapeHtml(item.id)}"
-                  data-checkpoint-id="${escapeHtml(cp.id)}"
-                  ${cp.done ? "checked" : ""}
-                />
-                <span>${escapeHtml(cp.text)}</span>
-              </label>
-            `
-          )
-          .join("")}
-      </div>
-    </div>
-  `;
-}
-
 function renderQuestCard(item) {
   const progress = getQuestProgress(item);
   const tone = statusTone(item.status);
   const kind = typeTone(item.type);
   const selected = String(QUESTS_STATE.ui.selectedId || "") === String(item.id);
+  const artwork = renderQuestArtwork(item, "card");
 
   return `
     <article
-      class="quest-ref-card quest-ref-card-v39 quest-ref-card-${escapeHtml(tone)} quest-ref-kind-${escapeHtml(kind)} ${selected ? "quest-ref-card-selected" : ""}"
+      class="quest-ref-card quest-ref-card-v39 ${artwork ? "" : "quest-text-only"} quest-ref-card-${escapeHtml(tone)} quest-ref-kind-${escapeHtml(kind)} ${selected ? "quest-ref-card-selected" : ""}"
       data-quest-id="${escapeHtml(item.id)}"
       data-quest-select="${escapeHtml(item.id)}"
     >
-      ${renderQuestArtwork(item, "card")}
+      ${artwork}
 
       <div class="quest-ref-card-main">
         <div class="quest-ref-card-topline">
@@ -1100,52 +1056,23 @@ function renderQuestCard(item) {
           <span class="quest-ref-status quest-ref-status-${escapeHtml(tone)}">${escapeHtml(statusLabel(item.status))}</span>
         </div>
 
-        <p class="quest-ref-card-description">${escapeHtml(item.description || "Описание отсутствует.")}</p>
-
-        <div class="quest-ref-card-meta quest-ref-card-meta-v39">
-          ${item.reward ? `<span>Награда: ${escapeHtml(item.reward)}</span>` : ""}
-          ${item.author ? `<span>Автор: ${escapeHtml(item.author)}</span>` : ""}
-          <span>Этап: ${escapeHtml(progress.label)}</span>
-        </div>
+        ${progress.total ? `<div class="quest-ref-card-meta">Выполнено целей · ${progress.label}</div>` : ""}
       </div>
-
-      <aside class="quest-ref-card-side quest-ref-card-side-v39">
-        <div class="quest-ref-card-progress-inline">
-          <div class="quest-ref-progress-line quest-ref-progress-line-small">
-            <span style="width:${escapeHtml(String(progress.percent))}%"></span>
-          </div>
-          <strong>${escapeHtml(String(progress.percent))}%</strong>
-        </div>
-        <span class="quest-ref-card-date">${escapeHtml(formatDateTime(item.updated_at || item.created_at))}</span>
-        ${isGm() ? `<button class="btn quest-ref-card-mini-edit" type="button" data-quest-edit="${escapeHtml(item.id)}">Редакт.</button>` : ""}
-      </aside>
+      ${isGm() ? `<aside class="quest-ref-card-side quest-ref-card-side-v39"><button class="btn quest-ref-card-mini-edit" type="button" data-quest-edit="${escapeHtml(item.id)}">Изменить</button></aside>` : ""}
     </article>
   `;
 }
 
 
 function renderQuestDetailPanel(item) {
-  if (!item) {
-    return `
-      <aside class="quest-ref-detail quest-ref-detail-v39 cabinet-block" data-cabinet-always-open="1" data-cabinet-no-disclosure="1">
-        <div class="quest-ref-detail-empty">
-          <div class="quest-ref-empty-icon">◇</div>
-          <div>
-            <div class="quest-ref-kicker">Активная запись</div>
-            <h3>Нет выбранного задания</h3>
-            <p>${isGm() ? "Создай первую запись, и здесь появятся цели, этапы и награды." : "Когда ГМ создаст записи, здесь появятся детали выбранного задания."}</p>
-          </div>
-        </div>
-      </aside>
-    `;
-  }
-
+  if (!item) return "";
   const progress = getQuestProgress(item);
-  const goals = getQuestGoals(item);
+  const goals = item.checkpoints || [];
   const tone = statusTone(item.status);
 
   return `
     <aside class="quest-ref-detail quest-ref-detail-v39 cabinet-block quest-ref-detail-${escapeHtml(tone)}" tabindex="-1" data-cabinet-always-open="1" data-cabinet-no-disclosure="1">
+      <button type="button" class="btn quest-return">К списку заданий</button>
       ${renderQuestArtwork(item, "detail")}
 
       <div class="quest-ref-detail-hero">
@@ -1158,33 +1085,20 @@ function renderQuestDetailPanel(item) {
       </div>
 
       <div class="quest-ref-detail-tags">
-        ${item.reward ? `<span>Награда: ${escapeHtml(item.reward)}</span>` : ""}
+
         ${item.author ? `<span>Автор: ${escapeHtml(item.author)}</span>` : ""}
         <span>Обновлено: ${escapeHtml(formatDateTime(item.updated_at || item.created_at))}</span>
       </div>
 
-      <div class="quest-ref-detail-grid quest-ref-detail-grid-v39">
-        <section class="quest-ref-detail-card">
-          <h4>Цели задания</h4>
-          ${goals.length
-            ? `<div class="quest-ref-detail-goals">${goals.map((goal) => `
-                <label class="quest-ref-detail-goal ${goal.done ? "done" : ""}">
-                  ${Array.isArray(item.checkpoints) && item.checkpoints.some((cp) => cp.id === goal.id)
-                    ? `<input type="checkbox" class="quest-checkpoint-toggle" data-quest-id="${escapeHtml(item.id)}" data-checkpoint-id="${escapeHtml(goal.id)}" ${goal.done ? "checked" : ""} />`
-                    : `<span class="quest-ref-detail-goal-dot">${goal.done ? "✓" : "○"}</span>`}
-                  <span>${escapeHtml(goal.text)}</span>
-                </label>
-              `).join("")}</div>`
-            : `<p class="muted">Цели ещё не описаны.</p>`}
-        </section>
-
-        <section class="quest-ref-detail-card quest-ref-stage-card">
-          <h4>Этап выполнения</h4>
-          <div class="quest-ref-detail-progress-value">${escapeHtml(progress.label)}</div>
-          <div class="quest-ref-progress-line"><span style="width:${escapeHtml(String(progress.percent))}%"></span></div>
-          <div class="muted">Прогресс: ${escapeHtml(String(progress.percent))}%</div>
-        </section>
-      </div>
+      ${goals.length ? `<section class="quest-ref-detail-card">
+        <h4>Цели · ${progress.label}</h4>
+        ${goals.map(goal => `
+          <label class="quest-ref-detail-goal ${goal.done ? "done" : ""}">
+            <input type="checkbox" class="quest-checkpoint-toggle" data-quest-id="${escapeHtml(item.id)}" data-checkpoint-id="${escapeHtml(goal.id)}" ${goal.done ? "checked" : ""} />
+            <span>${escapeHtml(goal.text)}</span>
+          </label>`).join("")}
+      </section>` : ""}
+      ${item.reward ? `<section class="quest-ref-detail-card quest-reward"><h4>Награда</h4>${escapeHtml(item.reward)}</section>` : ""}
 
       ${item.tags?.length ? `<div class="quest-ref-detail-tags quest-ref-detail-tags-bottom">${item.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
 
@@ -1198,7 +1112,7 @@ function renderQuestDetailPanel(item) {
             <button class="btn quest-status-btn" type="button" data-quest-id="${escapeHtml(item.id)}" data-next-status="hidden">В архив</button>
             <button class="btn btn-danger quest-delete-btn" type="button" data-quest-id="${escapeHtml(item.id)}">Удалить</button>
           `
-          : `<span class="quest-ref-gm-note">Редактирование доступно только ГМу</span>`}
+          : ""}
       </div>
     </aside>
   `;
@@ -1206,6 +1120,9 @@ function renderQuestDetailPanel(item) {
 
 
 function renderEmptyState() {
+  if (QUESTS_STATE.items.length) return `<section class="quest-ref-empty cabinet-block"><div>
+    <h3>Заданий не найдено</h3><p>Измените запрос или выберите другой фильтр.</p>
+  </div></section>`;
   return `
     <section class="quest-ref-empty cabinet-block">
       <div class="quest-ref-empty-icon">◇</div>
@@ -1215,7 +1132,7 @@ function renderEmptyState() {
         <p>${isGm() ? "Нажми «＋ Новая запись» сверху, чтобы создать первое задание, ачивку или хронику." : "Ты сейчас в роли игрока. Создание записей доступно только ГМу; когда ГМ добавит задания, они появятся здесь."}</p>
         ${isGm()
           ? `<button class="btn btn-primary" type="button" id="questsEmptyCreateBtn">＋ Создать первую запись</button>`
-          : `<span class="quest-ref-pill quest-ref-pill-locked">Создание: GM-only</span>`}
+          : ""}
       </div>
     </section>
   `;
@@ -1245,7 +1162,7 @@ export function renderQuests() {
   }
 
   const filtered = getFilteredItems();
-  const selected = ensureSelectedQuest(filtered.length ? filtered : QUESTS_STATE.items);
+  const selected = filtered.length ? ensureSelectedQuest(filtered) : null;
 
   container.innerHTML = `
     <div class="quest-ref-shell quest-ref-shell-reference quest-ref-v39 quest-ref-v41 quest-ref-round94" data-quest-source="${escapeHtml(QUESTS_STATE.source)}" data-quest-role="${escapeHtml(QUESTS_STATE.role)}">
@@ -1256,7 +1173,7 @@ export function renderQuests() {
         <main class="quest-ref-list-panel quest-ref-list-panel-round94">
           ${filtered.length ? `<div class="quest-ref-list">${filtered.map(renderQuestCard).join("")}</div>` : renderEmptyState()}
         </main>
-        ${renderQuestDetailPanel(filtered.length ? getSelectedQuest(filtered) : selected)}
+        ${renderQuestDetailPanel(selected)}
       </div>
     </div>
   `;
@@ -1336,13 +1253,18 @@ function bindQuestActions() {
     });
   });
 
+  document.querySelector("#cabinet-quests .quest-return")?.addEventListener("click", () => {
+    const current = document.querySelector('#cabinet-quests [data-quest-open][aria-current="true"]');
+    current?.focus({ preventScroll: true });
+    current?.scrollIntoView({ block: "center" });
+  });
   const openQuest = (id) => {
     selectQuestEntry(id);
     renderQuests();
     if (window.matchMedia("(max-width: 760px)").matches) {
       const detail = document.querySelector("#cabinet-quests .quest-ref-detail[tabindex]");
       detail?.focus({ preventScroll: true });
-      detail?.scrollIntoView({ block: "nearest" });
+      detail?.scrollIntoView({ block: "start" });
     } else {
       document.querySelector('#cabinet-quests [data-quest-open][aria-current="true"]')?.focus({ preventScroll: true });
     }

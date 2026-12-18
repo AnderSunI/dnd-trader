@@ -177,3 +177,36 @@
     align-items: flex-start;
   }
 }
+
+.spell-sheet {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:is(#cabinet-bestiari, #cabinet-codex) .spell-sheet .spell-facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 6px;
+}
+.spell-sheet p { margin: 0; line-height: 1.5; }
+.spell-sheet p + p { margin-top: 8px; }
+.spell-scaling { padding: 12px; background: #102b2e; border-left: 3px solid #40b9b1; }
+.spell-scaling strong { display: block; margin-bottom: 5px; color: #ead09e; }
+
+.catalog-spells .spell-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+.spell-filters :is(button,select) { min-width:0; width:100%; min-height:40px; padding:4px 7px; border:1px solid #53605a; border-radius:8px; background:#0b171d; color:#eedfbe; cursor:pointer; font:13px system-ui; }
+.spell-filters button { background:#103436; border-color:#408783; }
+.catalog-spells .spell-filters label { display:flex; align-items:center; gap:5px; font:13px system-ui; color:#ead3ac; min-height:40px; cursor:pointer; }
+.catalog-spells .spell-filters input[type=checkbox] { width:18px; height:18px; min-height:0; margin:0; accent-color:#59cfc6; }
+.school-mark { display:grid; place-items:center; width:46px; height:46px; font:34px/1 Georgia,serif; color:var(--school); border:1px solid color-mix(in srgb,var(--school) 55%,transparent); border-radius:50%; background:radial-gradient(color-mix(in srgb,var(--school) 18%,#09131a),#09131a); }
+.bestiari-ref-main-head > .school-mark { height:70px; width:70px; font-size:46px; }
+.spell-sheet .spell-material { padding:10px 12px; background:#101f24; border-radius:8px; line-height:1.45; }
+.spell-sheet :is(.spell-material,.spell-effect) > strong { color:#e7c58d; }
+.spell-sheet .spell-effect p { margin-top:7px; }
+
+#spellFilterToggle { display:none; }
+@media(max-width:760px) {
+  #spellFilterToggle { display:flex; justify-content:space-between; align-items:center; width:100%; min-height:44px; padding:0 12px; color:#ecd3a2; border:1px solid #53605a; border-radius:8px; background:#10242a; font:600 14px Georgia,serif; }
+  #spellFilterToggle[aria-expanded=false] + #spellFilters { display:none; }
+  #spellFilters { padding-block:6px; }
+}

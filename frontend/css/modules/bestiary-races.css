@@ -208,7 +208,7 @@
 #cabinet-bestiari .bestiari-ref-race-variant-trigger,
 #cabinet-codex .bestiari-ref-race-variant-trigger {
   display: grid;
-  grid-template-columns: 30px 1fr;
+  grid-template-columns: 30px minmax(0, 1fr) 18px;
   gap: 10px;
   width: 100%;
   min-height: 76px;
@@ -405,20 +405,13 @@
 
 #cabinet-bestiari .bestiari-ref-race-variant-trigger,
 #cabinet-codex .bestiari-ref-race-variant-trigger {
-  min-height: 66px;
-  padding: 11px 12px;
+  min-height: 46px;
+  padding: 8px 12px;
 }
 
-#cabinet-bestiari .bestiari-ref-race-variant-main em,
-#cabinet-codex .bestiari-ref-race-variant-main em {
-  display: none;
-}
-
-#cabinet-bestiari .bestiari-ref-race-variant-card.is-active .bestiari-ref-race-variant-main em,
-#cabinet-codex .bestiari-ref-race-variant-card.is-active .bestiari-ref-race-variant-main em {
-  display: block;
-  opacity: 0.56;
-}
+.race-toggle-arrow { align-self: center; color: #dec28b; }
+.bestiari-ref-race-variant-trigger[aria-expanded="true"] .race-toggle-arrow { transform: rotate(180deg); }
+.bestiari-ref-race-variant-main { overflow-wrap: anywhere; }
 
 #cabinet-bestiari .bestiari-ref-race-lore-drawer .bestiari-ref-race-lore-flow,
 #cabinet-codex .bestiari-ref-race-lore-drawer .bestiari-ref-race-lore-flow {

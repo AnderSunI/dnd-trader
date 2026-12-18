@@ -54,6 +54,8 @@ import {
 
 import {
   loadPlayerNotes,
+  bindNoteSearch,
+  renderNoteSearch,
   renderNotes,
 } from "./playerNotes.js";
 
@@ -71,6 +73,7 @@ import {
 import {
   loadMasterRoom as loadMasterRoomRuntime,
   renderMasterRoom as renderMasterRoomRuntime,
+  selectMasterTable as selectMasterTableRuntime,
   initMasterRoom as initMasterRoomRuntime,
 } from "./master-room.js";
 
@@ -151,6 +154,7 @@ const GM_NOTES_STATE = {
 };
 
 const CABINET_INVENTORY_STATE = {
+  selectedItemId: null,
   customFormOpen: false,
   filtersVisible: false,
   equipmentVisible: false,
@@ -175,7 +179,7 @@ const FILES_STATE = {
     sort: "newest",
   },
   ui: {
-    uploadOpen: true,
+    uploadOpen: false, grid: true, preview: false,
     detailsOpen: true,
   },
 };
@@ -580,18 +584,8 @@ function getUserScopedKey(base) {
 }
 
 function rarityClass(value) {
-  const raw = String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, "");
-
-  if (raw === "common") return "rarity-common";
-  if (raw === "uncommon") return "rarity-uncommon";
-  if (raw === "rare") return "rarity-rare";
-  if (raw === "veryrare" || raw === "very rare") return "rarity-veryrare";
-  if (raw === "legendary") return "rarity-legendary";
-  if (raw === "artifact") return "rarity-artifact";
-  return "rarity-common";
+  const key = normalizeRarityValue(value);
+  return Object.hasOwn(inventoryRarities, key) ? "rarity-" + key.replace(" ", "") : "rarity-common";
 }
 
 function formatPriceLabel(item) {
@@ -653,11 +647,23 @@ function normalizeQuality(value) {
   return raw;
 }
 
+const inventoryRarities = {
+    common: "Обычный",
+    uncommon: "Необычный",
+    rare: "Редкий",
+    "very rare": "Очень редкий",
+    legendary: "Легендарный",
+    artifact: "Артефакт",
+  };
+
 function normalizeRarityValue(value) {
   const raw = String(value || "").trim().toLowerCase();
 
   if (!raw) return "common";
-  if (raw === "very rare" || raw === "veryrare") return "very rare";
+  if (raw === "veryrare") return "very rare";
+  for (const [key,label] of Object.entries(inventoryRarities)) {
+    if (raw === label.toLowerCase()) return key;
+  }
   return raw;
 }
 
@@ -814,7 +820,7 @@ function getCabinetTabMeta(tabName) {
     },
     lss: {
       icon: "📖",
-      text: "LSS",
+      text: "Персонаж",
       headerTitle: "Long Story Short",
       subtitle: "Лист персонажа, импорт, просмотр, быстрые правки и игровые броски.",
       group: "player",
@@ -1055,8 +1061,6 @@ function applyCabinetModalLayout() {
 
   if (sidebar) {
     sidebar.style.minWidth = "0";
-    sidebar.style.padding = railCollapsed ? "10px 8px" : (isWorkspaceMode ? "16px 12px 14px" : "10px");
-    sidebar.style.borderRadius = isWorkspaceMode ? "24px" : "18px";
   }
 
   if (main) {
@@ -1149,6 +1153,9 @@ function inventoryCategoryLabel(value) {
 
   const map = {
     accessory: "Аксессуары",
+    amulet: "Амулеты",
+    ring: "Кольца",
+    potion: "Зелья",
     alchemy: "Алхимия",
     armor: "Броня",
     consumables: "Расходники",
@@ -1166,14 +1173,7 @@ function inventoryCategoryLabel(value) {
 function rarityLabel(value) {
   const raw = normalizeRarityValue(value);
 
-  const map = {
-    common: "Обычный",
-    uncommon: "Необычный",
-    rare: "Редкий",
-    "very rare": "Очень редкий",
-    legendary: "Легендарный",
-    artifact: "Артефакт",
-  };
+  const map = inventoryRarities;
 
   return map[raw] || safeText(value, "—");
 }
@@ -1266,11 +1266,34 @@ function renderCabinetHeader() {
   bindCabinetHeaderActions();
 }
 
+// One set of menu icons for the expanded, compact and mobile layouts.
+const cabinetIconPaths = {
+  myaccount: "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a8 6 0 0 1 16 0v2Z",
+  traders: "M3 9h18l-3-6H6ZM3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0M5 12v9h14v-9M10 21v-6h4v6",
+  inventory: "M4 20V10a7 7 0 0 1 7-7h2a7 7 0 0 1 7 7v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1ZM8 18v-6h8v6ZM10 8h4",
+  lss: "M12 2 3 6v5q0 7 9 11 9-4 9-11V6ZM12 6v11M8 10h8",
+  history: "M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l4 2",
+  quests: "M5 3h14v18H5ZM8 9l2 2 5-5M9 15h6M9 18h4",
+  map: "M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2ZM9 3v16M15 5v16",
+  bestiari: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1Zm0 0v14",
+  files: "M2 6V4h7l3 3h10v13H2ZM2 10h20",
+  playernotes: "M4 20l5-1L21 7l-4-4L5 15ZM14 6l4 4M5 15l4 4",
+  masterroom: "M3 6l5 5 4-8 4 8 5-5-2 11H5ZM6 21h12",
+  gmnotes: "M5 10h14v11H5ZM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
+  support: "M3 13v-2a9 9 0 0 1 18 0v6h-4v-6h4M3 11h4v6H3ZM20 17q0 4-8 4",
+  project: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 11v6M12 7v.5",
+};
+
+function cabinetIcon(key) {
+  return `<svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${cabinetIconPaths[key] || cabinetIconPaths.project}"/></svg>`;
+}
+
 function renderCabinetTabs() {
   const root = getEl("cabinetTabButtons");
   if (!root) return;
 
   const tabs = getVisibleTabsByRole(CABINET_STATE.role);
+  tabs.splice(1, 0, { key: "traders", text: "Торговцы", label: "Торговцы" });
 
   const tabButtonsHtml = tabs
     .map((tab) => {
@@ -1280,13 +1303,14 @@ function renderCabinetTabs() {
       return `
         <button
           class="btn cabinet-rail-btn cabinet-rail-btn-${escapeHtml(tab.key)} ${tab.priority ? `cabinet-rail-btn-${escapeHtml(tab.priority)}` : ""} ${active ? "active" : ""}"
-          data-cabinet-tab="${escapeHtml(tab.key)}"
+          ${tab.key === "traders" ? "data-return-market" : `data-cabinet-tab="${escapeHtml(tab.key)}"`}
+          aria-label="${escapeHtml(tab.text || parts.text)}"
           data-cabinet-tab-group="${escapeHtml(tab.group || "main")}"
-          title="${escapeHtml(tab.headerTitle || parts.text)}"
+          title="${escapeHtml(tab.text || parts.text)}"
           aria-current="${active ? "page" : "false"}"
         >
           <span class="cabinet-rail-btn-inner">
-            <span class="cabinet-rail-btn-icon">${escapeHtml(tab.icon || parts.icon)}</span>
+            <span class="cabinet-rail-btn-icon">${cabinetIcon(tab.key)}</span>
             <span class="cabinet-rail-btn-text">${escapeHtml(tab.text || parts.text)}</span>
           </span>
         </button>
@@ -1298,9 +1322,9 @@ function renderCabinetTabs() {
     <button
       class="btn cabinet-rail-toggle-btn"
       type="button"
-      id="cabinetRailToggleBtn"
-      title="${CABINET_STATE.railCollapsed ? "Развернуть левую шторку" : "Свернуть левую шторку"}"
-      aria-label="${CABINET_STATE.railCollapsed ? "Развернуть левую шторку" : "Свернуть левую шторку"}"
+      id="cabinetRailToggleBtn" aria-controls="cabinetTabList" aria-expanded="${!CABINET_STATE.railCollapsed}"
+      title="${CABINET_STATE.railCollapsed ? "Развернуть меню" : "Свернуть меню"}"
+      aria-label="${CABINET_STATE.railCollapsed ? "Развернуть меню" : "Свернуть меню"}"
     >
       <span>${CABINET_STATE.railCollapsed ? "›" : "‹"}</span>
     </button>
@@ -1314,6 +1338,7 @@ function renderCabinetTabs() {
     </div>
   `;
 
+  root.querySelector("[data-return-market]").addEventListener("click", closeCabinet);
   const mobileTabs = getEl("cabinetMobileTabs");
   mobileTabs.addEventListener("click", () => {
     const open = root.classList.toggle("cabinet-mobile-tabs-open");
@@ -1338,6 +1363,7 @@ function bindCabinetHeaderActions() {
       applyCabinetModalLayout();
       renderCabinetTabs();
       bindCabinetTabs();
+      getEl("cabinetRailToggleBtn")?.focus();
     });
   }
 
@@ -1389,12 +1415,14 @@ function getSupportTicketsFromStorage() {
 
 function persistSupportTickets() {
   try {
-    if (typeof window === "undefined" || !window.localStorage) return;
+    if (typeof window === "undefined" || !window.localStorage) return false;
     window.localStorage.setItem(SUPPORT_STORAGE_KEY, JSON.stringify(SUPPORT_STATE.tickets));
     SUPPORT_STATE.lastSavedAt = new Date().toISOString();
+    return true;
   } catch (error) {
     console.warn("Support tickets save failed", error);
-    showToast("Не удалось сохранить тикеты локально");
+    showToast("Не удалось сохранить отчёт в браузере");
+    return false;
   }
 }
 
@@ -1417,7 +1445,7 @@ function normalizeSupportTicket(raw = {}) {
     expected: sharedSafeText(raw.expected || ""),
     steps: sharedSafeText(raw.steps || ""),
     context: sharedSafeText(raw.context || ""),
-    reporter: sharedSafeText(raw.reporter || getSupportReporterLabel()),
+    reporter: sharedSafeText(raw.reporter || "Игрок"),
     attachments: Array.isArray(raw.attachments)
       ? raw.attachments
           .filter((item) => item && (item.dataUrl || item.name))
@@ -1449,17 +1477,6 @@ function loadSupportTickets() {
   if (SUPPORT_STATE.selectedTicketId && !loaded.some((ticket) => ticket.id === SUPPORT_STATE.selectedTicketId)) {
     SUPPORT_STATE.selectedTicketId = loaded[0]?.id || "";
   }
-}
-
-function getSupportReporterLabel() {
-  const user = getCurrentUser?.() || {};
-  return (
-    user?.nickname ||
-    user?.display_name ||
-    user?.username ||
-    user?.email ||
-    "Игрок"
-  );
 }
 
 function getSupportErrorLog() {
@@ -1512,40 +1529,18 @@ function ensureSupportErrorCapture() {
 
 function captureSupportContext() {
   const currentSection = getActiveCabinetSectionRoot?.();
-  const user = getCurrentUser?.() || {};
   const errors = getSupportErrorLog();
-  const localKeys = [];
-
-  try {
-    if (window.localStorage) {
-      for (let i = 0; i < window.localStorage.length; i += 1) {
-        const key = window.localStorage.key(i);
-        if (key && key.includes("dnd")) localKeys.push(key);
-      }
-    }
-  } catch (_) {}
-
   const lines = [
     `Время: ${new Date().toISOString()}`,
     `Модуль кабинета: ${CABINET_STATE.activeTab || "unknown"}`,
     `DOM-секция: ${currentSection?.id || "unknown"}`,
     `Роль: ${getCurrentRole?.() || "unknown"}`,
-    `Пользователь: ${user?.nickname || user?.display_name || user?.email || "unknown"}`,
-    `URL: ${window.location?.href || "unknown"}`,
     `Viewport: ${window.innerWidth || 0}×${window.innerHeight || 0}`,
     `Device pixel ratio: ${window.devicePixelRatio || 1}`,
     `User agent: ${navigator.userAgent || "unknown"}`,
-    `LocalStorage keys: ${localKeys.slice(0, 18).join(", ") || "—"}`,
   ];
 
-  if (errors.length) {
-    lines.push("");
-    lines.push("Последние frontend errors:");
-    errors.forEach((entry, index) => {
-      lines.push(`${index + 1}. [${entry.type || "error"}] ${entry.message || "unknown"} ${entry.source || ""}`);
-    });
-  }
-
+  if (errors.length) lines.push(`Ошибок в журнале: ${errors.length}`);
   return lines.join("\n");
 }
 
@@ -1594,12 +1589,18 @@ function createSupportTicketFromForm() {
     ...draft,
     title: title || actual.slice(0, 80) || "Новый тикет",
     attachments: SUPPORT_STATE.draftAttachments,
-    reporter: getSupportReporterLabel(),
+    reporter: "Игрок",
   });
 
-  SUPPORT_STATE.tickets = [ticket, ...SUPPORT_STATE.tickets];
+  const previous = SUPPORT_STATE.tickets;
+  SUPPORT_STATE.tickets = [ticket, ...previous];
+  if (!persistSupportTickets()) {
+    SUPPORT_STATE.tickets = previous;
+    return;
+  }
   SUPPORT_STATE.selectedTicketId = ticket.id;
-  persistSupportTickets();
+  SUPPORT_STATE.filters = {search:"",status:"all",priority:"all",module:"all"};
+  SUPPORT_STATE.view = "saved";
   clearSupportForm();
   renderSupportTracker();
 
@@ -1612,12 +1613,13 @@ function createSupportTicketFromForm() {
     message: `${getSupportModuleLabel(ticket.module)} • ${getSupportPriorityLabel(ticket.priority)}`,
   });
 
-  showToast("Тикет создан");
+  showToast("Отчёт сохранён в браузере");
 }
 
 function updateSupportTicket(ticketId, patch = {}) {
   const id = String(ticketId || "");
-  SUPPORT_STATE.tickets = SUPPORT_STATE.tickets.map((ticket) => {
+  const previous = SUPPORT_STATE.tickets;
+  SUPPORT_STATE.tickets = previous.map((ticket) => {
     if (ticket.id !== id) return ticket;
     return normalizeSupportTicket({
       ...ticket,
@@ -1625,7 +1627,7 @@ function updateSupportTicket(ticketId, patch = {}) {
       updated_at: new Date().toISOString(),
     });
   });
-  persistSupportTickets();
+  if (!persistSupportTickets()) SUPPORT_STATE.tickets = previous;
 }
 
 function deleteSupportTicket(ticketId) {
@@ -1633,12 +1635,16 @@ function deleteSupportTicket(ticketId) {
   const ticket = SUPPORT_STATE.tickets.find((entry) => entry.id === id);
   if (!ticket) return;
 
-  const ok = window.confirm(`Удалить тикет «${ticket.title}»?`);
+  const ok = window.confirm(`Удалить отчёт «${ticket.title}»?`);
   if (!ok) return;
 
-  SUPPORT_STATE.tickets = SUPPORT_STATE.tickets.filter((entry) => entry.id !== id);
+  const previous = SUPPORT_STATE.tickets;
+  SUPPORT_STATE.tickets = previous.filter(entry => entry.id !== id);
+  if (!persistSupportTickets()) {
+    SUPPORT_STATE.tickets = previous;
+    return;
+  }
   SUPPORT_STATE.selectedTicketId = SUPPORT_STATE.tickets[0]?.id || "";
-  persistSupportTickets();
   renderSupportTracker();
   showToast("Тикет удалён");
 }
@@ -1731,7 +1737,7 @@ function renderSupportTicketDetails(ticket) {
     <aside class="cabinet-block support-detail-panel" tabindex="-1">
       <div class="support-detail-head">
         <div>
-          <div class="support-kicker">Тикет</div>
+          <div class="support-kicker">Отчёт</div>
           <h3>${escapeHtml(ticket.title)}</h3>
           <p>${escapeHtml(getSupportModuleLabel(ticket.module))} • ${escapeHtml(getSupportTypeLabel(ticket.type))}</p>
         </div>
@@ -1805,27 +1811,32 @@ function renderSupportTracker() {
   const search = getEl("supportSearchInput");
   const searchCaret = search && document.activeElement === search ? search.selectionStart : null;
   const filtered = getFilteredSupportTickets();
-  const selected = SUPPORT_STATE.tickets.find((ticket) => ticket.id === SUPPORT_STATE.selectedTicketId) || filtered[0] || null;
+  const selected = filtered.find(ticket => ticket.id === SUPPORT_STATE.selectedTicketId) || filtered[0] || null;
+  const saved = SUPPORT_STATE.view === "saved";
 
   if (selected && selected.id !== SUPPORT_STATE.selectedTicketId) {
     SUPPORT_STATE.selectedTicketId = selected.id;
   }
 
   container.innerHTML = `
-    <section class="support-shell">
+    <section class="support-shell" data-view="${saved ? "saved" : "create"}">
       <div class="cabinet-block support-hero">
         <div class="support-hero-copy">
           <h2>Поддержка</h2>
-          <p>Отчёты сохраняются в этом браузере. Чтобы поделиться отчётом, экспортируй его.</p>
+          <p>Отчёты хранятся в этом браузере. Чтобы поделиться отчётом, скачайте его и отправьте вручную.</p>
         </div>
       </div>
 
+      <div class="support-switch" role="group" aria-label="Разделы поддержки">
+        <button type="button" data-support-view="create" aria-pressed="${!saved}">Новый отчёт</button>
+        <button type="button" data-support-view="saved" aria-pressed="${saved}">Сохранённые · ${SUPPORT_STATE.tickets.length}</button>
+      </div>
       <div class="support-layout">
         <main class="support-main">
           <section class="cabinet-block support-create-panel">
             <div class="support-panel-head">
               <div>
-                <h3>Сообщить о проблеме</h3>
+                <h3>Что произошло?</h3>
               </div>
             </div>
 
@@ -1857,7 +1868,7 @@ function renderSupportTracker() {
               </label>
 
               <label class="support-field support-full-span">
-                <span>Что сломано / что произошло</span>
+                <span>Описание проблемы</span>
                 <textarea id="supportActualInput" rows="4" placeholder="Опиши фактическое поведение. Можно вставить ошибку из консоли.">${escapeHtml(draft.actual)}</textarea>
               </label>
 
@@ -1905,7 +1916,7 @@ function renderSupportTracker() {
               <div>
                 <h3>Сохранённые отчёты</h3>
               </div>
-              <button class="btn" type="button" id="supportExportAllBtn">Экспорт всех отчётов</button>
+              <button class="btn" type="button" id="supportExportAllBtn">Скачать все · JSON</button>
             </div>
 
             <div class="support-filter-grid">
@@ -1913,6 +1924,8 @@ function renderSupportTracker() {
                 <span>Поиск</span>
                 <input id="supportSearchInput" type="search" value="${escapeHtml(SUPPORT_STATE.filters.search || "")}" placeholder="модуль, ошибка, описание...">
               </label>
+              <details class="support-options" ${container.querySelector(".support-options")?.open ? "open" : ""}>
+                <summary>Фильтры${["status","priority","module"].some(k => SUPPORT_STATE.filters[k] && SUPPORT_STATE.filters[k] !== "all") ? " · активны" : ""}</summary>
               <label>
                 <span>Статус</span>
                 <select id="supportStatusFilter">
@@ -1934,6 +1947,7 @@ function renderSupportTracker() {
                   ${renderSupportOptions(SUPPORT_MODULE_OPTIONS, SUPPORT_STATE.filters.module)}
                 </select>
               </label>
+              </details>
             </div>
 
             <div class="support-ticket-list">
@@ -1944,7 +1958,7 @@ function renderSupportTracker() {
           </section>
         </main>
 
-        ${renderSupportTicketDetails(selected)}
+        ${saved && selected ? renderSupportTicketDetails(selected) : ""}
       </div>
     </section>
   `;
@@ -1977,6 +1991,13 @@ function supportDownloadJson(filename, payload) {
 }
 
 function bindSupportActions() {
+  document.querySelectorAll("[data-support-view]").forEach(button => {
+    button.onclick = () => {
+      SUPPORT_STATE.view = button.dataset.supportView;
+      renderSupportTracker();
+      document.querySelector('[data-support-view][aria-pressed="true"]')?.focus({preventScroll:true});
+    };
+  });
   const createBtn = getEl("supportCreateTicketBtn");
   if (createBtn && createBtn.dataset.boundSupportCreate !== "1") {
     createBtn.dataset.boundSupportCreate = "1";
@@ -2113,46 +2134,24 @@ function renderProjectSupportTab() {
   if (!container) return;
 
   const modules = [
-    {
-      icon: "⚖️",
-      title: "Торговцы",
-      text: "Репутация, цены, ассортимент, корзина и живые NPC-лавки.",
-      tab: "trader",
-    },
-    {
-      icon: "🎒",
-      title: "Инвентарь",
-      text: "Предметы, экипировка, кастомные находки и быстрые действия.",
-      tab: "inventory",
-    },
-    {
-      icon: "📖",
-      title: "LSS",
-      text: "Лист персонажа, ресурсы, кубы, портрет и игровые блоки.",
-      tab: "lss",
-    },
-    {
-      icon: "🛡️",
-      title: "Master Room",
-      text: "Столы, партия, доступы, выдача, бой и журнал мастера.",
-      tab: "masterroom",
-    },
+    {tab:"traders", title:"Торговцы", text:"Сравните цены и соберите снаряжение для похода."},
+    {tab:"inventory", title:"Инвентарь", text:"Проверьте содержимое рюкзака и экипировку."},
+    {tab:"lss", title:"Персонаж", text:"Откройте лист героя, его умения и ресурсы."},
+    {tab:"masterroom", title:"Master Room", text:"Соберите партию за столом и начните бой."},
+    {tab:"bestiari", title:"Энциклопедия", text:"Найдите заклинание, существо или правило."},
+    {tab:"map", title:"Карта", text:"Отметьте места встреч и маршруты партии."},
   ];
-
   const done = [
-    "Система торговли и репутации",
-    "Инвентарь и управление предметами",
-    "Кабинетные модули: карта, заметки, история, задания",
-    "Базовая энциклопедия / бестиарий",
-    "LSS как отдельный лист персонажа",
+    "Торговля и репутация у торговцев",
+    "Лист персонажа, инвентарь и экипировка",
+    "Карта, заметки, история и задания",
+    "Энциклопедия и бестиарий",
   ];
-
   const next = [
-    "Уплотнение масштаба UI под 15.6 / 1920×1080",
-    "Master Room и боевой экран без визуального перегруза",
-    "Нормальная связка LSS ↔ Бестиарий ↔ Бой",
-    "Чистка CSS от старых round-overrides",
-    "Больше данных, источников, предметов и существ",
+    "Упростить управление боем для мастера и игроков",
+    "Показывать подсказки для игровых эффектов",
+    "Согласовать умения в справочнике, листе героя и бою",
+    "Проверить и дополнить описания предметов и существ",
   ];
 
   container.innerHTML = `
@@ -2165,7 +2164,7 @@ function renderProjectSupportTab() {
           </div>
         </div>
         <aside class="project-ref-support-card">
-          <h3>Boosty проекта</h3>
+          <h3>Поддержать проект</h3>
           <div class="project-ref-action-row">
             <a
               class="btn btn-primary project-ref-action-primary"
@@ -2173,7 +2172,7 @@ function renderProjectSupportTab() {
               target="_blank"
               rel="noreferrer"
             >
-              💛 Открыть Boosty
+              Открыть Boosty ↗
             </a>
           </div>
         </aside>
@@ -2181,16 +2180,11 @@ function renderProjectSupportTab() {
 
       <div class="project-ref-modules" data-cabinet-anchor-section="Модули">
         ${modules.map((module) => `
-          <article class="project-ref-module-card">
-            <div class="project-ref-module-icon">${escapeHtml(module.icon)}</div>
-            <div>
-              <h3>${escapeHtml(module.title)}</h3>
-              <p>${escapeHtml(module.text)}</p>
-              <button type="button" class="project-ref-link" data-cabinet-tab="${escapeHtml(module.tab)}">
-                Перейти →
-              </button>
-            </div>
-          </article>
+          <button type="button" class="project-ref-module-card" data-project-go="${escapeHtml(module.tab)}">
+            <span class="project-ref-module-icon">${cabinetIcon(module.tab)}</span>
+            <span class="project-copy"><strong>${escapeHtml(module.title)} →</strong>
+            <span>${escapeHtml(module.text)}</span></span>
+          </button>
         `).join("")}
       </div>
 
@@ -2200,10 +2194,10 @@ function renderProjectSupportTab() {
         <section class="project-ref-panel project-ref-roadmap-panel">
           <div class="project-ref-section-head">
             <div>
-              <div class="project-ref-kicker">Дорожная карта</div>
+
               <h3>Куда движется проект</h3>
             </div>
-            <span class="project-ref-pill">Этап 2 / активная сборка</span>
+            <span class="project-ref-pill">В разработке</span>
           </div>
           <div class="project-ref-steps">
             <div class="project-ref-step project-ref-step-done">
@@ -2214,7 +2208,7 @@ function renderProjectSupportTab() {
             <div class="project-ref-step project-ref-step-active">
               <span>2</span>
               <strong>Развитие</strong>
-              <small>Master Room, LSS, бой, карта</small>
+              <small>Master Room, персонаж, бой и карта</small>
             </div>
             <div class="project-ref-step">
               <span>3</span>
@@ -2261,13 +2255,12 @@ function renderProjectSupportTab() {
     </section>
   `;
 
-  container.querySelectorAll("[data-cabinet-tab]").forEach((button) => {
-    if (button.dataset.boundProjectNavigation === "1") return;
-    button.dataset.boundProjectNavigation = "1";
-    button.addEventListener("click", () => {
-      const tab = button.dataset.cabinetTab;
-      if (tab) switchCabinetTab(tab);
-    });
+  container.querySelectorAll("[data-project-go], [data-cabinet-tab]").forEach(button => {
+    button.onclick = () => {
+      const tab = button.dataset.projectGo || button.dataset.cabinetTab;
+      if (tab === "traders") closeCabinet();
+      else if (tab) switchCabinetTab(tab);
+    };
   });
 }
 
@@ -2886,7 +2879,7 @@ function renderEquippedEffectsTextSummary(effects, emptySlots) {
   if (!effects.length) {
     return `
       <div class="muted" style="font-size:0.82rem; line-height:1.45;">
-        Сейчас ничего не надето. Пустых слотов: <strong>${emptySlots}</strong>. Когда наденешь предметы, тут появится обычная текстовая сводка по слотам и эффектам.
+        Эффекты появятся после экипировки предметов.
       </div>
     `;
   }
@@ -2950,10 +2943,10 @@ function renderEquipmentPanel(items) {
         <div class="inventory-ref-slot-copy">
           <div class="inventory-ref-slot-label">${escapeHtml(slot.label)}</div>
           ${item
-            ? `<div class="inventory-ref-slot-item ${escapeHtml(rareClass)}">${escapeHtml(clampText(item?.name || "Предмет", 34))}</div>`
+            ? `<div class="inventory-ref-slot-item ${escapeHtml(rareClass)}">${escapeHtml(item?.name || "Предмет")}</div>`
             : `<div class="inventory-ref-slot-empty">Пусто</div>`}
         </div>
-        ${item ? `<button class="inventory-ref-slot-clear" type="button" title="Снять" data-cabinet-unequip-slot="${escapeHtml(slot.key)}">×</button>` : ""}
+        ${item ? `<button class="inventory-ref-slot-clear" type="button" title="Снять" aria-label="Снять ${escapeHtml(item.name || "предмет")} — ${escapeHtml(slot.label)}" data-cabinet-unequip-slot="${escapeHtml(slot.key)}">×</button>` : ""}
       </div>
     `;
   }).join("");
@@ -3064,7 +3057,7 @@ function inventoryCategoryIcon(value) {
   const raw = String(value || "").trim().toLowerCase();
   if (/weapon|оруж/.test(raw)) return "🗡";
   if (/armor|брон|досп/.test(raw)) return "🛡";
-  if (/accessory|украш|кольц|амул/.test(raw)) return "💍";
+  if (/accessory|amulet|ring|украш|кольц|амул/.test(raw)) return "💍";
   if (/cloth|одеж|robe|cloak|плащ/.test(raw)) return "👕";
   if (/arrow|bolt|grenade|стрел|гранат|ammo/.test(raw)) return "➶";
   if (/tool|инструмент/.test(raw)) return "🛠";
@@ -3139,15 +3132,15 @@ function renderInventoryCategoryTabs(items) {
   const total = getInventoryCount(items);
 
   return `
-    <div class="inventory-ref-category-tabs" role="tablist" aria-label="Категории инвентаря">
-      <button class="inventory-ref-category-tab ${!active ? "active" : ""}" type="button" data-cabinet-inventory-category-tab="">
+    <div class="inventory-ref-category-tabs" role="group" aria-label="Категории инвентаря">
+      <button class="inventory-ref-category-tab ${!active ? "active" : ""}" type="button" aria-pressed="${!active}" data-cabinet-inventory-category-tab="">
         <span>✦</span><strong>Все</strong><em>${escapeHtml(String(total))}</em>
       </button>
       ${categories.map((category) => {
         const normalized = String(category || "").trim().toLowerCase();
         const isActive = active === normalized;
         return `
-          <button class="inventory-ref-category-tab ${isActive ? "active" : ""}" type="button" data-cabinet-inventory-category-tab="${escapeHtml(normalized)}">
+          <button class="inventory-ref-category-tab ${isActive ? "active" : ""}" type="button" aria-pressed="${isActive}" data-cabinet-inventory-category-tab="${escapeHtml(normalized)}">
             <span>${escapeHtml(inventoryCategoryIcon(category))}</span>
             <strong>${escapeHtml(inventoryCategoryLabel(category))}</strong>
             <em>${escapeHtml(String(counts.get(category) || 0))}</em>
@@ -3175,9 +3168,9 @@ function renderInventorySummary(items) {
   const user = getCurrentUser() || window.__appUser || {};
   const moneyLabel = user?.money_label || window.__appMoneyLabel || window.__playerMoneyLabel || "—";
   return `
-    <section class="cabinet-block inventory-ref-hero inventory-ref-hero-compact">
+    <section class="cabinet-block cab-panel inventory-ref-hero inventory-ref-hero-compact">
       <div class="inventory-ref-hero-main">
-        <h2>Инвентарь</h2>
+        <h2 class="cab-title">Инвентарь</h2>
       </div>
 
       <div class="inventory-ref-resource-bar">
@@ -3193,28 +3186,30 @@ function renderInventorySummary(items) {
 function renderInventoryToolbar() {
   ensureCabinetInventoryStateDefaults();
   const inventory = getInventoryState();
+  const { rarity, magic, category, equippedOnly, filtersVisible } = CABINET_INVENTORY_STATE;
+  const count = [rarity, magic, category, equippedOnly].filter(Boolean).length;
 
   return `
-    <section class="cabinet-block inventory-ref-toolbar inventory-ref-toolbar-compact">
+    <section class="cabinet-block cab-panel inventory-ref-toolbar inventory-ref-toolbar-compact">
       <div class="inventory-ref-toolbar-top">
-        <h3>Предметы</h3>
-        <div class="inventory-ref-toolbar-actions">
+        <div class="inventory-ref-toolbar-actions cab-actions">
           <button class="btn" type="button" id="cabinetRefreshInventoryBtn">Обновить</button>
-          <button class="btn" type="button" id="cabinetToggleInventoryFiltersBtn">${CABINET_INVENTORY_STATE.filtersVisible ? "Скрыть фильтры" : "Фильтры"}</button>
-          <button class="btn btn-primary" type="button" id="cabinetAddCustomItemBtn">
-            ${CABINET_INVENTORY_STATE.customFormOpen ? "Скрыть форму" : "＋ Добавить предмет"}
+          ${inventory.length ? `<button class="btn" type="button" id="cabinetToggleInventoryFiltersBtn" aria-expanded="${CABINET_INVENTORY_STATE.filtersVisible}">${filtersVisible ? "Свернуть" : "Фильтры" + (count ? " · " + count : "")}</button>` : ""}
+          <button class="btn btn-primary" type="button" id="cabinetAddCustomItemBtn" aria-expanded="${CABINET_INVENTORY_STATE.customFormOpen}">
+            ${CABINET_INVENTORY_STATE.customFormOpen ? "Скрыть форму" : "Добавить"}
           </button>
         </div>
       </div>
 
-      <div class="inventory-ref-quickbar">
+      ${inventory.length ? `
+      <div class="inventory-ref-quickbar cab-fields">
         <div class="filter-group inventory-ref-search-field">
-          <label>Поиск</label>
+          <label for="cabinetInventorySearch">Поиск</label>
           <input id="cabinetInventorySearch" type="text" value="${escapeHtml(CABINET_INVENTORY_STATE.search)}" placeholder="Название, эффект, описание, свойство..." />
         </div>
 
         <div class="filter-group inventory-ref-sort-field">
-          <label>Сортировка</label>
+          <label for="cabinetInventorySort">Сортировка</label>
           <select id="cabinetInventorySort">
             <option value="name" ${CABINET_INVENTORY_STATE.sort === "name" ? "selected" : ""}>Название</option>
             <option value="price_asc" ${CABINET_INVENTORY_STATE.sort === "price_asc" ? "selected" : ""}>Дешёвые</option>
@@ -3224,7 +3219,7 @@ function renderInventoryToolbar() {
         </div>
 
         <div class="filter-group inventory-ref-view-field">
-          <label>Вид</label>
+          <label for="cabinetInventoryViewMode">Вид</label>
           <select id="cabinetInventoryViewMode">
             <option value="grid" ${CABINET_INVENTORY_STATE.viewMode === "grid" ? "selected" : ""}>Карточки</option>
             <option value="inventory" ${CABINET_INVENTORY_STATE.viewMode === "inventory" ? "selected" : ""}>Список</option>
@@ -3233,12 +3228,11 @@ function renderInventoryToolbar() {
         </div>
       </div>
 
-      ${renderInventoryCategoryTabs(inventory)}
 
       ${CABINET_INVENTORY_STATE.filtersVisible ? `
         <div class="inventory-ref-filter-grid inventory-ref-advanced-filters">
           <div class="filter-group">
-            <label>Редкость</label>
+            <label for="cabinetInventoryRarity">Редкость</label>
             <select id="cabinetInventoryRarity">
               <option value="">Любая</option>
               <option value="common" ${CABINET_INVENTORY_STATE.rarity === "common" ? "selected" : ""}>Обычный</option>
@@ -3251,16 +3245,16 @@ function renderInventoryToolbar() {
           </div>
 
           <div class="filter-group">
-            <label>Магия</label>
+            <label for="cabinetInventoryMagic">Магия</label>
             <select id="cabinetInventoryMagic">
               <option value="" ${CABINET_INVENTORY_STATE.magic === "" ? "selected" : ""}>Любая</option>
-              <option value="magic" ${CABINET_INVENTORY_STATE.magic === "magic" ? "selected" : ""}>Только магические</option>
-              <option value="mundane" ${CABINET_INVENTORY_STATE.magic === "mundane" ? "selected" : ""}>Только обычные</option>
+              <option value="magic" ${CABINET_INVENTORY_STATE.magic === "magic" ? "selected" : ""}>Магические</option>
+              <option value="mundane" ${CABINET_INVENTORY_STATE.magic === "mundane" ? "selected" : ""}>Немагические</option>
             </select>
           </div>
 
           <div class="filter-group">
-            <label>Категория</label>
+            <label for="cabinetInventoryCategory">Категория</label>
             <select id="cabinetInventoryCategory">
               <option value="">Все категории</option>
               ${getInventoryCategories(inventory)
@@ -3278,6 +3272,7 @@ function renderInventoryToolbar() {
           </label>
         </div>
       ` : ""}
+      ` : ""}
     </section>
   `;
 }
@@ -3289,43 +3284,39 @@ function renderCustomItemForm() {
   return `
     <div class="cabinet-block custom-item-form" id="cabinetCustomItemFormBlock">
       <div class="custom-item-form-head">
-        <div>
-          <div class="muted custom-item-form-kicker">Inventory builder</div>
-          <h3>Кастомный предмет</h3>
-        </div>
-        <span class="meta-item">local-first save</span>
+        <h3>Новый предмет</h3>
+        <span class="muted">Сохранится в этом браузере</span>
       </div>
-
       <div class="custom-item-form-sections">
         <section class="custom-item-section custom-item-section-main">
           <h4>Основа</h4>
-          <div class="custom-item-field-grid custom-item-field-grid-main">
+          <div class="custom-item-field-grid custom-item-field-grid-main cab-fields">
             <div class="filter-group custom-item-field-wide">
-              <label>Название *</label>
+              <label for="customItemName">Название *</label>
               <input id="customItemName" type="text" value="${escapeHtml(draft.customItemName)}" placeholder="Флакон чёрной крови" />
             </div>
 
             <div class="filter-group custom-item-field-qty">
-              <label>Кол-во</label>
+              <label for="customItemQuantity">Кол-во</label>
               <input id="customItemQuantity" type="number" min="1" step="1" inputmode="numeric" value="${escapeHtml(draft.customItemQuantity)}" />
             </div>
 
             <div class="filter-group">
-              <label>Категория</label>
+              <label for="customItemCategory">Категория</label>
               <input id="customItemCategory" type="text" value="${escapeHtml(draft.customItemCategory)}" />
             </div>
 
             <div class="filter-group">
-              <label>Редкость</label>
+              <label for="customItemRarity">Редкость</label>
               <select id="customItemRarity">
                 ${["common", "uncommon", "rare", "very rare", "legendary", "artifact"].map((rarity) => `
-                  <option value="${escapeHtml(rarity)}" ${draft.customItemRarity === rarity ? "selected" : ""}>${escapeHtml(rarity)}</option>
+                  <option value="${escapeHtml(rarity)}" ${draft.customItemRarity === rarity ? "selected" : ""}>${escapeHtml(rarityLabel(rarity))}</option>
                 `).join("")}
               </select>
             </div>
 
             <div class="filter-group">
-              <label>Качество</label>
+              <label for="customItemQuality">Качество</label>
               <select id="customItemQuality">
                 ${["стандартное", "хорошее", "идеальное"].map((quality) => `
                   <option value="${escapeHtml(quality)}" ${draft.customItemQuality === quality ? "selected" : ""}>${escapeHtml(quality)}</option>
@@ -3334,7 +3325,7 @@ function renderCustomItemForm() {
             </div>
 
             <div class="filter-group">
-              <label>Слот</label>
+              <label for="customItemEquipSlot">Слот</label>
               <select id="customItemEquipSlot">
                 <option value="">Без слота</option>
                 ${EQUIPMENT_SLOT_CONFIG.map((slot) => `<option value="${escapeHtml(slot.key)}" ${draft.customItemEquipSlot === slot.key ? "selected" : ""}>${escapeHtml(slot.label)}</option>`).join("")}
@@ -3344,25 +3335,25 @@ function renderCustomItemForm() {
         </section>
 
         <section class="custom-item-section">
-          <h4>Цена и флаги</h4>
+          <h4>Цена и вес</h4>
           <div class="custom-item-field-grid custom-item-field-grid-economy">
             <div class="filter-group">
-              <label>Золото</label>
+              <label for="customItemPriceGold">Золото</label>
               <input id="customItemPriceGold" type="number" min="0" step="1" inputmode="numeric" value="${escapeHtml(draft.customItemPriceGold)}" placeholder="пусто" />
             </div>
 
             <div class="filter-group">
-              <label>Серебро</label>
+              <label for="customItemPriceSilver">Серебро</label>
               <input id="customItemPriceSilver" type="number" min="0" step="1" inputmode="numeric" value="${escapeHtml(draft.customItemPriceSilver)}" placeholder="пусто" />
             </div>
 
             <div class="filter-group">
-              <label>Медь</label>
+              <label for="customItemPriceCopper">Медь</label>
               <input id="customItemPriceCopper" type="number" min="0" step="1" inputmode="numeric" value="${escapeHtml(draft.customItemPriceCopper)}" placeholder="пусто" />
             </div>
 
             <div class="filter-group">
-              <label>Вес</label>
+              <label for="customItemWeight">Вес</label>
               <input id="customItemWeight" type="number" min="0" step="0.1" inputmode="decimal" value="${escapeHtml(draft.customItemWeight)}" placeholder="пусто" />
             </div>
 
@@ -3379,34 +3370,31 @@ function renderCustomItemForm() {
         </section>
 
         <section class="custom-item-section custom-item-section-text">
-          <h4>Текст и механика</h4>
+          <h4>Описание и свойства</h4>
           <div class="custom-item-text-grid">
             <div class="filter-group">
-              <label>Описание</label>
+              <label for="customItemDescription">Описание</label>
               <textarea id="customItemDescription" rows="4" placeholder="Краткое описание предмета">${escapeHtml(draft.customItemDescription)}</textarea>
             </div>
 
             <div class="filter-group">
-              <label>Пассивки / механика</label>
+              <label for="customItemProperties">Свойства и эффекты</label>
               <textarea id="customItemProperties" rows="4" placeholder="+1 к инициативе • иммунитет к яду • бонус к скрытности">${escapeHtml(draft.customItemProperties)}</textarea>
             </div>
 
             <div class="filter-group">
-              <label>Требования</label>
+              <label for="customItemRequirements">Требования</label>
               <textarea id="customItemRequirements" rows="4" placeholder="Только волшебник, уровень 5+">${escapeHtml(draft.customItemRequirements)}</textarea>
             </div>
           </div>
         </section>
       </div>
 
-      <div class="modal-actions custom-item-form-actions">
+      <div class="modal-actions custom-item-form-actions cab-actions">
         <button class="btn btn-success" type="button" id="cabinetSaveCustomItemBtn">Добавить предмет</button>
         <button class="btn" type="button" id="cabinetResetCustomItemBtn">Сбросить</button>
       </div>
 
-      <div class="muted custom-item-form-note">
-        Кастомные предметы сразу совместимы с инвентарём, описанием, продажей и новой системой экипировки.
-      </div>
     </div>
   `;
 }
@@ -3517,8 +3505,8 @@ function resetCustomItemFormValues() {
 }
 
 async function addCustomInventoryItem() {
-  const inventory = getInventoryState();
   const customItem = buildCustomItemFromForm();
+  const inventory = getInventoryState();
 
   const sameIndex = inventory.findIndex((entry) => {
     if (!entry?.is_custom) return false;
@@ -3536,7 +3524,7 @@ async function addCustomInventoryItem() {
     inventory.push(customItem);
   }
 
-  syncInventoryToUi();
+  syncInventoryToUi(inventory);
   await tryPersistInventoryToServer();
   clearCustomItemDraft();
   renderCabinetInventory();
@@ -3619,10 +3607,9 @@ function openCabinetItemDescription(item) {
     return;
   }
 
-  const modal = getEl("itemDescriptionModal");
-  const root = getEl("itemDescriptionContent");
-  if (!modal || !root) return;
-
+  const dialog = document.createElement("dialog");
+  dialog.className = "inventory-detail";
+  dialog.setAttribute("aria-labelledby", "inventory-detail-title");
   const rareClass = rarityClass(item?.rarity);
   const propertyText = stripKnownFieldPrefix(item?.properties, ["Свойства", "Properties"]);
   const descriptionText = stripKnownFieldPrefix(item?.description, ["Описание", "Description"]);
@@ -3633,29 +3620,36 @@ function openCabinetItemDescription(item) {
   });
   const slotOptions = inferItemSlotOptions(item).map(resolveSlotLabel).join(", ");
 
-  root.innerHTML = `
-    <div class="trader-detail-section">
-      <h2 class="${escapeHtml(rareClass)}" style="margin-bottom:8px;">${escapeHtml(item?.name || "Без названия")}</h2>
+  dialog.innerHTML = `
+    <header>
+      <button type="button" aria-label="Закрыть описание" autofocus>×</button>
+      <h2 class="${escapeHtml(rareClass)}" id="inventory-detail-title">${escapeHtml(item?.name || "Без названия")}</h2>
 
-      <div class="inv-item-details" style="margin-bottom:10px;">
-        <span class="${escapeHtml(rareClass)}">Редкость: ${escapeHtml(safeText(item?.rarity, "—"))}</span>
-        <span>Категория: ${escapeHtml(safeText(item?.category, "—"))}</span>
+      </header><div class="inventory-detail-body"><div class="inventory-detail-facts">
+        <span class="${escapeHtml(rareClass)}">Редкость: ${escapeHtml(rarityLabel(item?.rarity))}</span>
+        <span>Категория: ${escapeHtml(inventoryCategoryLabel(item?.category))}</span>
         <span>Цена: ${escapeHtml(formatPriceLabel(item))}</span>
         <span>Количество: ${escapeHtml(safeText(item?.quantity, "1"))}</span>
         <span>Слоты: ${escapeHtml(slotOptions || "—")}</span>
-        ${item?.attunement ? `<span>🔗 Требует настройку</span>` : ""}
-        ${item?.is_magical ? `<span>✨ Магический</span>` : ""}
-        ${item?.is_custom ? `<span>custom</span>` : ""}
+        ${item?.attunement ? `<span>Требует настройки</span>` : ""}
+        ${item?.is_magical ? `<span>Магический</span>` : ""}
+        ${item?.is_custom ? `<span>Свой предмет</span>` : ""}
       </div>
 
-      ${descriptionText ? `<div class="lss-rich-block" style="margin-bottom:10px;"><h4>Описание</h4><p>${escapeHtml(descriptionText)}</p></div>` : ""}
-      ${propertyText ? `<div class="lss-rich-block" style="margin-bottom:10px;"><h4>Свойства</h4><p>${escapeHtml(propertyText)}</p></div>` : ""}
-      ${requirementsText ? `<div class="lss-rich-block" style="margin-bottom:10px;"><h4>Требования</h4><p>${escapeHtml(requirementsText)}</p></div>` : ""}
-      ${effects.length ? `<div class="lss-rich-block"><h4>Пассивки / эффекты</h4><p>${escapeHtml(effects.join(" • "))}</p></div>` : ""}
+      ${descriptionText ? `<div><h4>Описание</h4><p>${escapeHtml(descriptionText)}</p></div>` : ""}
+      ${propertyText ? `<div><h4>Свойства</h4><p>${escapeHtml(propertyText)}</p></div>` : ""}
+      ${requirementsText ? `<div><h4>Требования</h4><p>${escapeHtml(requirementsText)}</p></div>` : ""}
+      ${effects.length ? `<div><h4>Эффекты</h4><p>${escapeHtml(effects.join(" • "))}</p></div>` : ""}
     </div>
   `;
 
-  modal.style.display = "block";
+  dialog.querySelector("button").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  getEl("cabinetModal").append(dialog);
+  dialog.showModal();
 }
 
 function renderCabinetInventoryItemActions(item) {
@@ -3680,7 +3674,7 @@ function renderCabinetInventoryItemActions(item) {
       : `<div class="inventory-ref-slot-hint">Не экипируется</div>`;
 
   return `
-    <div class="inventory-ref-item-actions">
+    <div class="inventory-ref-item-actions cab-actions">
       <div class="inventory-ref-action-row">
         <button class="btn" type="button" data-cabinet-open-desc="${escapeHtml(itemId)}">Описание</button>
         <button class="btn" type="button" data-cabinet-item-minus="${escapeHtml(itemId)}">−1</button>
@@ -3707,7 +3701,7 @@ function renderCabinetInventoryCard(item) {
   const price = formatPriceLabel(item);
   const itemId = getInventoryItemId(item);
   const equippedSlot = getEquippedSlotForItem(itemId);
-  const passiveShort = collectItemPassiveTexts(item).slice(0, 2).join(" • ");
+  const passiveShort = collectItemPassiveTexts(item).filter(text => !text.startsWith("Описание:")).slice(0, 2).join(" • ");
   const shortDescription = clampText(item?.description, 118);
   const imageUrl = getInventoryItemArtUrl(item);
   const weight = getInventoryWeightValue(item);
@@ -3742,7 +3736,7 @@ function renderCabinetInventoryCard(item) {
         <div class="inventory-ref-card-tags">
           ${item?.is_magical ? `<span>Магия</span>` : ""}
           ${item?.attunement ? `<span>Настройка</span>` : ""}
-          ${item?.is_custom ? `<span>Custom</span>` : ""}
+          ${item?.is_custom ? `<span>Свой предмет</span>` : ""}
         </div>
 
         ${renderCabinetInventoryItemActions(item)}
@@ -3752,26 +3746,40 @@ function renderCabinetInventoryCard(item) {
 }
 
 function renderCabinetInventoryGrid(items) {
-  return `
-    <div class="inventory-ref-grid">
-      ${items.map((item) => renderCabinetInventoryCard(item)).join("")}
+  const selected = items.find(item => getInventoryItemId(item) === CABINET_INVENTORY_STATE.selectedItemId);
+  return `<div class="bag-layout">
+    <div class="bag-tiles">
+      ${items.map(item => {
+        const id = getInventoryItemId(item);
+        const image = getInventoryItemArtUrl(item);
+        const name = safeText(item?.name, "Без названия");
+        return `<button type="button" class="bag-item ${rarityClass(item.rarity)}" data-bag-item="${escapeHtml(String(id))}"
+            aria-expanded="${item === selected}" title="${escapeHtml(name)}">
+          <span class="bag-art" aria-hidden="true">${image
+            ? `<img loading="lazy" src="${escapeHtml(image)}" alt="">`
+            : escapeHtml(inventoryCategoryIcon(item.category))}</span>
+          ${Number(item.quantity) > 1 ? `<span class="bag-count">×${escapeHtml(String(item.quantity))}</span>` : ""}
+          <strong>${escapeHtml(name)}</strong>
+          <small class="bag-rarity">${escapeHtml(rarityLabel(item.rarity))}</small>
+          ${getEquippedSlotForItem(id) ? "<small>Надето</small>" : ""}
+        </button>`;
+      }).join("")}
     </div>
-  `;
+    ${selected ? `<aside class="bag-details" aria-label="Выбранный предмет">
+      <button class="btn bag-close" type="button" aria-label="Закрыть карточку" title="Закрыть карточку">×</button>
+      ${renderCabinetInventoryCard(selected)}
+    </aside>` : ""}
+  </div>`;
 }
 
 function renderCabinetInventoryTable(items) {
+  const columns = ["Предмет", "Категория", "Редкость", "Кол-во", "Цена", "Слот", "Действия"];
   return `
     <div class="inventory-ref-table-wrap" tabindex="0" role="region" aria-label="Таблица инвентаря">
       <table class="items-table inventory-ref-table">
         <thead>
           <tr>
-            <th>Предмет</th>
-            <th>Категория</th>
-            <th>Редкость</th>
-            <th>Кол-во</th>
-            <th>Цена</th>
-            <th>Слот</th>
-            <th>Действия</th>
+            ${columns.map(label => `<th scope="col">${label}</th>`).join("")}
           </tr>
         </thead>
         <tbody>
@@ -3780,17 +3788,17 @@ function renderCabinetInventoryTable(items) {
             const itemId = getInventoryItemId(item);
             const equippedSlot = getEquippedSlotForItem(itemId);
             return `
-              <tr class="inventory-ref-table-row ${escapeHtml(rareClass)}">
-                <td>
+              <tr class="inventory-ref-table-row">
+                <td data-label="${columns[0]}">
                   <div class="item-name ${escapeHtml(rareClass)}">${escapeHtml(safeText(item?.name, "Без названия"))}</div>
                   ${item?.description ? `<div class="muted inventory-ref-table-desc">${escapeHtml(clampText(item.description, 96))}</div>` : ""}
                 </td>
-                <td>${escapeHtml(inventoryCategoryLabel(item?.category))}</td>
-                <td class="${escapeHtml(rareClass)}">${escapeHtml(rarityLabel(item?.rarity))}</td>
-                <td>${escapeHtml(safeText(item?.quantity, "1"))}</td>
-                <td>${escapeHtml(formatPriceLabel(item))}</td>
-                <td>${equippedSlot ? escapeHtml(resolveSlotLabel(equippedSlot)) : "—"}</td>
-                <td>${renderCabinetInventoryItemActions(item)}</td>
+                <td data-label="${columns[1]}">${escapeHtml(inventoryCategoryLabel(item?.category))}</td>
+                <td data-label="${columns[2]}" class="${escapeHtml(rareClass)}">${escapeHtml(rarityLabel(item?.rarity))}</td>
+                <td data-label="${columns[3]}">${escapeHtml(safeText(item?.quantity, "1"))}</td>
+                <td data-label="${columns[4]}">${escapeHtml(formatPriceLabel(item))}</td>
+                <td data-label="${columns[5]}">${equippedSlot ? escapeHtml(resolveSlotLabel(equippedSlot)) : "—"}</td>
+                <td data-label="${columns[6]}">${renderCabinetInventoryItemActions(item)}</td>
               </tr>
             `;
           }).join("")}
@@ -3804,24 +3812,17 @@ function renderInventoryList(items) {
   const filtered = getCabinetFilteredInventory(items);
 
   if (!filtered.length) {
+    const empty = !items.length;
     return `
-      <div class="inventory-ref-empty">
-        <div class="inventory-ref-empty-icon">◇</div>
-        <h3>Ничего не найдено</h3>
-        <p>Измени фильтры, выбери другую категорию или добавь кастомный предмет.</p>
+      <div class="inventory-ref-empty cab-actions">
+        <h3 role="status">${empty ? "В сумке пока пусто" : "Нет подходящих предметов"}</h3>
+        <p>${empty ? "Здесь появятся купленные и добавленные предметы." : "Попробуйте другой запрос или снимите ограничения."}</p>
+        ${empty ? "" : '<button type="button" class="btn btn-primary" data-bag-empty="reset">Сбросить поиск и фильтры</button>'}
       </div>
     `;
   }
 
-  const header = `
-    <div class="inventory-ref-results-head">
-      <div>
-        <div class="inventory-ref-kicker">Найдено</div>
-        <h3>${escapeHtml(String(filtered.length))} записей</h3>
-      </div>
-      <span>${escapeHtml(CABINET_INVENTORY_STATE.viewMode === "table" ? "Таблица" : CABINET_INVENTORY_STATE.viewMode === "inventory" ? "Список" : "Карточки")}</span>
-    </div>
-  `;
+  const header = `<div class="bag-total">Найдено позиций · ${filtered.length}</div>`;
 
   if (CABINET_INVENTORY_STATE.viewMode === "table") {
     return `<section class="inventory-ref-results">${header}${renderCabinetInventoryTable(filtered)}</section>`;
@@ -3855,8 +3856,11 @@ function renderCabinetInventory() {
         <main class="inventory-ref-main">
           ${renderInventoryToolbar()}
           ${renderCustomItemForm()}
-          <div id="cabinetInventoryResults">
-            ${renderInventoryList(inventory)}
+          <div class="bag-browser">
+            ${!inventory.length || CABINET_INVENTORY_STATE.filtersVisible ? "" : renderInventoryCategoryTabs(inventory)}
+            <div id="cabinetInventoryResults">
+              ${renderInventoryList(inventory)}
+            </div>
           </div>
         </main>
         ${renderEquipmentPanel(inventory)}
@@ -3902,6 +3906,47 @@ function bindCabinetInventoryFilter(id, stateKey, normalizer = (value) => value)
 }
 
 function bindInventoryActions() {
+  const emptyAction = document.querySelector("#cabinetInventoryResults [data-bag-empty]");
+  if (emptyAction) emptyAction.onclick = () => {
+    clearTimeout(CABINET_INVENTORY_STATE.searchRenderTimer);
+    Object.assign(CABINET_INVENTORY_STATE, {
+      search: "", category: "", magic: "", rarity: "", equippedOnly: false,
+    });
+    renderCabinetInventory();
+    getEl("cabinetInventorySearch")?.focus();
+  };
+  const tiles = document.querySelector("#cabinetInventoryResults .bag-tiles");
+  if (tiles && !tiles.dataset.bound) {
+    tiles.dataset.bound = "1";
+    const layout = tiles.parentElement;
+    const select = (id, keyboard = false) => {
+      const previous = CABINET_INVENTORY_STATE.selectedItemId;
+      CABINET_INVENTORY_STATE.selectedItemId = id;
+      patchCabinetInventoryResults();
+      const root = getEl("cabinetInventoryResults");
+      const button = root.querySelector(`[data-bag-item="${id ?? previous}"]`);
+      const detail = root.querySelector(".bag-details");
+      if (detail && (keyboard || getComputedStyle(detail).position !== "sticky")) {
+        detail.querySelector(".bag-close").focus({ preventScroll: true });
+        detail.scrollIntoView({ block: "start" });
+      } else {
+        button?.focus({ preventScroll: true });
+        button?.scrollIntoView({ block: "nearest" });
+      }
+    };
+    layout.addEventListener("click", event => {
+      const button = event.target.closest("[data-bag-item]");
+      if (button) select(button.getAttribute("aria-expanded") === "true" ? null : Number(button.dataset.bagItem), event.detail === 0);
+      else if (event.target.closest(".bag-close")) select(null);
+    });
+    layout.addEventListener("keydown", event => {
+      if (event.key === "Escape" && layout.querySelector(".bag-details") && !event.target.matches("select")) {
+        event.stopPropagation();
+        select(null);
+      }
+    });
+  }
+
   ensureCabinetInventoryStateDefaults();
   bindCustomItemNumberGuards();
   bindCustomItemDraftInputs();
@@ -3922,6 +3967,9 @@ function bindInventoryActions() {
     addCustomBtn.addEventListener("click", () => {
       CABINET_INVENTORY_STATE.customFormOpen = !CABINET_INVENTORY_STATE.customFormOpen;
       renderCabinetInventory();
+      const field = getEl("customItemName");
+      (field || getEl("cabinetAddCustomItemBtn"))?.focus({ preventScroll: true });
+      if (field) getEl("cabinetCustomItemFormBlock")?.scrollIntoView({ block: "start" });
     });
   }
 
@@ -3931,6 +3979,7 @@ function bindInventoryActions() {
     toggleFiltersBtn.addEventListener("click", () => {
       CABINET_INVENTORY_STATE.filtersVisible = !CABINET_INVENTORY_STATE.filtersVisible;
       renderCabinetInventory();
+      getEl("cabinetToggleInventoryFiltersBtn")?.focus({ preventScroll: true });
     });
   }
 
@@ -3956,6 +4005,9 @@ function bindInventoryActions() {
     btn.addEventListener("click", () => {
       CABINET_INVENTORY_STATE.category = String(btn.dataset.cabinetInventoryCategoryTab || "").trim().toLowerCase();
       renderCabinetInventory();
+      const current = document.querySelector("#cabinet-inventory .inventory-ref-category-tab.active");
+      current?.focus({ preventScroll: true });
+      current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
   });
 
@@ -4516,15 +4568,15 @@ async function moveCabinetFile(fromIndex, toIndex) {
 
 function renderFilesHero() {
   return `
-    <section class="cabinet-block files-ref-hero files-ref-hero-round105">
+    <section class="cabinet-block cab-panel files-ref-hero files-ref-hero-round105">
       <div class="files-ref-hero-main">
-        <h3>Файлы кампании</h3>
+        <h2 class="cab-title">Файлы кампании</h2>
       </div>
 
-      <div class="files-ref-hero-actions">
+      <div class="files-ref-hero-actions cab-actions">
         <button class="btn btn-primary" type="button" id="cabinetFilesUploadBtn">＋ Загрузить</button>
         <button class="btn" type="button" id="cabinetFilesRefreshBtn">Обновить</button>
-        <button class="btn" type="button" id="cabinetFilesToggleUploadBtn" aria-expanded="${FILES_STATE.ui.uploadOpen}">${FILES_STATE.ui.uploadOpen ? "Скрыть область загрузки" : "Показать область загрузки"}</button>
+        <button class="btn" type="button" id="cabinetFilesToggleUploadBtn" aria-expanded="${FILES_STATE.ui.uploadOpen}">${FILES_STATE.ui.uploadOpen ? "Скрыть зону" : "Перетаскивание"}</button>
         <input type="file" id="cabinetFileInput" multiple hidden />
       </div>
 
@@ -4549,7 +4601,7 @@ function renderFilesDropzone() {
 
 function renderFilesFilters() {
   return `
-    <section class="cabinet-block files-ref-toolbar files-ref-toolbar-round105">
+    <section class="cabinet-block cab-panel cab-fields files-ref-toolbar files-ref-toolbar-round105">
       <label class="filter-group files-ref-search-group">
         <span>Поиск</span>
         <div class="files-ref-search-box">
@@ -4571,7 +4623,7 @@ function renderFilesFilters() {
           <option value="map" ${FILES_STATE.filters.category === "map" ? "selected" : ""}>Карты</option>
           <option value="image" ${FILES_STATE.filters.category === "image" ? "selected" : ""}>Изображения</option>
           <option value="document" ${FILES_STATE.filters.category === "document" ? "selected" : ""}>Документы</option>
-          <option value="handout" ${FILES_STATE.filters.category === "handout" ? "selected" : ""}>Handouts</option>
+          <option value="handout" ${FILES_STATE.filters.category === "handout" ? "selected" : ""}>Раздаточные материалы</option>
           <option value="audio" ${FILES_STATE.filters.category === "audio" ? "selected" : ""}>Аудио</option>
           <option value="archive" ${FILES_STATE.filters.category === "archive" ? "selected" : ""}>Архивы</option>
           <option value="other" ${FILES_STATE.filters.category === "other" ? "selected" : ""}>Прочее</option>
@@ -4602,9 +4654,7 @@ function renderFilesFilters() {
   `;
 }
 
-function renderFilesList() {
-  const files = getFilteredFiles();
-
+function renderFilesList(files) {
   if (!FILES_STATE.items.length) {
     return `
       <section class="cabinet-block files-ref-empty">
@@ -4629,14 +4679,11 @@ function renderFilesList() {
   return `
     <section class="cabinet-block files-ref-list-card">
       <div class="files-ref-list-head">
-        <div>
-          <h4>Содержимое архива</h4>
-          <p class="muted">Перетаскивай строки, чтобы менять порядок. Клик открывает детали справа.</p>
-        </div>
-        <span class="meta-item">Показано: ${escapeHtml(String(files.length))}</span>
+        <h4>Файлы · ${files.length}</h4>
+        <button type="button" class="btn" id="fileViewSwitch">${FILES_STATE.ui.grid ? "Список" : "Сетка"}</button>
       </div>
 
-      <div class="files-ref-list" id="cabinetFilesList">
+      <div class="files-ref-list ${FILES_STATE.ui.grid ? "file-grid" : ""}" id="cabinetFilesList">
         ${files.map((file) => renderFileRow(file)).join("")}
       </div>
     </section>
@@ -4645,7 +4692,8 @@ function renderFilesList() {
 
 function renderFileRow(file) {
   const originalIndex = FILES_STATE.items.findIndex((entry) => String(entry.id) === String(file.id));
-  const selected = String(file.id) === String(FILES_STATE.selectedFileId);
+  const selected = FILES_STATE.ui.preview && String(file.id) === String(FILES_STATE.selectedFileId);
+  const thumb = FILES_STATE.ui.grid && file.dataUrl && file.type.startsWith("image/");
   return `
     <button
       type="button"
@@ -4655,13 +4703,13 @@ function renderFileRow(file) {
       data-file-id="${escapeHtml(file.id)}"
       data-file-index="${escapeHtml(String(originalIndex))}"
     >
-      <span class="files-ref-row-icon">${escapeHtml(fileCategoryIcon(file.category, file.type, file.name))}</span>
+      <span class="files-ref-row-icon">${thumb ? `<img alt="" loading="lazy" src="${escapeHtml(file.dataUrl)}">` : escapeHtml(fileCategoryIcon(file.category, file.type, file.name))}</span>
       <span class="files-ref-row-main">
         <strong>${escapeHtml(file.name)}</strong>
         <small>
           ${escapeHtml(fileCategoryLabel(file.category))}
           • ${escapeHtml(formatBytes(file.size))}
-          • ${escapeHtml(formatDateTime(file.created_at))}
+          ${FILES_STATE.ui.grid ? "" : "• "+escapeHtml(formatDateTime(file.created_at))}
         </small>
       </span>
       <span class="files-ref-row-tags">
@@ -4690,6 +4738,7 @@ function renderFilesDetailPanel() {
 
   return `
     <aside class="cabinet-block files-ref-detail">
+      <button type="button" id="closeFilePreview" class="btn">← К файлам</button>
       <div class="files-ref-detail-head">
         <span class="files-ref-detail-icon">${escapeHtml(fileCategoryIcon(file.category, file.type, file.name))}</span>
         <div>
@@ -4711,6 +4760,8 @@ function renderFilesDetailPanel() {
         <span>Добавлен: <strong>${escapeHtml(formatDateTime(file.created_at))}</strong></span>
       </div>
 
+      ${file.note ? `<p class="file-note">${escapeHtml(file.note)}</p>` : ""}
+      <details class="file-edit"><summary>Изменить сведения</summary>
       <div class="files-ref-edit-grid">
         <label class="filter-group">
           <span>Название</span>
@@ -4755,8 +4806,9 @@ function renderFilesDetailPanel() {
         </label>
       </div>
 
+      <button class="btn btn-success" type="button" id="cabinetFileSaveDetailsBtn" data-file-save-details="${escapeHtml(file.id)}">Сохранить детали</button>
+      </details>
       <div class="files-ref-detail-actions">
-        <button class="btn btn-success" type="button" id="cabinetFileSaveDetailsBtn" data-file-save-details="${escapeHtml(file.id)}">Сохранить детали</button>
         ${file.dataUrl ? `<a class="btn" href="${escapeHtml(file.dataUrl)}" download="${escapeHtml(file.name)}">Скачать</a>` : ""}
         ${file.dataUrl ? `<button class="btn" type="button" data-file-open="${escapeHtml(file.id)}">Открыть</button>` : ""}
         <button class="btn" type="button" data-file-copy-name="${escapeHtml(file.id)}">Копировать имя</button>
@@ -4781,18 +4833,18 @@ function renderFiles(options = {}) {
     return;
   }
 
-  ensureSelectedFileIsValid();
-
+  const files = getFilteredFiles();
+  if (!files.some(f => String(f.id) === String(FILES_STATE.selectedFileId))) FILES_STATE.ui.preview = false;
   container.innerHTML = `
-    <div class="files-ref-shell files-ref-shell-round105">
+    <div class="files-ref-shell files-ref-shell-round105 ${FILES_STATE.ui.preview ? "has-file-preview" : ""}">
       ${renderFilesHero()}
       ${renderFilesDropzone()}
       ${renderFilesFilters()}
       <div class="files-ref-layout files-ref-layout-round105">
         <main class="files-ref-main">
-          ${renderFilesList()}
+          ${renderFilesList(files)}
         </main>
-        ${renderFilesDetailPanel()}
+        ${FILES_STATE.ui.preview ? renderFilesDetailPanel() : ""}
       </div>
     </div>
   `;
@@ -4806,6 +4858,16 @@ function renderFiles(options = {}) {
 
 
 function bindFilesActions() {
+  getEl("fileViewSwitch")?.addEventListener("click", () => {
+    FILES_STATE.ui.grid = !FILES_STATE.ui.grid;
+    renderFiles();
+    getEl("fileViewSwitch")?.focus({preventScroll:true});
+  });
+  getEl("closeFilePreview")?.addEventListener("click", () => {
+    FILES_STATE.ui.preview = false;
+    renderFiles();
+    document.querySelector(`[data-file-select="${CSS.escape(String(FILES_STATE.selectedFileId))}"]`)?.focus();
+  });
   const refreshBtn = getEl("cabinetFilesRefreshBtn");
   if (refreshBtn && refreshBtn.dataset.boundFilesRefresh !== "1") {
     refreshBtn.dataset.boundFilesRefresh = "1";
@@ -4945,7 +5007,9 @@ function bindFilesActions() {
     btn.dataset.boundFileSelect = "1";
     btn.addEventListener("click", () => {
       FILES_STATE.selectedFileId = btn.dataset.fileSelect || "";
+      FILES_STATE.ui.preview = true;
       renderFiles();
+      getEl("closeFilePreview")?.focus();
     });
   });
 
@@ -5242,10 +5306,10 @@ function renderGmNotes() {
   }
 
   container.innerHTML = `
-    <section class="cabinet-block gm-notes-editor">
+    <section class="cabinet-block cab-panel gm-notes-editor">
       <header class="gm-notes-header">
         <div>
-          <h3 id="gmPrivateNotesHeading">Личные заметки мастера</h3>
+          <h2 class="cab-title" id="gmPrivateNotesHeading">Личные заметки мастера</h2>
           <p class="muted">Видно только мастеру. Черновик сохраняется в браузере.</p>
         </div>
         <span class="notes-ref-status-pill" role="status">${escapeHtml(
@@ -5255,6 +5319,7 @@ function renderGmNotes() {
         )}</span>
       </header>
 
+      ${renderNoteSearch()}
       <textarea
         id="gmPrivateNotesTextarea"
         aria-labelledby="gmPrivateNotesHeading"
@@ -5262,8 +5327,8 @@ function renderGmNotes() {
         placeholder="Планы сцен, секреты и подсказки для себя…"
       >${escapeHtml(GM_NOTES_STATE.text || "")}</textarea>
 
-      <div class="gm-notes-actions">
-        <button id="saveGmNotesBtn" class="btn btn-success" ${GM_NOTES_STATE.isSaving ? "disabled" : ""}>
+      <div class="gm-notes-actions cab-actions">
+        <button id="saveGmNotesBtn" class="btn btn-primary" ${GM_NOTES_STATE.isSaving ? "disabled" : ""}>
           ${GM_NOTES_STATE.isSaving ? "Сохраняю..." : "Сохранить"}
         </button>
 
@@ -5284,9 +5349,12 @@ function bindGmNotesActions() {
 
   if (textarea && textarea.dataset.boundGmPrivateInput !== "1") {
     textarea.dataset.boundGmPrivateInput = "1";
+    bindNoteSearch(textarea);
     textarea.addEventListener("input", () => {
       GM_NOTES_STATE.text = textarea.value;
       GM_NOTES_STATE.raw = textarea.value;
+      const status = textarea.closest("section").querySelector("[role=status]");
+      if (status) status.textContent = "Черновик";
 
       saveLocalGmNotes({
         text: GM_NOTES_STATE.text,
@@ -10276,7 +10344,15 @@ export function closeCabinet() {
 // ------------------------------------------------------------
 // 📑 TABS
 // ------------------------------------------------------------
-export async function switchCabinetTab(tabName) {
+export async function switchCabinetTab(tabName, options = {}) {
+  let requestedTable;
+  if (tabName === "masterroom" && options?.sharedTableId) {
+    const origin = CABINET_STATE.activeTab;
+    const tables = await loadMasterRoomRuntime();
+    if (origin !== CABINET_STATE.activeTab || !isCabinetOpen()) return;
+    requestedTable = tables.find(t => String(t.sharedCombatId) === String(options.sharedTableId));
+    if (!requestedTable) return showToast("Стол не найден в Мастер Руме. Проверьте код приглашения.");
+  }
   CABINET_STATE.activeTab = String(tabName || "myaccount").trim() || "myaccount";
   normalizeActiveTabForRole();
   persistCabinetActiveTab(CABINET_STATE.activeTab);
@@ -10373,8 +10449,12 @@ export async function switchCabinetTab(tabName) {
   }
 
   if (tabName === "masterroom") {
-    await loadMasterRoomRuntime();
-    renderMasterRoomRuntime();
+    if (requestedTable) {
+      selectMasterTableRuntime(requestedTable.id);
+    } else {
+      await loadMasterRoomRuntime();
+      renderMasterRoomRuntime();
+    }
     finalizeCabinetActiveModule();
     return;
   }

@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import or_, update
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import flag_modified
@@ -170,9 +170,109 @@ class DisarmRequest(BaseModel):
     cell: CombatCell
 
 
-class PackRequest(BaseModel):
+PERIODIC_RULES = {
+    "burn": dict(name="Горение",dice="1d6",damage_type="fire",ability="dex"),
+    "bleed": dict(name="Кровотечение",dice="1d4",damage_type="slashing",ability="con"),
+    "toxin": dict(name="Отравление",dice="1d4",damage_type="poison",ability="con",condition="poisoned"),
+    "regen": dict(name="Регенерация",dice="1d4",healing=True),
+}
+
+
+ZONE_RULES = {
+    "fire": dict(name="Огонь",dice="1d6",damage_type="fire"),
+    "gas": dict(name="Ядовитое облако",dice="1d4",damage_type="poison"),
+    "spring": dict(name="Лечебная область",dice="1d4",healing=True),
+}
+
+
+class ZoneRequest(BaseModel):
     expected_revision: int
-    target_entry_id: str
+    cell: CombatCell
+    kind: Literal["fire","gas","spring","remove"]
+    radius: int = Field(default=1,ge=0,le=2)
+    rounds: int = Field(default=3,ge=1,le=100)
+
+
+class PeriodicRequest(BaseModel):
+    expected_revision: int
+    target_entry_id: str = Field(min_length=1,max_length=160)
+    rule: Literal["burn","bleed","toxin","regen"]
+    phase: Literal["start","end"] = "start"
+    ticks: int = Field(default=3,ge=1,le=100)
+    dc: int | None = Field(default=None,ge=1,le=30)
+    remove: bool = False
+
+
+def build_item_uses():
+    uses = {}
+
+    def add(key, label, effect, **params):
+        uses[key] = dict(label=label, effect=effect, cost="action", range_ft=5, **params)
+
+    for level, dice in enumerate(("2d4+2","4d4+4","8d4+8","10d4+20"),1):
+        add(f"heal_{level}",f"Лечение · {dice}","heal",dice=dice)
+    add("regen","Регенерация · 1d4 в начале хода","periodic",rule="regen",rounds=3)
+    add("vigor","8 временных ОЗ","temp_hp",amount=8)
+    add("armor","Защита · +2 КД","ac_bonus",amount=2,rounds=3)
+    add("stride","Скорость · +10 фт.","speed_delta",amount=10,rounds=3)
+    for condition, label in (("poisoned","отравление"),("frightened","испуг"),("blinded","ослепление")):
+        add("clear_"+condition,"Снять "+label,"cleanse",condition=condition)
+    for kind, label in {
+        "fire":"огню","cold":"холоду","acid":"кислоте","lightning":"электричеству",
+        "thunder":"звуку","poison":"яду","necrotic":"некротическому урону","radiant":"излучению",
+        "psychic":"психическому урону","force":"силовому полю","bludgeoning":"дробящему урону",
+        "piercing":"колющему урону","slashing":"рубящему урону",
+    }.items():
+        add("resist_"+kind,"Сопротивление "+label,"resistance",damage_type=kind,rounds=3)
+    return uses
+
+
+ITEM_USES = build_item_uses()
+
+
+class ItemUseRequest(BaseModel):
+    expected_revision: int
+    instance_id: str = Field(min_length=1,max_length=256)
+    target_entry_id: str = Field(min_length=1,max_length=160)
+
+
+class ItemCreation(BaseModel):
+    use_id: str | None = None
+
+    @field_validator("use_id")
+    @classmethod
+    def valid_use(cls, value):
+        if value is not None and value not in ITEM_USES:
+            raise ValueError("Неизвестный эффект предмета")
+        return value
+
+
+class ChestRequest(ItemCreation):
+    expected_revision: int
+    cell: CombatCell
+    method: Literal["place","remove","default","key","tools","disarm"]
+    locked: bool = False
+    key_id: str | None = Field(default=None,max_length=256)
+    rune: Literal["fire","cold"] | None = None
+    name: str = Field(default="",max_length=100)
+    quantity: int = Field(default=1,ge=1,le=99999)
+
+
+class LootRequest(ItemCreation):
+    expected_revision: int
+    enemy_id: str = Field(min_length=1,max_length=160)
+    method: Literal["assign","inspect"]
+    name: str = Field(default="",max_length=100)
+    quantity: int = Field(default=1,ge=1,le=99999)
+
+
+class PackRequest(ItemCreation):
+    enemy_id: str | None = Field(default=None,min_length=1,max_length=160)
+    chest: CombatCell | None = None
+    expected_revision: int
+    operation: Literal["give","drop","pickup"] = "give"
+    quantity: int | None = Field(default=None, ge=1, le=99999, strict=True)
+    target_entry_id: str | None = None
     instance_id: str | None = Field(default=None, min_length=1, max_length=256)
     name: str | None = Field(default=None, max_length=100)
 
@@ -260,7 +360,14 @@ class CombatAttackRequest(BaseModel):
     strikes: list[CombatAttackStrike] | None = Field(default=None, min_length=1, max_length=8)
 
 
+class EquipmentSyncRequest(BaseModel):
+    expected_revision: int = Field(ge=0)
+    sheet_ac: int = Field(gt=0)
+    free_hand: bool
+
+
 class CombatDefenseDecision(BaseModel):
+    slot_level: int | None = Field(default=None,ge=1,le=9,strict=True)
     expected_revision: int = Field(ge=0)
     use_reaction: bool
     contest_skill: Literal["athletics", "acrobatics"] | None = None
@@ -361,10 +468,29 @@ class CombatMeleeHitRider(BaseModel):
     prone: bool = False
 
 
+class CombatAreaAim(BaseModel):
+    x: float = Field(ge=0, le=100000)
+    y: float = Field(ge=0, le=100000)
+
+
+class AreaGeometry(BaseModel):
+    shape: Literal["line","cone","circle","cube"]
+    length_ft: float = Field(gt=0,le=300)
+    width_ft: float = Field(default=5,gt=0,le=300)
+
+
 class CombatSimpleSpell(BaseModel):
+    extra_dice_per_level: int = Field(default=0,ge=0,le=10)
+    extra_targets_per_level: int = Field(default=0,ge=0,le=10)
+    extra_hp_per_level: int = Field(default=0,ge=0,le=50)
+    target_spacing_ft: int = Field(default=0,ge=0,le=300)
+    push_on_failed_save_ft: int = Field(default=0,ge=0,le=60)
+    disadvantage_inorganic: bool = False
+    area: AreaGeometry | None = None
     name: str = Field(min_length=1, max_length=120)
     level: int = Field(ge=0, le=9)
-    mode: Literal["attack", "save", "effect", "heal", "mark", "roll_buff", "projectiles"]
+    casting_stat: Literal["int","wis","cha"] = "int"
+    mode: Literal["attack", "save", "effect", "heal", "mark", "roll_buff", "projectiles","counter","dispel"]
     cost: Literal["action", "bonus_action", "reaction"] = "action"
     range_ft: float = Field(gt=0, le=1000)
     damage_dice: str = Field(default="", max_length=16)
@@ -389,7 +515,7 @@ class CombatSimpleSpell(BaseModel):
     effect_allies_only: bool = True
     roll_bonus_die: Literal[4, 6, 8, 10, 12] | None = None
     roll_modifier_sign: Literal[-1, 1] = 1
-    target_limit: int = Field(default=1, ge=1, le=10)
+    target_limit: int = Field(default=1, ge=1, le=20)
     projectile_tag: str = Field(default="", max_length=40)
     blocks_projectile_tag: str = Field(default="", max_length=40)
 
@@ -401,11 +527,13 @@ class CombatSpellSlot(BaseModel):
 
 
 class CombatCastRequest(BaseModel):
+    slot_level: int | None = Field(default=None,ge=0,le=9,strict=True)
+    area_aim: CombatAreaAim | None = None
     expected_revision: int = Field(ge=0)
     spell_index: int = Field(ge=0, le=999)
     ground_cell: CombatCell | None = None
     target_entry_id: str | None = Field(default=None, min_length=1, max_length=160)
-    target_entry_ids: list[str] | None = Field(default=None, min_length=1, max_length=10)
+    target_entry_ids: list[str] | None = Field(default=None, min_length=1, max_length=20)
 
 
 class CombatOpenHandChoice(BaseModel):
@@ -418,12 +546,8 @@ class CombatHealingAllocation(BaseModel):
     amount: int = Field(strict=True, ge=1, le=100)
 
 
-class CombatAreaAim(BaseModel):
-    x: float = Field(ge=0, le=100000)
-    y: float = Field(ge=0, le=100000)
-
-
 class CombatAreaPreview(BaseModel):
+    slot_level: int | None = Field(default=None,ge=0,le=9,strict=True)
     expected_revision: int = Field(ge=0)
     spell_index: int | None = Field(default=None, ge=0, le=999)
     ground_cell: CombatCell | None = None
@@ -507,12 +631,10 @@ class CombatZeroHpGuard(BaseModel):
     reset_on: Literal["short_rest", "long_rest"] = "long_rest"
 
 
-class CombatAreaDamageAction(BaseModel):
+class CombatAreaDamageAction(AreaGeometry):
     id: str = Field(min_length=1, max_length=80)
     name: str = Field(min_length=1, max_length=120)
-    shape: Literal["line", "cone"]
-    length_ft: float = Field(gt=0, le=300)
-    width_ft: float = Field(default=5, gt=0, le=300)
+    range_ft: float = Field(default=0,ge=0,le=1000)
     save_ability: Literal["str", "dex", "con", "int", "wis", "cha"]
     save_dc: int = Field(ge=1, le=40)
     damage_dice: str = Field(min_length=1, max_length=16)
@@ -557,6 +679,7 @@ class AddCombatEnemyRequest(BaseModel):
     attack_advantage_ally_radius_ft: float = Field(default=0, ge=0, le=300)
     ally_hit_damage: CombatAllyDamage | None = None
     surprise_damage_dice: str | None = Field(default=None, max_length=16)
+    inorganic: bool = False
     creature_type: str = Field(default="", max_length=80)
     size: str = Field(default="medium", max_length=60)
     free_hand: bool = False
@@ -564,6 +687,7 @@ class AddCombatEnemyRequest(BaseModel):
     acrobatics_modifier: int | None = Field(default=None, ge=-20, le=30)
     attacks: list[dict[str, Any]] | None = None
     abilities: dict[str, Any] | None = None
+    spell_slots: list[CombatSpellSlot] = Field(default_factory=list,max_length=9)
     spells: list[dict[str, Any]] | None = None
     d20_rerolls: list[CombatD20Reroll] = Field(default_factory=list, max_length=10)
     zero_hp_guards: list[CombatZeroHpGuard] = Field(default_factory=list, max_length=10)
@@ -1284,6 +1408,17 @@ def create_gm_router(*, get_db) -> APIRouter:
                 rows.append({"level": int(match[1]), "total": total, "remaining": max(0, total - filled)})
         return safe_spell_slots(rows)
 
+    # name, catalog slug, spell level, range, geometry, size, dice, type, save, classes, extra effects
+    area_cards = (
+        ("Огненные ладони","burning-hands",1,15,"cone",15,"3d6","fire","dex",{"wizard","sorcerer"},{}),
+        ("Волна грома","thunderwave",1,15,"cube",15,"2d8","thunder","con",{"wizard","sorcerer","bard","druid"},
+         {"push_on_failed_save_ft":10}),
+        ("Дребезги","shatter",2,60,"circle",10,"3d8","thunder","con",{"wizard","sorcerer","bard","warlock"},
+         {"disadvantage_inorganic":True}),
+        ("Огненный шар","fireball",3,150,"circle",20,"8d6","fire","dex",{"wizard","sorcerer"},{}),
+        ("Молния","lightning-bolt",3,100,"line",100,"8d6","lightning","dex",{"wizard","sorcerer"},{}),
+    )
+
     def character_shared_spells(root: dict, character: Character | None, class_name: str, life_domain: bool,
                                 level: int, subclass: str) -> list[dict]:
         raw = root.get("spells")
@@ -1314,6 +1449,46 @@ def create_gm_router(*, get_db) -> APIRouter:
                 for row in (raw if isinstance(raw, list) else []) if isinstance(row, dict)
             )
 
+        caster = {"волшебник":"wizard","чародей":"sorcerer","бард":"bard","друид":"druid","колдун":"warlock"}.get(class_key,class_key)
+        cards = [c for source in (raw,root.get("spellCards"),root.get("spellsCards"))
+                 if isinstance(source,list) for c in source if isinstance(c,dict)]
+        for title,slug,circle,distance,shape,size,dice,kind,save,classes,extra in area_cards:
+            if caster not in classes:
+                continue
+            labels = {title.casefold(),"spell-"+slug,slug.replace("-"," ")}
+            matching = [c for c in cards if any(str(unwrap_lss_value(c.get(field))).strip().casefold() in labels
+                        for field in ("catalog_id","id","name","title","ru_name","en_name"))]
+            if not matching:
+                continue
+            spells = [s for s in spells if s["name"].strip().casefold() not in labels]
+            if caster in {"wizard","druid"} and not any(
+                    unwrap_lss_value(c.get("prepared",c.get("isPrepared")),False) in (True,1,"true") for c in matching):
+                continue
+            stat = {"wizard":"int","druid":"wis"}.get(caster,"cha")
+            spells.append(CombatSimpleSpell(
+                extra_dice_per_level=1, name=title,mode="save",level=circle,range_ft=distance,damage_dice=dice,damage_type=kind,
+                area=AreaGeometry(shape=shape,length_ft=size,width_ft=5),save_ability=save,half_on_save=True,
+                save_dc=10+(min(20,level)-1)//4+character_ability_modifier(root,character,stat),**extra,
+            ).model_dump())
+        magic_class = {"жрец":"cleric","паладин":"paladin","изобретатель":"artificer"}.get(caster,caster)
+        for title,slug,mode,reach in (("Контрзаклинание","counterspell","counter",60),
+                                      ("Рассеивание магии","dispel-magic","dispel",120)):
+            labels = {title.casefold(),"spell-"+slug,slug.replace("-"," ")}
+            eligible = {"wizard","sorcerer","warlock"}
+            if mode=="dispel":
+                eligible.update({"cleric","bard","druid","paladin","artificer"})
+            if magic_class not in eligible:
+                continue
+            known = magic_class in {"bard","sorcerer","warlock"}
+            if not any(any(str(unwrap_lss_value(c.get(k))).strip().casefold() in labels
+                           for k in ("catalog_id","id","name","title","ru_name","en_name"))
+                       and (known or unwrap_lss_value(c.get("prepared",c.get("isPrepared")),False) in (True,1,"true"))
+                       for c in cards):
+                continue
+            stat = "int" if magic_class in {"wizard","artificer"} else "wis" if magic_class in {"cleric","druid"} else "cha"
+            spells = [s for s in spells if s["name"].strip().casefold() not in labels]
+            spells.append(CombatSimpleSpell(name=title,mode=mode,level=3,range_ft=reach,casting_stat=stat,
+                cost="reaction" if mode=="counter" else "action",effect_allies_only=False).model_dump())
         longstrider_labels = {"скороход", "длинноход", "longstrider", "spell-longstrider"}
         longstrider_known = class_key in {"ranger", "следопыт", "bard", "бард"}
         if (longstrider_known or class_key in {"wizard", "волшебник", "druid", "друид", "artificer", "изобретатель"}) and has_spell_card(
@@ -1345,7 +1520,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                     blocks_projectile_tag="magic_missile",
                 )),
                 ({"волшебная стрела", "magic missile", "spell-magic-missile"}, CombatSimpleSpell(
-                    name="Волшебная стрела", mode="projectiles", level=1, range_ft=120,
+                    extra_targets_per_level=1, name="Волшебная стрела", mode="projectiles", level=1, range_ft=120,
                     target_limit=3, damage_dice="1d4+1", damage_type="force", projectile_tag="magic_missile",
                 )),
             ):
@@ -1363,7 +1538,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             spells = [row for row in spells if row["name"].strip().lower() not in hold_labels]
             hold_modifier = character_ability_modifier(root, character, "cha" if oath_spell else hold_stat)
             spells.append(CombatSimpleSpell(
-                name="Удержание личности", mode="save", level=2, range_ft=60,
+                extra_targets_per_level=1, target_spacing_ft=30, name="Удержание личности", mode="save", level=2, range_ft=60,
                 concentration=True, duration_rounds=10, save_ability="wis", save_condition="paralyzed",
                 save_dc=8 + 2 + (min(20, level) - 1) // 4 + hold_modifier, repeat_save_end_turn=True,
                 target_creature_types=["humanoid", "гуманоид"],
@@ -1398,7 +1573,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             spells = [row for row in spells if row["name"].strip().lower() not in aid_labels]
             spells.append(CombatSimpleSpell(
                 name="Подмога", mode="effect", level=2, range_ft=30, duration_rounds=4800,
-                hp_max_bonus=5, target_limit=3, effect_allies_only=False,
+                hp_max_bonus=5, extra_hp_per_level=5, target_limit=3, effect_allies_only=False,
             ).model_dump())
         thunderous_labels = {"громовая кара", "thunderous smite", "spell-thunderous-smite"}
         if class_key in {"paladin", "паладин"} and has_spell_card(thunderous_labels):
@@ -1414,7 +1589,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         if class_key in {"cleric", "жрец"} and has_spell_card(guiding_labels):
             spells = [row for row in spells if row["name"].strip().lower() not in guiding_labels]
             spells.append(CombatSimpleSpell(
-                name="Направляющий снаряд", mode="attack", level=1, range_ft=120,
+                extra_dice_per_level=1, name="Направляющий снаряд", mode="attack", level=1, range_ft=120,
                 attack_bonus=2 + (min(20, level) - 1) // 4 + modifier, damage_dice="4d6", damage_type="radiant",
                 duration_rounds=1, next_attack_advantage=True,
             ).model_dump())
@@ -1427,20 +1602,20 @@ def create_gm_router(*, get_db) -> APIRouter:
             if automatic or has_spell_card(labels, known=class_key in {"bard", "бард"}):
                 spells = [row for row in spells if row["name"].strip().lower() not in labels]
                 spells.append(CombatSimpleSpell(
-                    name=name, mode="heal", level=1, range_ft=reach, cost=cost,
+                    extra_dice_per_level=1, name=name, mode="heal", level=1, range_ft=reach, cost=cost,
                     damage_dice=f"1d{sides}{modifier:+d}",
                 ).model_dump())
         if life_domain or has_spell_card(bless_labels):
             spells = [row for row in spells if row["name"].strip().lower() not in bless_labels]
             spells.append(CombatSimpleSpell(
-                name="Благословение", mode="roll_buff", level=1, range_ft=30,
+                extra_targets_per_level=1, name="Благословение", mode="roll_buff", level=1, range_ft=30,
                 concentration=True, duration_rounds=10, roll_bonus_die=4, target_limit=3,
             ).model_dump())
         if vengeance or (class_key in {"cleric", "жрец", "bard", "бард"} and
                          has_spell_card(bane_labels, known=class_key in {"bard", "бард"})):
             spells = [row for row in spells if row["name"].strip().lower() not in bane_labels]
             spells.append(CombatSimpleSpell(
-                name="Порча", mode="roll_buff", level=1, range_ft=30, roll_modifier_sign=-1,
+                extra_targets_per_level=1, name="Порча", mode="roll_buff", level=1, range_ft=30, roll_modifier_sign=-1,
                 concentration=True, duration_rounds=10, roll_bonus_die=4, target_limit=3,
                 save_ability="cha", save_dc=max(1, min(40, 10 + (min(20, level) - 1) // 4 + modifier)),
             ).model_dump())
@@ -1630,10 +1805,12 @@ def create_gm_router(*, get_db) -> APIRouter:
             "medicine_modifier": coerce_int(row.get("medicine_modifier"), 0),
             "athletics_modifier": read_combat_skill(row, "athletics", "str"),
             "acrobatics_modifier": read_combat_skill(row, "acrobatics", "dex"),
+            "sheet_ac_base": row.get("sheet_ac_base"),
             "free_hand": row.get("free_hand") is True,
             "death_successes": max(0, min(3, coerce_int(row.get("death_successes"), 0))),
             "death_failures": max(0, min(3, coerce_int(row.get("death_failures"), 0))),
             "last_death_roll": row.get("last_death_roll") if isinstance(row.get("last_death_roll"), int) else None,
+            "inorganic": row.get("inorganic") is True,
             "creature_type": str(row.get("creature_type") or "").strip().lower(),
             "class_actions": normalized_class_actions(row.get("class_actions")),
             "scene_state": row.get("scene_state") if isinstance(row.get("scene_state"), dict) else None,
@@ -1709,6 +1886,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             if projected is not None and row["entry_id"] not in projected["visible_ids"]:
                 continue
             normalized = normalize_combat_entry(row, index)
+            normalized.pop("sheet_ac_base", None)
             membership = membership_map.get(int(normalized.get("membership_id") or 0))
             if "grappled" in combat_conditions(row) and "grappled" not in normalized["condition_keys"]:
                 normalized["condition_keys"].append("grappled")
@@ -1865,8 +2043,20 @@ def create_gm_router(*, get_db) -> APIRouter:
             "trap_events": [event for event in raw.get("trap_events", [])
                             if can_manage or viewer and viewer["entry_id"] == event["actor_id"]],
             **({"door_keys": door_key_choices(entry)} if can_manage and grid else {}),
+            "loot_options": loot_view(raw,grid,entries,entries[active_index],can_manage)
+                if entries and raw.get("active") and grid.get("opportunity_attacks")
+                and (can_manage or entries[active_index] is viewer) and pack_character(entry,entries[active_index]) else [],
+            **({"loot_list": {key: pile_summary(data["items"]) for key,data in raw.get("enemy_loot",{}).items()}}
+               if can_manage else {}),
+            "zones": zone_view(raw,grid,viewer,can_manage),
+            "chests": chest_view(entry,raw,grid,viewer,can_manage,entries[active_index] if entries and raw.get("active") else None),
+            "ground_items": ground_view(raw.get("ground_items", []), grid, viewer, can_manage),
+            **({"item_uses": ITEM_USES, "periodic_rules": PERIODIC_RULES} if can_manage else {}),
             "pack": pack_options(entry, grid, entries, entries[active_index], viewer, can_manage)
                 if entries and raw.get("active") and grid.get("opportunity_attacks") else {},
+            "pickup_ids": [i["id"] for i in ground_view(raw.get("ground_items", []), grid, entries[active_index], False, True)]
+                if entries and raw.get("active") and (can_manage or entries[active_index] is viewer)
+                and pack_character(entry,entries[active_index]) else [],
             "door_options": door_actions(entry, grid, entries[active_index])
                 if entries and raw.get("active") and (can_manage or entries[active_index] is viewer) else [],
             "disarm_options": list(known_traps(grid, entries[active_index], adjacent=True))
@@ -1938,6 +2128,10 @@ def create_gm_router(*, get_db) -> APIRouter:
         if pending_defense and not allow_pending_defense:
             raise HTTPException(status_code=409, detail="Сначала заверши выбор защитной реакции")
         combat = {
+            "enemy_loot": raw.get("enemy_loot", {}),
+            "zones": raw.get("zones",[]),
+            "chests": raw.get("chests", {}),
+            "ground_items": list(raw.get("ground_items", [])),
             "trap_events": [],
             "ability_check": raw.get("ability_check"),
             "pending_defense": pending_defense,
@@ -2825,6 +3019,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                         "medicine_modifier": snapshot["medicine_modifier"],
                         "athletics_modifier": snapshot["athletics_modifier"],
                         "acrobatics_modifier": snapshot["acrobatics_modifier"],
+                        "sheet_ac_base": existing.get("sheet_ac_base") if existing else snapshot["ac"],
                         "free_hand": snapshot["free_hand"],
                         "stealth_modifier": snapshot["stealth_modifier"],
                         "passive_perception": snapshot["passive_perception"],
@@ -2913,6 +3108,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                                            "movement_remaining": speed}
             entries = prepared
             combat["round"] = 1
+            combat["zones"] = []
             combat["turn_index"] = 0
 
         entries.sort(key=lambda row: (-coerce_int(row.get("initiative"), 0), row.get("name", "")))
@@ -2955,6 +3151,13 @@ def create_gm_router(*, get_db) -> APIRouter:
                               blocks_vision=True, blocks_movement=True, height=1000))
         return walls
 
+    def new_pack_item(payload):
+        item = dict(instance_id="gm-"+uuid4().hex,name=payload.name.strip(),quantity=payload.quantity or 1,
+                    equipped=False,attuned=False,custom=True,slot="inventory",automation_approved=False)
+        if payload.use_id:
+            item["use_id"] = payload.use_id
+        return item
+
     def carried_items(root):
         items = root.get("inventory")
         for item in items if isinstance(items, list) else []:
@@ -2972,6 +3175,35 @@ def create_gm_router(*, get_db) -> APIRouter:
         return (isinstance(item.get("instance_id"), str) and 0 < len(item["instance_id"]) <= 256
                 and not item.get("equipped") and not item.get("attuned"))
 
+    def ground_view(piles, grid, actor, manage, nearby=False):
+        result = []
+        if not grid or not manage and (not actor or not actor["scene_state"]):
+            return result
+        for pile in piles:
+            point = pile["point"]
+            if not manage and not point_is_visible(grid, actor, point):
+                continue
+            if nearby and not any(combat_distance(pos,point)<=5 and visible_from(grid,actor,pos,point)
+                    and not any(wall_crosses_sight(w,pos,point,flag="blocks_movement") for w in effective_walls(grid))
+                    for pos in occupied_points(grid,actor)):
+                continue
+            item = pile["item"]
+            result.append({"id":pile["id"], "x":point["x"], "y":point["y"],
+                           "name":str(item.get("name") or "Предмет"), "quantity":coerce_int(item.get("quantity",1),1)})
+        return result
+
+    def split_stack(item, quantity):
+        count = coerce_int(item.get("quantity",1),0)
+        amount = count if quantity is None else quantity
+        if not 0 < amount <= count:
+            raise HTTPException(status_code=422,detail="Проверь количество в стопке")
+        if amount == count:
+            return item, None
+        if item.get("charges_max") or item.get("charges_current"):
+            raise HTTPException(status_code=422,detail="Предметы с зарядами передаются целиком")
+        return ({**item,"instance_id":"split-"+uuid4().hex,"quantity":amount},
+                {**item,"quantity":count-amount})
+
     def pack_options(table, grid, entries, actor, viewer, manage):
         result = {}
         if manage:
@@ -2988,7 +3220,36 @@ def create_gm_router(*, get_db) -> APIRouter:
                                      for a in occupied_points(grid,actor) for b in occupied_points(grid,row))]
         result["items"] = [{"id":i["instance_id"], "name":str(i.get("name") or "Предмет") + " ×" + str(i.get("quantity",1))}
                            for i in carried_items(get_character_lss_root(char)) if transferable(i)]
+        result["uses"] = []
+        for item in carried_items(get_character_lss_root(char)):
+            use = ITEM_USES.get(str(item.get("use_id")))
+            if not use or not transferable(item):
+                continue
+            targets = [{"id":row["entry_id"],"name":row["name"]} for row in entries
+                       if item_target(grid,actor,row,use)]
+            result["uses"].append({"id":item["instance_id"],"name":str(item.get("name") or "Предмет"),
+                                   "quantity":coerce_int(item.get("quantity",1),1),"targets":targets,**use})
         return result
+
+    def item_target(grid,actor,row,use):
+        if not row or row["entry_type"]!="member" or not row["scene_state"] or not actor["scene_state"]:
+            return False
+        if is_dead_for_healing(row) or (row["hp_current"]<=0 and use["effect"]!="heal"):
+            return False
+        if use["effect"]=="cleanse" and use["condition"] not in combat_conditions(row):
+            return False
+        if use["effect"]=="temp_hp" and row["temp_hp"]>=use["amount"]:
+            return False
+        if use["effect"]=="periodic" and not can_receive_healing(row):
+            return False
+        if use["effect"]=="heal" and (not can_receive_healing(row) or row["hp_current"]>=row["hp_max"]):
+            return False
+        if row is actor:
+            return True
+        return (row["scene_state"].get("visible_to_players") and clearly_sees_combatant(grid,actor,row)
+                and any(combat_distance(a,b)<=use["range_ft"] and visible_from(grid,actor,a,b)
+                        and not any(wall_crosses_sight(w,a,b,flag="blocks_movement") for w in effective_walls(grid))
+                        for a in occupied_points(grid,actor) for b in occupied_points(grid,row)))
 
     def write_pack(char, items):
         data = dict(char.data or {})
@@ -3268,6 +3529,9 @@ def create_gm_router(*, get_db) -> APIRouter:
 
     def trigger_rune(combat, actor, key):
         trap = combat["scene_grid"]["traps"].pop(key)
+        resolve_rune(combat,actor,trap)
+
+    def resolve_rune(combat,actor,trap):
         kind = trap["kind"]
         ability, label = {"fire": ("dex", "Огонь · Ловкость"), "cold": ("con", "Холод · Телосложение")}[kind]
         save = roll_shared_save(actor, ability, trap["save_dc"])
@@ -3275,6 +3539,100 @@ def create_gm_router(*, get_db) -> APIRouter:
         damage = apply_shared_damage(combat, actor, roll // 2 if save["saved"] else roll, kind)
         outcome = "успех" if save["saved"] else "провал"
         map_action_event(combat, actor, f"{label} {save['total']} против {save['dc']} · {outcome} · урон {damage}")
+
+    def apply_periodic_roll(combat,target,effect):
+        count,sides,bonus = normalize_damage_dice(effect["dice"])
+        roll = sum(random.randint(1,sides) for _ in range(count))+bonus
+        if effect.get("healing"):
+            healed = 0
+            if target["hp_current"]>0 and can_receive_healing(target):
+                healed,_ = heal_shared_target(target,roll)
+            outcome = f"+{healed} ОЗ"
+        else:
+            damage = apply_shared_damage(combat,target,roll,effect["damage_type"])
+            outcome = f"урон {damage}"
+        return outcome
+
+    def zone_cells(grid,zone):
+        step = grid["grid_size_ft"]
+        x,y = zone["cell"]
+        r = zone["radius"]
+        origin = {"x":x*step,"y":y*step}
+        level = ground_level(grid,x*step,y*step)
+        walls = effective_walls(grid)
+        for i in range(max(0,x-r),min(int(grid["width"]//step),x+r)+1):
+            for j in range(max(0,y-r),min(int(grid["height"]//step),y+r)+1):
+                point = {"x":i*step,"y":j*step}
+                if ground_level(grid,i*step,j*step)!=level:
+                    continue
+                if not any(wall_crosses_sight(w,origin,point,flag="blocks_movement") for w in walls):
+                    yield (i,j)
+
+    def zone_view(raw,grid,viewer,manage):
+        if not grid or not manage and (not viewer or not viewer["scene_state"]):
+            return []
+        step = grid["grid_size_ft"]
+        result = []
+        for zone in raw.get("zones",[]):
+            cells = [(x,y) for x,y in zone_cells(grid,zone) if manage or
+                     point_is_visible(grid,viewer,{"x":x*step,"y":y*step})]
+            if cells:
+                remaining = max(1,zone["expires"][0]-raw["round"]+int(raw["turn_index"]<zone["expires"][1]))
+                result.append(dict(kind=zone["kind"],cells=cells,remaining=remaining,
+                                   **({"center":zone["cell"]} if manage else {})))
+        return result
+
+    def apply_zones(combat,actor,previous=None):
+        grid = combat["scene_grid"]
+        if not combat.get("zones") or not actor["scene_state"]:
+            return
+        step = grid["grid_size_ft"]
+        def footprint(pos):
+            return {(round(p["x"]/step),round(p["y"]/step)) for p in occupied_points(grid,{**actor,"scene_state":pos})
+                    if p.get("z",0)==ground_level(grid,p["x"],p["y"])}
+        old = footprint(previous) if previous else set()
+        now = footprint(actor["scene_state"])
+        for zone in sorted(combat["zones"],key=lambda z:bool(ZONE_RULES[z["kind"]].get("healing"))):
+            if actor["entry_id"] in zone["affected"] or is_dead_for_healing(actor):
+                continue
+            cells = set(zone_cells(grid,zone))
+            if old & cells or not now & cells:
+                continue
+            zone["affected"].append(actor["entry_id"])
+            effect = ZONE_RULES[zone["kind"]]
+            outcome = apply_periodic_roll(combat,actor,effect)
+            map_action_event(combat,actor,f"{actor['name']} · {effect['name']} · {outcome}")
+
+    @router.post("/gm/tables/{table_id}/combat/zone")
+    def manage_zone(table_id:int,payload:ZoneRequest,current_user:User=Depends(get_current_active_user),
+                    db:Session=Depends(get_db)):
+        table = require_table_gm_access(db,table_id,current_user)
+        _,combat = mutate_combat_state(db,table,expected_revision=payload.expected_revision,preserve_flurry=True)
+        grid = combat["scene_grid"] or {}
+        if not combat["active"] or not grid.get("opportunity_attacks"):
+            raise HTTPException(status_code=422,detail="Нужен общий бой")
+        x,y = payload.cell
+        step = grid["grid_size_ft"]
+        if min(x,y)<0 or x*step>grid["width"] or y*step>grid["height"]:
+            raise HTTPException(status_code=422,detail="За пределами карты")
+        zones = combat["zones"]
+        existing = next((z for z in zones if tuple(z["cell"])==payload.cell),None)
+        if payload.kind=="remove":
+            if not existing:
+                raise HTTPException(status_code=422,detail="Выбери центр зоны")
+            zones.remove(existing)
+        else:
+            if existing or len(zones)>=50:
+                raise HTTPException(status_code=422,detail="Выбери свободный центр зоны")
+            zones.append(dict(cell=payload.cell,kind=payload.kind,radius=payload.radius,affected=[],
+                              expires=[combat["round"]+payload.rounds,combat["turn_index"]]))
+        flag_modified(table,"settings")
+        db.commit()
+        return serialize_combat(table,viewer_user_id=current_user.id,can_manage=True)
+
+    def check_map_entry(combat, actor, previous):
+        check_rune_entry(combat,actor,previous)
+        apply_zones(combat,actor,previous)
 
     def check_rune_entry(combat, actor, previous):
         grid = combat["scene_grid"]
@@ -3525,6 +3883,12 @@ def create_gm_router(*, get_db) -> APIRouter:
             spell = CombatSimpleSpell.model_validate(raw)
         except ValueError:
             return None
+        if spell.mode in {"counter","dispel"}:
+            cost = "reaction" if spell.mode=="counter" else "action"
+            return (spell,None) if spell.prepared and spell.cost==cost and spell.level>=3 and not spell.area and not spell.ground_square_ft else None
+        if spell.area and (spell.mode!="save" or spell.duration_rounds or spell.ground_square_ft
+                           or spell.save_condition or spell.concentration or spell.melee_hit_rider):
+            return None
         if spell.ground_square_ft and not (spell.concentration and spell.save_condition and not spell.damage_dice):
             return None
         if spell.save_condition:
@@ -3568,6 +3932,48 @@ def create_gm_router(*, get_db) -> APIRouter:
             kind = "humanoid"
         return kind in allowed
 
+    def scale_spell(spell,level):
+        delta = level-spell.level
+        if delta<0 or (not spell.level and level):
+            raise HTTPException(status_code=422,detail="Недопустимый круг ячейки")
+        if not delta:
+            return spell
+        changes = {"level":level}
+        if spell.extra_dice_per_level:
+            dice = normalize_damage_dice(spell.damage_dice)
+            if not dice or dice[0]+delta*spell.extra_dice_per_level>20:
+                raise HTTPException(status_code=422,detail="Неверная формула повышения круга")
+            n,sides,bonus = dice
+            changes["damage_dice"] = f"{n+delta*spell.extra_dice_per_level}d{sides}" + (f"{bonus:+d}" if bonus else "")
+        changes["target_limit"] = min(20,spell.target_limit+delta*spell.extra_targets_per_level)
+        changes["hp_max_bonus"] = min(500,spell.hp_max_bonus+delta*spell.extra_hp_per_level)
+        return spell.model_copy(update=changes)
+
+    def cast_variant(actor,selected,requested):
+        base,_ = selected
+        level = base.level if requested is None else requested
+        spell = scale_spell(base,level)
+        slot = find_spell_slot(actor,level)
+        if level and (not slot or not slot["remaining"]):
+            raise HTTPException(status_code=422,detail="Нет ячеек выбранного круга")
+        return spell,normalize_damage_dice(spell.damage_dice)
+
+    def slot_options(entry,spell):
+        if not spell.level:
+            return []
+        rows = []
+        for slot in sorted(entry["spell_slots"],key=lambda r:r["level"]):
+            if slot["level"]<spell.level or not slot["remaining"]:
+                continue
+            try:
+                scaled = scale_spell(spell,slot["level"])
+            except HTTPException:
+                continue
+            rows.append(dict(level=scaled.level,remaining=slot["remaining"],dice=scaled.damage_dice,
+                             target_limit=scaled.target_limit,hp_max_bonus=scaled.hp_max_bonus,
+                             life_bonus=2+scaled.level if entry["life_domain"] and scaled.mode=="heal" else 0))
+        return rows
+
     def shared_spell_options(entry: dict, entries: list[dict], visible_ids: set[str]) -> list[dict]:
         options = []
         for index, raw in enumerate(entry["spells"]):
@@ -3578,12 +3984,13 @@ def create_gm_router(*, get_db) -> APIRouter:
             if spell.cost == "reaction":
                 continue
             slot = find_spell_slot(entry, spell.level)
-            options.append({"index": index, "name": spell.name,
+            options.append({"index": index, "name": spell.name, "slots":slot_options(entry,spell),
                             "cover_applies": "ac" if spell.mode == "attack" else "dex" if spell.mode == "save" and spell.save_ability == "dex" else None, "level": spell.level, "range_ft": spell.range_ft,
                             "remaining": slot["remaining"] if slot else 0, "mode": spell.mode,
                             "cost": spell.cost, "target_limit": spell.target_limit, "effect_allies_only": spell.effect_allies_only,
                             "self_only": bool(spell.melee_hit_rider), "allow_downed": bool(spell.hp_max_bonus),
                             "ground_square_ft": spell.ground_square_ft,
+                            "area": spell.area.model_dump() if spell.area else None,
                             **({"eligible_target_ids": [row["entry_id"] for row in entries if row["entry_id"] in visible_ids
                                                         and creature_type_matches(row, spell.target_creature_types)]}
                                if spell.target_creature_types else {}), "available": spell_action_available(entry.get("turn_resources") or {}, spell)})
@@ -3756,7 +4163,7 @@ def create_gm_router(*, get_db) -> APIRouter:
     def combat_conditions(entry: dict) -> set[str]:
         conditions = set(entry["condition_keys"])
         conditions.update(effect["condition"] for effect in entry["debuffs"]
-                          if isinstance(effect, dict) and effect.get("mechanic") == "timed_condition")
+                          if isinstance(effect, dict) and effect.get("mechanic") in {"timed_condition","periodic"} and effect.get("condition"))
         if any(isinstance(effect, dict) and effect.get("mechanic") == "grapple" for effect in entry["debuffs"]):
             conditions.add("grappled")
         return conditions
@@ -3958,6 +4365,9 @@ def create_gm_router(*, get_db) -> APIRouter:
                 entry[key] = remaining
             reconcile_hp_max_bonus(combat, entry, previous_bonus)
             clear_invalid_dodge(entry)
+        clear_finished_concentration(combat)
+
+    def clear_finished_concentration(combat):
         active_casts = {effect.get("cast_id") for entry in combat["entries"]
                         for effect in entry["buffs"] + entry["debuffs"] if isinstance(effect, dict)}
         for entry in combat["entries"]:
@@ -4017,7 +4427,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         target[effect_bucket].append({
             "id": uuid4().hex, "cast_id": cast_id, "name": spell.name,
             "source_entry_id": actor["entry_id"], "target_entry_id": target["entry_id"],
-            **mechanic,
+            **mechanic, "magic_level":spell.level,
             "duration_value": spell.duration_rounds, "remaining_rounds": spell.duration_rounds,
             ("expires_after" if spell.next_attack_advantage else "expires_at"):
                 expires_at or [combat["round"] + spell.duration_rounds, combat["turn_index"]],
@@ -4066,6 +4476,8 @@ def create_gm_router(*, get_db) -> APIRouter:
             damage = 0
         elif kind:
             resistant, vulnerable = kind in target["resistances"], kind in target["vulnerabilities"]
+            resistant = resistant or any(isinstance(buff,dict) and buff.get("mechanic")=="resistance"
+                                         and buff.get("damage_type")==kind for buff in target["buffs"])
             if resistant and not vulnerable:
                 damage //= 2
             elif vulnerable and not resistant:
@@ -4259,7 +4671,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         if dragged and grapple_from(dragged, entry["entry_id"]).get("drag", True):
             previous_drag = dragged["scene_state"]
             dragged["scene_state"] = drag_destination(dragged, position, x, y)
-            check_rune_entry(combat, dragged, previous_drag)
+            check_map_entry(combat, dragged, previous_drag)
         resources["run_up_ft"] = 0 if jump or climb or water else min(10, resources.get("run_up_ft", 0) + distance)
         entry["scene_state"] = {**position, "x": x, "y": y, "z": position["z"] + rise, "detected_by": []}
         if not climb:
@@ -4273,7 +4685,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 combat, type="check", event_type="check", actor_name=entry["name"], entry_id=entry["entry_id"],
                 roll_total=total, visibility="gm_only", text=f"{entry['name']}: Акробатика при приземлении, {total} против Сл 10{reroll_text(dice)}",
             )
-        check_rune_entry(combat, entry, position)
+        check_map_entry(combat, entry, position)
         sync_carried_lights(combat)
         for combatant in combat["entries"]:
             update_stealth_detection(combat, combatant)
@@ -4288,10 +4700,116 @@ def create_gm_router(*, get_db) -> APIRouter:
             visibility="gm_only", text=f"{entry['name']}: {'лазание' if climb else 'прыжок' if jump else 'шаг'}, расход {cost:g} фт., осталось {remaining:g} фт.",
         )
 
+    def equipment_preview(db, table, combat, entry_id, *, lock=False):
+        actor = find_combat_entry(combat, entry_id=entry_id)
+        character = pack_character(table, actor)
+        if not combat.get("active") or not character:
+            raise HTTPException(status_code=409, detail="Проверь бой и выбранного персонажа")
+        db.refresh(character, attribute_names=["data", "user_id"], with_for_update=lock)
+        if character.user_id != actor["user_id"]:
+            raise HTTPException(status_code=409, detail="Изменился владелец персонажа")
+        root = get_character_lss_root(character)
+        vitality = root.get("vitality")
+        value = unwrap_lss_value(vitality.get("ac")) if isinstance(vitality, dict) else None
+        sheet_ac = coerce_int(value or root.get("ac"), 0)
+        if sheet_ac <= 0:
+            raise HTTPException(status_code=422, detail="Сначала сохрани КД в ЛСС")
+        base = actor.get("sheet_ac_base")
+        # Carry forward the GM adjustment. Legacy encounters lack a baseline.
+        updated = actor["ac"] if base is None else actor["ac"] + sheet_ac - base
+        if updated < 0:
+            raise HTTPException(status_code=409, detail="Проверь ручную поправку КД")
+        return actor, dict(expected_revision=combat["revision"], sheet_ac=sheet_ac,
+                           free_hand=character_has_free_hand(root), ac=updated, legacy=base is None)
+
+    @router.get("/gm/tables/{table_id}/combat/equipment/{entry_id}")
+    def preview_equipment(table_id: int, entry_id: str, current_user: User = Depends(get_current_active_user),
+                          db: Session = Depends(get_db)):
+        table = require_table_gm_access(db, table_id, current_user)
+        combat = (table.settings or {}).get("combat") or {}
+        if not combat.get("active"):
+            raise HTTPException(status_code=409, detail="Бой не активен")
+        _, preview = equipment_preview(db, table, combat, entry_id)
+        return preview
+
+    @router.post("/gm/tables/{table_id}/combat/equipment/{entry_id}")
+    def sync_equipment(table_id: int, entry_id: str, payload: EquipmentSyncRequest,
+                       current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+        table = require_table_gm_access(db, table_id, current_user)
+        _, combat = mutate_combat_state(db, table, expected_revision=payload.expected_revision, preserve_flurry=True)
+        actor, preview = equipment_preview(db, table, combat, entry_id, lock=True)
+        if payload.sheet_ac != preview["sheet_ac"] or payload.free_hand != preview["free_hand"]:
+            raise HTTPException(status_code=409, detail="Лист изменился, повтори сверку")
+        if not preview["free_hand"] and any(grapple_from(row, entry_id) for row in combat["entries"]):
+            raise HTTPException(status_code=409, detail="Сначала отпусти захваченную цель")
+        before = actor["ac"]
+        if before == preview["ac"] and actor["free_hand"] == preview["free_hand"]:
+            raise HTTPException(status_code=409, detail="Изменений нет")
+        actor["ac"] = preview["ac"]
+        if not preview["legacy"]:
+            actor["sheet_ac_base"] = preview["sheet_ac"]
+        actor["free_hand"] = preview["free_hand"]
+        for action in actor["class_actions"]:
+            if action.get("id") == "deflect_missiles":
+                action["catch_projectile"] = actor["free_hand"]
+        hand = "есть свободная рука" if actor["free_hand"] else "обе руки заняты"
+        map_action_event(combat, actor, f"Мастер сверил ЛСС · КД {before} → {actor['ac']} · {hand}")
+        flag_modified(table, "settings")
+        db.commit()
+        return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage_combat(table, current_user))
+
     @router.get("/gm/tables/{table_id}/combat")
     def get_shared_combat(table_id: int, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
         table = require_table_membership_access(db, table_id, current_user)
         return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage_combat(table, current_user))
+
+    def set_periodic(target,rule,phase,ticks,dc,remove=False):
+        spec = PERIODIC_RULES[rule]
+        bucket = "buffs" if spec.get("healing") else "debuffs"
+        target[bucket] = [e for e in target[bucket] if not (
+            isinstance(e,dict) and e.get("mechanic")=="periodic" and e.get("rule")==rule)]
+        if remove:
+            return
+        if is_dead_for_healing(target) or (spec.get("healing") and not can_receive_healing(target)):
+            raise HTTPException(status_code=422,detail="Эффект недоступен для этой цели")
+        target[bucket].append(dict(id=uuid4().hex,mechanic="periodic",rule=rule,phase=phase,
+            target_entry_id=target["entry_id"],visibility="public",duration_value=ticks,remaining_rounds=ticks,
+            save_dc=dc if spec.get("ability") else None,**spec))
+
+    def resolve_periodic(combat,target,phase):
+        # Resolve damage first, then regeneration. Each effect counts target turns only.
+        for bucket in ("debuffs","buffs"):
+            for effect in list(target[bucket]):
+                if (not isinstance(effect,dict) or effect.get("mechanic")!="periodic"
+                        or effect.get("phase")!=phase or effect not in target[bucket]):
+                    continue
+                if is_dead_for_healing(target):
+                    target[bucket].remove(effect)
+                    continue
+                outcome = apply_periodic_roll(combat,target,effect)
+                effect["remaining_rounds"] -= 1
+                if effect["remaining_rounds"] and effect.get("save_dc") and not is_dead_for_healing(target):
+                    save = roll_shared_save(target,effect["ability"],effect["save_dc"])
+                    outcome += f" · спасбросок {save['total']} против {save['dc']}"
+                    if save["saved"]:
+                        effect["remaining_rounds"]=0
+                if not effect["remaining_rounds"] or is_dead_for_healing(target):
+                    if effect in target[bucket]:
+                        target[bucket].remove(effect)
+                    outcome += " · эффект завершён"
+                map_action_event(combat,target,f"{effect['name']} · {outcome}")
+
+    @router.post("/gm/tables/{table_id}/combat/periodic")
+    def manage_periodic(table_id:int,payload:PeriodicRequest,current_user:User=Depends(get_current_active_user),
+                        db:Session=Depends(get_db)):
+        table = require_table_gm_access(db,table_id,current_user)
+        _,combat = mutate_combat_state(db,table,expected_revision=payload.expected_revision,preserve_flurry=True)
+        target = find_combat_entry(combat,entry_id=payload.target_entry_id)
+        if not target or not combat["active"] or not (combat["scene_grid"] or {}).get("opportunity_attacks"):
+            raise HTTPException(status_code=422,detail="Нужен участник общего боя")
+        set_periodic(target,payload.rule,payload.phase,payload.ticks,payload.dc,payload.remove)
+        db.commit()
+        return serialize_combat(table,viewer_user_id=current_user.id,can_manage=True)
 
     @router.post("/gm/tables/{table_id}/combat/turn")
     def advance_shared_turn(
@@ -4306,9 +4824,15 @@ def create_gm_router(*, get_db) -> APIRouter:
             raise HTTPException(status_code=422, detail="Нет активного общего боя")
         if not can_manage and not user_controls_combatant(table, current_user.id, entries[index]):
             raise HTTPException(status_code=403, detail="Завершить ход может его владелец")
+        resolve_periodic(combat,entries[index],"end")
         next_index = next((index + offset for offset in range(1, len(entries) + 1)
                            if (entries[(index + offset) % len(entries)]["hp_current"] > 0
                                or needs_death_save(entries[(index + offset) % len(entries)]))), None)
+        if next_index is None and combat.get("trap_events"):
+            # Retain the final end-of-turn damage even if nobody can take a turn.
+            combat["active"] = False
+            db.commit()
+            return serialize_combat(table,viewer_user_id=current_user.id,can_manage=can_manage)
         if next_index is None:
             raise HTTPException(status_code=422, detail="Нет участников, способных продолжать бой")
         resolve_end_turn_condition_saves(combat, entries[index])
@@ -4327,6 +4851,12 @@ def create_gm_router(*, get_db) -> APIRouter:
                 "movement_remaining": total,
             }
         build_turn_log_entry(combat)
+        clock = [combat["round"],combat["turn_index"]]
+        combat["zones"] = [z for z in combat["zones"] if clock < z["expires"]]
+        for zone in combat["zones"]:
+            zone["affected"] = []
+        apply_zones(combat,upcoming)
+        resolve_periodic(combat,upcoming,"start")
         if needs_death_save(upcoming):
             roll_death_save(combat, upcoming)
         db.commit()
@@ -4436,7 +4966,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             position = {**position, "x": x, "y": y, "z": target["scene_state"]["z"] + rise, "detected_by": []}
             previous = target["scene_state"]
             target["scene_state"] = position
-            check_rune_entry(combat, target, previous)
+            check_map_entry(combat, target, previous)
             moved += step
             if rise < 0 or target["hp_current"] <= 0:
                 break
@@ -4604,8 +5134,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             spell, _ = normalized
             matches_trigger = spell.blocks_projectile_tag == projectile_tag if projectile_tag else bool(spell.ac_bonus)
             if spell.cost == "reaction" and spell.mode == "effect" and matches_trigger and spell.level:
-                slot = find_spell_slot(target, spell.level)
-                if slot and slot["remaining"] > 0:
+                if slot_options(target,spell):
                     combat["pending_defense"] = {"actor_id": actor["entry_id"], "target_id": target["entry_id"],
                                                  "spell": spell.model_dump(), "roll": roll, **context}
                     return True
@@ -4727,8 +5256,120 @@ def create_gm_router(*, get_db) -> APIRouter:
             return {"kind": "projectile_return", "name": pending["item"]["attack"]["name"],
                     "targets": projectile_return_targets(combat, target, pending["rule"]["return_long_range"])}
         spell = pending["spell"]
-        return {"name": spell["name"], "target_name": target["name"], "ac_bonus": spell["ac_bonus"], "level": spell["level"],
+        slots = reaction_slots(target,CombatSimpleSpell.model_validate(spell),pending.get("reserve"))
+        if pending.get("kind")=="counter":
+            return {"kind":"counter","answering":bool(pending.get("parent")),"name":spell["name"],"target_name":target["name"],"slots":slots}
+        return {"slots":slots,"name": spell["name"], "target_name": target["name"], "ac_bonus": spell["ac_bonus"], "level": spell["level"],
                 "incoming_spell": pending["casting"]["name"] if "projectiles" in pending else None}
+
+    def reaction_slots(entry, spell, reserve):
+        slots = slot_options(entry, spell)
+        if reserve and entry["entry_id"] == reserve["actor"]:
+            for slot in slots:
+                if slot["level"] == reserve["level"]:
+                    slot["remaining"] -= 1
+        return [slot for slot in slots if slot["remaining"] > 0]
+
+    def spend_reaction_spell(combat,target,pending,level):
+        spell = CombatSimpleSpell.model_validate(pending["spell"])
+        slots = reaction_slots(target,spell,pending.get("reserve"))
+        if level and not any(slot["level"] == level for slot in slots):
+            raise HTTPException(status_code=422,detail="Ячейка занята или недоступна")
+        if not slots or not target["turn_resources"]["reaction_available"] or reactions_blocked(target):
+            raise HTTPException(status_code=422,detail="Реакция недоступна")
+        spell,_ = cast_variant(target,(spell,None),level or slots[0]["level"])
+        find_spell_slot(target,spell.level)["remaining"]-=1
+        target["turn_resources"]["reaction_available"]=False
+        return spell
+
+    def magic_check(table,actor,spell,level):
+        if level<=spell.level:
+            return True,"автоматически"
+        mode = "disadvantage" if "poisoned" in combat_conditions(actor) else "normal"
+        natural,dice = roll_d20(actor,"check",mode)
+        total = natural + check_modifier(table,actor,spell.casting_stat,None)
+        return total>=10+level,f"{total} против Сл {10+level}{reroll_text(dice)}"
+
+    def offer_counter(combat,actor,spell,payload,manage,decided,parent=None):
+        reserve = parent["reserve"] if parent else dict(actor=actor["entry_id"],level=spell.level)
+        grid = combat["scene_grid"]
+        if not actor["scene_state"]:
+            return False
+        for reactor in combat["entries"]:
+            if (reactor["entry_type"]==actor["entry_type"] or reactor["entry_id"] in decided
+                    or not reactor["scene_state"] or reactor["hp_current"]<=0 or not reactor["turn_resources"]
+                    or not reactor["turn_resources"]["reaction_available"] or reactions_blocked(reactor)
+                    or combat_conditions(reactor) & {"surprised","incapacitated","unconscious","paralyzed","stunned","petrified","dead"}
+                    or (reactor["entry_type"]=="member" and not actor["scene_state"].get("visible_to_players"))):
+                continue
+            for raw in reactor["spells"]:
+                if raw.get("mode")!="counter":
+                    continue
+                selected = normalize_basic_spell(raw)
+                if not selected or not reaction_slots(reactor,selected[0],reserve):
+                    continue
+                line = direct_line(grid,reactor,actor)
+                if not line or line[0]>min(60,selected[0].range_ft) or not clearly_sees_combatant(grid,reactor,actor):
+                    continue
+                combat["pending_defense"] = dict(kind="counter",actor_id=actor["entry_id"],target_id=reactor["entry_id"],
+                    casting=spell.model_dump(),spell=selected[0].model_dump(),request=payload.model_dump(mode="json"),
+                    parent=parent,reserve=reserve,manage=manage,decided=[*decided,reactor["entry_id"]])
+                return True
+        return False
+
+    def dispel_target(table,combat,actor,spell,target):
+        previous = active_hp_max_bonus(target)
+        results = {}
+        for bucket in ("buffs","debuffs"):
+            keep = []
+            for effect in target[bucket]:
+                if not isinstance(effect,dict) or "magic_level" not in effect or not effect.get("cast_id"):
+                    keep.append(effect)
+                    continue
+                key = effect["cast_id"]
+                if key not in results:
+                    success,detail = magic_check(table,actor,spell,effect["magic_level"])
+                    results[key] = success
+                    map_action_event(combat,actor,f"{spell.name} · {detail} · " + ("снято" if success else "сохранилось"))
+                if not results[key]:
+                    keep.append(effect)
+            target[bucket] = keep
+        reconcile_hp_max_bonus(combat,target,previous)
+        clear_finished_concentration(combat)
+        spend_shared_spell(actor,spell)
+        combat["last_shared_attack"] = dict(actor_id=actor["entry_id"],attack_name=spell.name,dispelled=sum(results.values()))
+
+    def resolve_counter_chain(table, combat, frame, target, decision):
+        request = CombatCastRequest.model_validate(frame["request"])
+        if decision.use_reaction:
+            counter = spend_reaction_spell(combat,target,frame,decision.slot_level)
+            frame["accepted"] = counter.model_dump()
+            frame.setdefault("reserve",dict(actor=frame["actor_id"],level=frame["casting"]["level"]))
+            if offer_counter(combat,target,counter,request,frame["manage"],[],frame):
+                return
+
+        # Resolve newest reaction first. A cancelled reaction stays paid.
+        cancelled = False
+        while True:
+            actor = find_combat_entry(combat,entry_id=frame["actor_id"])
+            casting = CombatSimpleSpell.model_validate(frame["casting"])
+            stopped = False
+            if frame.get("accepted") and not cancelled:
+                reactor = find_combat_entry(combat,entry_id=frame["target_id"])
+                counter = CombatSimpleSpell.model_validate(frame["accepted"])
+                stopped, detail = magic_check(table,reactor,counter,casting.level)
+                map_action_event(combat,reactor,f"{counter.name} · {detail} · " + ("прервано" if stopped else "не удалось"))
+            parent = frame.get("parent")
+            if not parent:
+                if stopped:
+                    spend_shared_spell(actor,casting)
+                    combat["last_shared_attack"] = dict(actor_id=actor["entry_id"],attack_name=casting.name,countered=True)
+                else:
+                    resolve_cast(table,combat,actor,request,frame["manage"],frame["decided"])
+                return
+            if not stopped and offer_counter(combat,actor,casting,request,frame["manage"],frame["decided"],parent):
+                return
+            frame, cancelled = parent, stopped
 
     @router.post("/gm/tables/{table_id}/combat/defense")
     def resolve_defense(
@@ -4746,6 +5387,12 @@ def create_gm_router(*, get_db) -> APIRouter:
         target = find_combat_entry(combat, entry_id=pending["target_id"])
         if not (can_manage or user_controls_combatant(table, current_user.id, target)):
             raise HTTPException(status_code=403, detail="Этим участником управляет другой пользователь")
+        if pending.get("kind")=="counter":
+            combat["pending_defense"]=None
+            resolve_counter_chain(table,combat,pending,target,payload)
+            flag_modified(table,"settings")
+            db.commit()
+            return serialize_combat(table,viewer_user_id=current_user.id,can_manage=can_manage)
         if pending.get("kind") == "maneuver_contest":
             if not payload.contest_skill or payload.target_entry_id:
                 raise HTTPException(status_code=422, detail="Выбери Атлетику или Акробатику")
@@ -4815,10 +5462,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
         roll = dict(pending["roll"]) if pending["roll"] is not None else None
         if payload.use_reaction:
-            spell = CombatSimpleSpell.model_validate(pending["spell"])
-            slot = find_spell_slot(target, spell.level)
-            slot["remaining"] -= 1
-            target["turn_resources"]["reaction_available"] = False
+            spell = spend_reaction_spell(combat,target,pending,payload.slot_level)
             index = combat["entries"].index(target)
             expires = [combat["round"] + int(index <= combat["turn_index"]), index]
             apply_shared_effect(combat, target, target, spell, expires_at=expires)
@@ -4945,24 +5589,45 @@ def create_gm_router(*, get_db) -> APIRouter:
         can_manage = can_manage_combat(table, current_user)
         _, combat = mutate_combat_state(db, table, expected_revision=payload.expected_revision)
         actor = shared_action_actor(combat, table, current_user, can_manage, cost=None)
+        resolve_cast(table,combat,actor,payload,can_manage,[])
+        flag_modified(table,"settings")
+        db.commit()
+        return serialize_combat(table,viewer_user_id=current_user.id,can_manage=can_manage)
+
+    def resolve_cast(table,combat,actor,payload,can_manage,decided):
         selected = normalize_basic_spell(actor["spells"][payload.spell_index]) if payload.spell_index < len(actor["spells"]) else None
         if not selected:
             raise HTTPException(status_code=422, detail="Это заклинание пока недоступно в общем бою")
-        spell, dice = selected
+        spell, dice = cast_variant(actor,selected,payload.slot_level)
         if not spell_action_available(actor["turn_resources"], spell):
             raise HTTPException(status_code=422, detail="Проверь действие и ограничение на бонусное заклинание в этом ходу")
+        if spell.area:
+            if payload.target_entry_id or payload.target_entry_ids or payload.ground_cell is not None:
+                raise HTTPException(status_code=422,detail="Выбери область на карте")
+            feature = area_spell_feature(actor,spell)
+            damage_area_targets(combat,actor,feature,payload.area_aim)
+            if offer_counter(combat,actor,spell,payload,can_manage,decided):
+                return
+            apply_area_damage(combat,actor,feature,payload.area_aim)
+            spend_shared_spell(actor,spell)
+            return
+        if payload.area_aim is not None:
+            raise HTTPException(status_code=422,detail="Это заклинание не использует направление")
         if spell.ground_square_ft:
             if payload.target_entry_id or payload.target_entry_ids:
                 raise HTTPException(status_code=422, detail="Выбери клетку области")
+            ground_area_targets(combat,actor,spell,payload.ground_cell)
+            if offer_counter(combat,actor,spell,payload,can_manage,decided):
+                return
             cast_ground_condition(combat, actor, spell, payload.ground_cell)
-            db.commit()
-            return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
+            return
         if payload.ground_cell is not None:
             raise HTTPException(status_code=422, detail="Это заклинание требует цель")
         if payload.target_entry_id and payload.target_entry_ids:
             raise HTTPException(status_code=422, detail="Выбери цели одним способом")
         ids = payload.target_entry_ids or ([payload.target_entry_id] if payload.target_entry_id else [])
-        limit = spell.target_limit if spell.mode == "roll_buff" or spell.hp_max_bonus else 1
+        multi_save = spell.mode=="save" and spell.save_condition and not dice and spell.target_limit>1
+        limit = spell.target_limit if spell.mode == "roll_buff" or spell.hp_max_bonus or multi_save else 1
         if spell.mode == "projectiles":
             if len(ids) != spell.target_limit:
                 raise HTTPException(status_code=422, detail=f"Назначь цель каждому из {spell.target_limit} снарядов")
@@ -4971,7 +5636,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         healing = spell.mode == "heal"
         candidates = [
             (*shared_healing_target(combat, actor, target_id, can_manage), 0) if healing else
-            shared_action_target(combat, actor, target_id, can_manage, allow_self=spell.mode in {"effect", "roll_buff", "projectiles"},
+            shared_action_target(combat, actor, target_id, can_manage, allow_self=spell.mode in {"effect", "roll_buff", "projectiles","dispel"},
                                  healing=bool(spell.hp_max_bonus))
             for target_id in ids
         ]
@@ -4982,6 +5647,10 @@ def create_gm_router(*, get_db) -> APIRouter:
             raise HTTPException(status_code=422, detail="Эффект недоступен для погибшей цели")
         if any(distance > spell.range_ft for _, distance, _ in candidates):
             raise HTTPException(status_code=422, detail="Цель за пределами дальности заклинания")
+        if spell.target_spacing_ft and any(
+                combatant_distance(a,b,combat["scene_grid"]["grid_size_ft"])>spell.target_spacing_ft
+                for i,(a,_,_) in enumerate(candidates) for b,_,_ in candidates[i+1:]):
+            raise HTTPException(status_code=422,detail=f"Между целями должно быть не больше {spell.target_spacing_ft} фт.")
         target, _, cover_bonus = candidates[0]
         if spell.melee_hit_rider and target is not actor:
             raise HTTPException(status_code=422, detail="Эта способность применяется на себя")
@@ -4990,14 +5659,23 @@ def create_gm_router(*, get_db) -> APIRouter:
         slot = find_spell_slot(actor, spell.level)
         if spell.level and (not slot or slot["remaining"] <= 0):
             raise HTTPException(status_code=422, detail="Нет ячеек нужного круга")
+        if offer_counter(combat,actor,spell,payload,can_manage,decided):
+            return
+        if spell.mode=="dispel":
+            dispel_target(table,combat,actor,spell,target)
+            return
         if spell.concentration:
             end_shared_concentration(combat, actor)
         if spell.mode == "projectiles":
             spend_shared_spell(actor, spell)
             continue_projectiles(combat, actor, spell, ids, [])
-            db.commit()
-            return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
-        if healing:
+            return
+        if multi_save:
+            saves = [(row,roll_shared_save(row,spell.save_ability,spell.save_dc,cover)) for row,_,cover in candidates]
+            candidates = [(row,0,0) for row,result in saves if not result["saved"]]
+            outcome = {"attack_name":spell.name,"total":0,"damage":0,"saved":not candidates,
+                       "affected_count":len(candidates),"target_saves":[{"target_id":row["entry_id"],**r} for row,r in saves]}
+        elif healing:
             count, sides, modifier = dice
             bonus = 2 + spell.level if actor["life_domain"] and spell.level else 0
             rolled = max(0, sum(random.randint(1, sides) for _ in range(count)) + modifier + bonus)
@@ -5018,8 +5696,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             attack = {"name": spell.name, "bonus": spell.attack_bonus, "dice": dice, "damage_type": spell.damage_type.lower()}
             roll = roll_attack_hit(combat, actor, attack, target, cover_bonus, "противник в 5 фт." if close else "")
             if queue_defense(combat, actor, target, roll, casting=spell.model_dump(), attack=attack):
-                db.commit()
-                return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
+                return
             outcome = apply_basic_attack(combat, actor, attack, target, weapon_attack=False, roll=roll)
         else:
             save_result = roll_shared_save(target, spell.save_ability, spell.save_dc, cover_bonus)
@@ -5033,8 +5710,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             outcome = {"attack_name": spell.name, **save_result,
                        "damage": apply_shared_damage(combat, target, damage, spell.damage_type.lower())}
         finish_shared_cast(combat, actor, spell, candidates, target, outcome)
-        db.commit()
-        return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
+        return
 
     def terrain_cells(combat: dict, elevation: float) -> set[tuple]:
         return {tuple(cell) for entry in combat["entries"] for effect in entry["buffs"]
@@ -5235,10 +5911,10 @@ def create_gm_router(*, get_db) -> APIRouter:
         clear_invalid_dodge(entry)
         return any(isinstance(effect, dict) and effect.get("mechanic") == "dodge" for effect in entry["buffs"])
 
-    def roll_shared_save(target: dict, ability: str, dc: int, cover_bonus: int = 0) -> dict:
+    def roll_shared_save(target: dict, ability: str, dc: int, cover_bonus: int = 0, *, extra_disadvantage=False) -> dict:
         save_cover = cover_bonus if ability == "dex" else 0
         advantage = ability == "dex" and has_dodge(target)
-        disadvantage = ability == "dex" and "restrained" in combat_conditions(target)
+        disadvantage = extra_disadvantage or (ability == "dex" and "restrained" in combat_conditions(target))
         mode = "advantage" if advantage and not disadvantage else "disadvantage" if disadvantage and not advantage else "normal"
         natural, dice = roll_d20(target, "save", mode)
         bonus = roll_attack_save_modifier(target)
@@ -5404,38 +6080,73 @@ def create_gm_router(*, get_db) -> APIRouter:
         db.commit()
         return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
 
-    def damage_area_targets(combat: dict, actor: dict, feature: dict, aim: CombatAreaAim | None) -> tuple:
-        grid, origin = combat["scene_grid"], actor["scene_state"]
-        if not aim or not origin or aim.x > grid["width"] or aim.y > grid["height"]:
-            raise HTTPException(status_code=422, detail="Выбери направление области на карте")
-        aim_dx, aim_dy = aim.x - origin["x"], aim.y - origin["y"]
-        magnitude = math.hypot(aim_dx, aim_dy)
-        if magnitude <= 1e-8:
-            raise HTTPException(status_code=422, detail="Направление области должно отличаться от клетки участника")
+    def area_spell_feature(actor,spell):
+        slot = find_spell_slot(actor,spell.level)
+        if spell.level and (not slot or not slot["remaining"]):
+            raise HTTPException(status_code=422,detail="Нет ячеек нужного круга")
+        return {**spell.model_dump(),**spell.area.model_dump()}
+
+    def damage_area_targets(combat,actor,feature,aim,*,preview=False):
+        grid, origin = combat["scene_grid"],actor["scene_state"]
+        if not aim or not origin or aim.x>grid["width"] or aim.y>grid["height"]:
+            raise HTTPException(status_code=422,detail="Выбери точку на карте")
+        shape,length = feature["shape"],feature["length_ft"]
+        step = grid["grid_size_ft"]
+        circle = shape=="circle"
+        center = origin
+        walls = effective_walls(grid)
+        def blocked(a,b):
+            return any(wall_crosses_sight(w,a,b,flag="blocks_movement") for w in walls)
+        dx,dy = aim.x-origin["x"],aim.y-origin["y"]
+        distance = math.hypot(dx,dy)
+        if circle:
+            center = {**origin,"x":aim.x,"y":aim.y}
+            if (distance>feature.get("range_ft",0)+1e-8 or blocked(origin,center)
+                    or ground_level(grid,aim.x,aim.y)!=origin["z"]):
+                raise HTTPException(status_code=422,detail="Центр вне дальности, за стеной или на другой высоте")
+        elif distance<=1e-8:
+            raise HTTPException(status_code=422,detail="Выбери направление от персонажа")
+        ux,uy = dx/(distance or 1),dy/(distance or 1)
         dice = normalize_damage_dice(feature["damage_dice"])
         if not dice:
-            raise HTTPException(status_code=422, detail="Не задан бросок урона области")
-
-        ux, uy = aim_dx / magnitude, aim_dy / magnitude
-
-        def in_area(cell):
-            dx, dy = cell["x"] - origin["x"], cell["y"] - origin["y"]
-            forward, lateral = dx * ux + dy * uy, abs(dy * ux - dx * uy)
-            half_width = forward / 2 if feature["shape"] == "cone" else feature["width_ft"] / 2
-            return 0 < forward <= feature["length_ft"] + 1e-8 and lateral <= half_width + 1e-8
+            raise HTTPException(status_code=422,detail="Нет формулы урона")
+        def inside(cell):
+            x,y = cell["x"]-center["x"],cell["y"]-center["y"]
+            if circle:
+                return math.hypot(x,y)<=length+1e-8
+            f,r = x*ux+y*uy,y*ux-x*uy
+            if not 1e-8<f<=length+1e-8:
+                return False
+            if shape=="cube":
+                return -length/2-1e-8<=r<length/2-1e-8
+            width = f if shape=="cone" else feature["width_ft"]
+            return abs(r)<=width/2+1e-8
 
         targets = []
         for target in combat["entries"]:
             point = target["scene_state"]
-            if target is actor or not point or point["z"] != origin["z"] or is_dead_for_healing(target):
+            if (target is actor and not circle) or not point or point["z"]!=origin["z"] or is_dead_for_healing(target):
                 continue
-            if target["hp_current"] <= 0 and not is_downed_member(target):
+            if target["hp_current"]<=0 and not is_downed_member(target):
                 continue
-            result = physical_cover(grid, origin, target, list(occupied_points(grid, target)))
-            if result and any(in_area(cell) for cell in result[1]):
-                targets.append((target, result[0]))
-
-        return dice, targets
+            if feature.get("target_creature_types") and not creature_type_matches(target,feature["target_creature_types"]):
+                continue
+            result = physical_cover(grid,center,target,list(occupied_points(grid,target)))
+            if result and any(inside(cell) for cell in result[1]):
+                targets.append((target,result[0]))
+        cells = set()
+        if preview:
+            extent = length if circle else math.hypot(length,(feature["width_ft"] if shape=="line" else length)/2)
+            bounds = [range(max(0,math.ceil((center[k]-extent)/step-1e-8)),
+                            1+math.floor(min(grid[limit],center[k]+extent)/step+1e-8))
+                      for k,limit in (("x","width"),("y","height"))]
+            if len(bounds[0])*len(bounds[1])<=16000:
+                for i in bounds[0]:
+                    for j in bounds[1]:
+                        point = {"x":i*step,"y":j*step,"z":origin["z"]}
+                        if inside(point) and ground_level(grid,i*step,j*step)==origin["z"] and not blocked(center,point):
+                            cells.add((i,j))
+        return dice,targets,cells
 
     def preview_snapshot(table, revision):
         raw = (table.settings or {}).get("combat") or {}
@@ -5495,9 +6206,15 @@ def create_gm_router(*, get_db) -> APIRouter:
         if payload.spell_index is not None:
             index = payload.spell_index
             selected = normalize_basic_spell(actor["spells"][index]) if index < len(actor["spells"]) else None
-            if not selected or not selected[0].ground_square_ft or not spell_action_available(actor["turn_resources"], selected[0]):
+            if not selected or not (selected[0].ground_square_ft or selected[0].area) or not spell_action_available(actor["turn_resources"], selected[0]):
                 raise HTTPException(status_code=422, detail="Заклинание недоступно")
-            _, targets = ground_area_targets(combat, actor, selected[0], payload.ground_cell)
+            selected = cast_variant(actor,selected,payload.slot_level)
+            if selected[0].area:
+                feature = area_spell_feature(actor,selected[0])
+                _,hits,cells = damage_area_targets(combat,actor,feature,payload.area_aim,preview=True)
+                targets = [row for row,_ in hits]
+            else:
+                cells, targets = ground_area_targets(combat, actor, selected[0], payload.ground_cell)
         else:
             actions = actor["class_actions"]
             feature = next((row for row in actions if row["id"] == payload.feature_id
@@ -5505,24 +6222,37 @@ def create_gm_router(*, get_db) -> APIRouter:
             pool = class_action_pool(actions, feature) if feature else None
             if not pool or pool["remaining"] < class_action_cost(feature) or not actor["turn_resources"].get(feature["cost"] + "_available"):
                 raise HTTPException(status_code=422, detail="Способность недоступна")
-            _, hits = damage_area_targets(combat, actor, feature, payload.area_aim)
+            _, hits, cells = damage_area_targets(combat, actor, feature, payload.area_aim,preview=True)
             targets = [row for row, _ in hits]
         if not can_manage:
             visible = project_shared_vision(combat["scene_grid"], actor, entries)["visible_ids"]
             targets = [row for row in targets if row["entry_id"] in visible]
-        return {"target_ids": [row["entry_id"] for row in targets]}
+            grid = combat["scene_grid"]
+            step = grid["grid_size_ft"]
+            cells = [(x,y) for x,y in cells if point_is_visible(grid,actor,{"x":x*step,"y":y*step})]
+        return {"target_ids": [row["entry_id"] for row in targets],"cells":sorted(cells)}
 
     def apply_area_damage(combat: dict, actor: dict, feature: dict, aim: CombatAreaAim | None) -> None:
-        dice, targets = damage_area_targets(combat, actor, feature, aim)
+        dice, targets, _ = damage_area_targets(combat, actor, feature, aim)
         base_damage = roll_attack_damage(dice, False) if targets else 0
         outcomes = []
         for target, cover in targets:
-            save = roll_shared_save(target, feature["save_ability"], feature["save_dc"], cover)
+            save = roll_shared_save(target, feature["save_ability"], feature["save_dc"], cover,
+                                    extra_disadvantage=feature.get("disadvantage_inorganic") and target.get("inorganic"))
             damage = base_damage
             if save["saved"]:
                 damage = base_damage // 2 if feature["half_on_save"] else 0
             damage = apply_shared_damage(combat, target, damage, feature["damage_type"].lower())
             outcomes.append({"target_id": target["entry_id"], "name": target["name"], "damage": damage, **save})
+        push = feature.get("push_on_failed_save_ft",0)
+        if push:
+            # Resolve the front of a group first so nearer targets can enter vacated cells.
+            ordered = sorted(zip(targets,outcomes),key=lambda pair: combat_distance(
+                actor["scene_state"],pair[0][0]["scene_state"]),reverse=True)
+            for (target,_),outcome in ordered:
+                if not outcome["saved"] and target is not actor:
+                    outcome["moved_ft"] = push_combatant_away(combat,actor,target,push)
+            prune_grapples(combat["entries"],combat["scene_grid"])
         combat["last_shared_attack"] = {"attack_name": feature["name"], "actor_id": actor["entry_id"], "area_damage": True,
                                         "affected_count": len(outcomes), "damage": sum(row["damage"] for row in outcomes),
                                         "area_outcomes": outcomes}
@@ -5934,34 +6664,310 @@ def create_gm_router(*, get_db) -> APIRouter:
         db.commit()
         return serialize_combat(table, viewer_user_id=current_user.id, can_manage=manage)
 
+    def use_lock(table,combat,grid,actor,door,method,*,chest=False):
+        resources = actor["turn_resources"]
+        locked = door["state"] == "locked"
+        if method != "default" and method not in lock_access(table, actor, door):
+            raise HTTPException(status_code=422, detail="Нет подходящего предмета у действующего персонажа")
+        check = locked and method != "key"
+        cost = "action_available" if check or not resources["object_interaction_available"] else "object_interaction_available"
+        if not resources[cost]:
+            raise HTTPException(status_code=422, detail="Требуется действие")
+        if not chest and door["state"] == "open" and any(touches_door(grid, row, door, both=True) for row in combat["entries"]):
+            raise HTTPException(status_code=422, detail="Проход занят")
+        resources[cost] = False
+        if check:
+            mode = "disadvantage" if "poisoned" in combat_conditions(actor) else "normal"
+            roll, dice = roll_d20(actor, "check", mode)
+            tools = method == "tools"
+            bonus = lock_access(table, actor, door)["tools"] if tools else 0
+            label = f"Ловкость · инструменты +{bonus}" if tools else "Сила"
+            total = roll + check_modifier(table, actor, "dex" if tools else "str", None) + bonus
+            if total >= door["dc"]:
+                door["state"] = "open"
+            result = "дверь открыта" if door["state"] == "open" else "дверь заперта"
+            if chest:
+                result = "сундук открыт" if door["state"] == "open" else "сундук заперт"
+            map_action_event(combat, actor, f"{label} {total} против {door['dc']} · {result}{reroll_text(dice)}")
+        else:
+            door["state"] = "closed" if door["state"] == "open" else "open"
+
+    def attempt_disarm(table,combat,actor,trap):
+        actor["turn_resources"]["action_available"] = False
+        mode = "disadvantage" if "poisoned" in combat_conditions(actor) else "normal"
+        natural, dice = roll_d20(actor, "check", mode)
+        total = natural + check_modifier(table, actor, "dex", "sleight of hand")
+        dc = trap["disarm_dc"]
+        result = "руна снята" if total >= dc else "руна сработала"
+        map_action_event(combat, actor, f"Ловкость рук {total} против {dc} · {result}{reroll_text(dice)}")
+        if total < dc:
+            resolve_rune(combat,actor,trap)
+
+    def chest_traps(raw,grid):
+        return {**grid,"traps":{k:c["trap"] for k,c in raw.get("chests",{}).items() if c.get("trap")}}
+
+    def chest_near(grid,actor,cell):
+        if not actor or not actor["scene_state"]:
+            return False
+        x,y = (n*grid["grid_size_ft"] for n in cell)
+        point = {"x":x,"y":y,"z":ground_level(grid,x,y)}
+        return any(combat_distance(pos,point)<=5 and visible_from(grid,actor,pos,point)
+            and not any(wall_crosses_sight(w,pos,point,flag="blocks_movement") for w in effective_walls(grid))
+            for pos in occupied_points(grid,actor))
+
+    def pile_summary(piles):
+        return [{"id":p["id"], "name":str(p["item"].get("name") or "Предмет"),
+                 "quantity":p["item"].get("quantity",1)} for p in piles]
+
+    def loot_near(grid,actor,target):
+        if not target or target["entry_type"]!="enemy" or target["hp_current"]!=0 or not actor["scene_state"]:
+            return False
+        flags = set(target["condition_keys"]) | {target["status"].lower()}
+        if flags & {"stable","unconscious"} or not flags & {"dead","defeated","down","killed"}:
+            return False
+        point = target["scene_state"]
+        if not point or not point.get("visible_to_players") or not clearly_sees_combatant(grid,actor,target):
+            return False
+        return any(combat_distance(a,b)<=5 and visible_from(grid,actor,a,b)
+                   and not any(wall_crosses_sight(w,a,b,flag="blocks_movement") for w in effective_walls(grid))
+                   for a in occupied_points(grid,actor) for b in occupied_points(grid,target))
+
+    def loot_view(raw,grid,entries,actor,manage):
+        options = []
+        for target in entries:
+            if not loot_near(grid,actor,target):
+                continue
+            key = target["entry_id"]
+            data = raw.get("enemy_loot",{}).get(key,{})
+            point = target["scene_state"]
+            label = target["name"] if manage or point.get("name_revealed") else "Противник"
+            row = {"id":key,"name":label,"cell":[round(point[k]/grid["grid_size_ft"]) for k in ("x","y")]}
+            if actor["entry_id"] in data.get("seen",[]):
+                row["items"] = pile_summary(data["items"])
+            options.append(row)
+        return options
+
+    @router.post("/gm/tables/{table_id}/combat/loot")
+    def enemy_loot(table_id:int,payload:LootRequest,current_user:User=Depends(get_current_active_user),
+                   db:Session=Depends(get_db)):
+        table = require_table_membership_access(db,table_id,current_user)
+        manage = can_manage_combat(table,current_user)
+        assign = payload.method=="assign"
+        if assign and not manage:
+            raise HTTPException(status_code=403,detail="Добычу назначает мастер")
+        _,combat = mutate_combat_state(db,table,expected_revision=payload.expected_revision,preserve_flurry=True)
+        target = next((r for r in combat["entries"] if r["entry_id"]==payload.enemy_id and r["entry_type"]=="enemy"),None)
+        if not target:
+            raise HTTPException(status_code=422,detail="Противник недоступен")
+        data = combat["enemy_loot"].setdefault(payload.enemy_id,{"items":[],"seen":[]})
+        if assign:
+            if not payload.name.strip() or len(data["items"])>=100:
+                raise HTTPException(status_code=422,detail="Проверь название и количество стопок")
+            item = new_pack_item(payload)
+            data["items"].append({"id":uuid4().hex,"item":item})
+            data["seen"]=[]
+        else:
+            actor = shared_action_actor(combat,table,current_user,manage,cost=None)
+            if not pack_character(table,actor) or not loot_near(combat["scene_grid"],actor,target):
+                raise HTTPException(status_code=422,detail="Нет доступной цели для осмотра")
+            if actor["entry_id"] not in data["seen"]:
+                spend_interaction(actor)
+                data["seen"].append(actor["entry_id"])
+        flag_modified(table,"settings")
+        db.commit()
+        return serialize_combat(table,viewer_user_id=current_user.id,can_manage=manage)
+
+    def spend_interaction(actor):
+        resources = actor["turn_resources"]
+        cost = "object_interaction_available" if resources["object_interaction_available"] else "action_available"
+        if not resources[cost]:
+            raise HTTPException(status_code=422,detail="Нет действия")
+        resources[cost] = False
+
+    def chest_view(table,raw,grid,viewer,manage,active):
+        if not grid or not raw.get("chests"):
+            return []
+        actor = active if manage or active is viewer else None
+        known = known_traps(chest_traps(raw,grid),actor or viewer)
+        result = []
+        for key,c in raw["chests"].items():
+            x,y = (n*grid["grid_size_ft"] for n in c["cell"])
+            if not manage and not (viewer and viewer["scene_state"] and point_is_visible(grid,viewer,{"x":x,"y":y})):
+                continue
+            row = {"cell":c["cell"],"state":c["state"]}
+            if manage or key in known:
+                row["rune"] = (c.get("trap") or {}).get("kind")
+            if chest_near(grid,actor,c["cell"]):
+                row.update(near=True,disarm=key in known,**lock_access(table,actor,c))
+            if manage or (c["state"]=="open" and chest_near(grid,viewer,c["cell"])):
+                row["items"] = [{"id":p["id"],"name":str(p["item"].get("name") or "Предмет"),
+                                 "quantity":p["item"].get("quantity",1)} for p in c["items"]]
+            result.append(row)
+        return result
+
+    @router.post("/gm/tables/{table_id}/combat/chest")
+    def interact_chest(table_id:int,payload:ChestRequest,current_user:User=Depends(get_current_active_user),
+                       db:Session=Depends(get_db)):
+        table = require_table_membership_access(db,table_id,current_user)
+        manage = can_manage_combat(table,current_user)
+        edit = payload.method in ("place","remove")
+        if edit and not manage:
+            raise HTTPException(status_code=403,detail="Только мастер размещает сундуки")
+        _,combat = mutate_combat_state(db,table,expected_revision=payload.expected_revision,preserve_flurry=edit)
+        grid = combat["scene_grid"] or {}
+        key = ",".join(map(str,payload.cell))
+        chests = combat["chests"]
+        c = chests.get(key)
+        if not grid.get("opportunity_attacks"):
+            raise HTTPException(status_code=422,detail="Нужна карта боя")
+        if payload.method=="place":
+            x,y = (n*grid["grid_size_ft"] for n in payload.cell)
+            if c or min(payload.cell)<0 or x>grid["width"] or y>grid["height"] or len(chests)>=200:
+                raise HTTPException(status_code=422,detail="Выбери свободную клетку на карте")
+            items = []
+            if payload.name.strip():
+                item = new_pack_item(payload)
+                items.append({"id":uuid4().hex,"item":item})
+            chests[key] = dict(cell=payload.cell,items=items,state="locked" if payload.locked else "closed",
+                               dc=15,key_id=payload.key_id,trap=RuneTrap(kind=payload.rune).model_dump() if payload.rune else None)
+        elif payload.method=="remove":
+            if not c or c["items"]:
+                raise HTTPException(status_code=422,detail="Удалить можно только пустой сундук")
+            del chests[key]
+        else:
+            actor = shared_action_actor(combat,table,current_user,manage,cost="action" if payload.method=="disarm" else None)
+            if not c or not chest_near(grid,actor,payload.cell):
+                raise HTTPException(status_code=422,detail="Нет доступного сундука")
+            if payload.method=="disarm":
+                if key not in known_traps(chest_traps(combat,grid),actor,adjacent=True):
+                    raise HTTPException(status_code=422,detail="Нет обнаруженной руны")
+                attempt_disarm(table,combat,actor,c.pop("trap"))
+            else:
+                use_lock(table,combat,grid,actor,c,payload.method,chest=True)
+                if c["state"]=="open" and c.get("trap"):
+                    resolve_rune(combat,actor,c.pop("trap"))
+        flag_modified(table,"settings")
+        db.commit()
+        return serialize_combat(table,viewer_user_id=current_user.id,can_manage=manage)
+
+    def apply_item_use(combat,actor,target,key,use):
+        mechanic = use["effect"]
+        if mechanic == "heal":
+            count,sides,bonus = normalize_damage_dice(use["dice"])
+            amount = sum(random.randint(1,sides) for _ in range(count))+bonus
+            healed,raised = heal_shared_target(target,amount)
+            return f"+{healed} ОЗ" + (" · в сознании, лежит" if raised else "")
+        if mechanic == "periodic":
+            set_periodic(target,use["rule"],"start",use["rounds"],None)
+            return use["label"]
+        if mechanic == "temp_hp":
+            target["temp_hp"] = max(target["temp_hp"],use["amount"])
+        elif mechanic == "cleanse":
+            condition = use["condition"]
+            target["condition_keys"] = [c for c in target["condition_keys"] if c!=condition]
+            target["debuffs"] = [d for d in target["debuffs"] if not (
+                isinstance(d,dict) and d.get("mechanic") in {"timed_condition","periodic"} and d.get("condition")==condition)]
+            clear_finished_concentration(combat)
+        elif mechanic in {"ac_bonus","speed_delta","resistance"}:
+            turns = use["rounds"]
+            target["buffs"] = [b for b in target["buffs"] if not isinstance(b,dict) or b.get("item_use")!=key]
+            target["buffs"].append({
+                "id":uuid4().hex,"cast_id":uuid4().hex,"item_use":key,"name":use["label"],
+                "source_entry_id":actor["entry_id"],"target_entry_id":target["entry_id"],
+                "mechanic":mechanic,"visibility":"public","remaining_rounds":turns,"duration_value":turns,
+                "expires_at":[combat["round"]+turns,combat["turn_index"]],
+                **{k:use[k] for k in ("amount","damage_type") if k in use},
+            })
+            if mechanic=="speed_delta" and target["turn_resources"]:
+                target["turn_resources"]["movement_remaining"]=movement_left(target)
+            return f"{use['label']} · {turns} р."
+        else:
+            raise HTTPException(status_code=422,detail="Эффект пока не поддерживается")
+        return use["label"]
+
+    @router.post("/gm/tables/{table_id}/combat/use-item")
+    def use_pack_item(table_id:int,payload:ItemUseRequest,current_user:User=Depends(get_current_active_user),
+                      db:Session=Depends(get_db)):
+        table = require_table_membership_access(db,table_id,current_user)
+        manage = can_manage_combat(table,current_user)
+        _,combat = mutate_combat_state(db,table,expected_revision=payload.expected_revision)
+        actor = shared_action_actor(combat,table,current_user,manage,cost=None)
+        char = pack_character(table,actor)
+        if not char:
+            raise HTTPException(status_code=422,detail="Нет активного листа")
+        db.refresh(char,attribute_names=["data"],with_for_update=True)
+        root = get_character_lss_root(char)
+        matches = [i for i in carried_items(root) if i.get("instance_id")==payload.instance_id]
+        if len(matches)!=1 or not transferable(matches[0]):
+            raise HTTPException(status_code=422,detail="Предмет недоступен")
+        item = matches[0]
+        use = ITEM_USES.get(str(item.get("use_id")))
+        target = next((r for r in combat["entries"] if r["entry_id"]==payload.target_entry_id),None)
+        if not use or not item_target(combat["scene_grid"],actor,target,use):
+            raise HTTPException(status_code=422,detail="Предмет или цель недоступны")
+        resource = use["cost"]+"_available"
+        if not actor["turn_resources"].get(resource):
+            raise HTTPException(status_code=422,detail="Нет действия")
+        outcome = apply_item_use(combat,actor,target,item["use_id"],use)
+        actor["turn_resources"][resource]=False
+        remaining = coerce_int(item.get("quantity",1),1)-1
+        bag = [i for i in root["inventory"] if not isinstance(i,dict) or i.get("instance_id")!=payload.instance_id]
+        if remaining:
+            bag.append({**item,"quantity":remaining})
+        write_pack(char,bag)
+        map_action_event(combat,actor,f"{item.get('name')} · {target['name']} · {outcome} · осталось {remaining}")
+        flag_modified(table,"settings")
+        db.commit()
+        return serialize_combat(table,viewer_user_id=current_user.id,can_manage=manage)
+
     @router.post("/gm/tables/{table_id}/combat/pack")
     def move_pack_item(table_id: int, payload: PackRequest,
                        current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
         table = require_table_membership_access(db, table_id, current_user)
         manage = can_manage_combat(table, current_user)
-        grant = payload.instance_id is None
+        pickup = payload.operation == "pickup"
+        drop = payload.operation == "drop"
+        if payload.enemy_id and (not pickup or payload.chest is not None):
+            raise HTTPException(status_code=422,detail="Неверный источник предмета")
+        grant = payload.operation == "give" and payload.instance_id is None
         if grant and not manage:
             raise HTTPException(status_code=403, detail="Выдаёт только мастер")
         _, combat = mutate_combat_state(db, table, expected_revision=payload.expected_revision, preserve_flurry=True)
         rows, grid = combat["entries"], combat["scene_grid"] or {}
+        piles = combat["ground_items"]
         target = next((r for r in rows if r["entry_id"] == payload.target_entry_id), None)
-        dest = pack_character(table,target)
-        if not dest or not combat["active"] or not grid.get("opportunity_attacks"):
-            raise HTTPException(status_code=422, detail="Нет получателя в бою")
         source = None
         if not grant:
             actor = shared_action_actor(combat,table,current_user,manage,cost=None)
             source = pack_character(table,actor)
-            options = pack_options(table,grid,rows,actor,actor,manage)
-            if not source or source.id == dest.id or not any(t["id"] == payload.target_entry_id for t in options.get("targets", [])):
-                raise HTTPException(status_code=422, detail="Нужен видимый союзник в пределах 5 фт.")
-            resources = actor["turn_resources"]
-            cost = "object_interaction_available" if resources["object_interaction_available"] else "action_available"
-            if not resources[cost]:
-                raise HTTPException(status_code=422, detail="Нет действия")
-            resources[cost] = False
-        for char in sorted([dest,source] if source else [dest],key=lambda c:c.id):
-            db.refresh(char, attribute_names=["data"], with_for_update=True)
+            if not source or not actor["scene_state"] or not payload.instance_id:
+                raise HTTPException(status_code=422,detail="Нужен персонаж на карте и предмет")
+            if payload.enemy_id:
+                enemy = next((r for r in rows if r["entry_id"]==payload.enemy_id),None)
+                data = combat["enemy_loot"].get(payload.enemy_id,{})
+                if not loot_near(grid,actor,enemy) or actor["entry_id"] not in data.get("seen",[]):
+                    raise HTTPException(status_code=422,detail="Сначала осмотри противника рядом")
+                piles = data["items"]
+            if payload.chest is not None:
+                chest = combat["chests"].get(",".join(map(str,payload.chest)))
+                if not (pickup or drop) or not chest or chest["state"]!="open" or not chest_near(grid,actor,payload.chest):
+                    raise HTTPException(status_code=422,detail="Сундук недоступен")
+                piles = chest["items"]
+            if pickup or drop:
+                target = actor
+            else:
+                options = pack_options(table,grid,rows,actor,actor,manage)
+                if not any(t["id"] == payload.target_entry_id for t in options.get("targets", [])):
+                    raise HTTPException(status_code=422, detail="Нужен видимый союзник в пределах 5 фт.")
+            spend_interaction(actor)
+        dest = pack_character(table,target)
+        if not dest or not combat["active"] or not grid.get("opportunity_attacks"):
+            raise HTTPException(status_code=422, detail="Нет получателя в бою")
+        chars = {dest.id:dest}
+        if source:
+            chars[source.id] = source
+        for key in sorted(chars):
+            db.refresh(chars[key], attribute_names=["data"], with_for_update=True)
         bag = get_character_lss_root(dest).get("inventory", [])
         if not isinstance(bag,list):
             raise HTTPException(status_code=409, detail="Проверь инвентарь получателя")
@@ -5969,18 +6975,38 @@ def create_gm_router(*, get_db) -> APIRouter:
             name = (payload.name or "").strip()
             if not name:
                 raise HTTPException(status_code=422, detail="Укажи название")
-            item = dict(instance_id="gm-"+uuid4().hex, name=name, quantity=1, equipped=False,
-                        attuned=False, custom=True, slot="inventory", automation_approved=False)
+            item = new_pack_item(payload)
+        elif pickup:
+            allowed = piles if payload.chest is not None or payload.enemy_id else ground_view(piles,grid,actor,False,True)
+            if not any(p["id"] == payload.instance_id for p in allowed):
+                raise HTTPException(status_code=422,detail="Нет доступного предмета в пределах 5 фт.")
+            pile = next(p for p in piles if p["id"]==payload.instance_id)
+            item, rest = split_stack(pile["item"],payload.quantity)
+            piles.remove(pile)
+            if rest:
+                piles.append({**pile,"item":rest})
         else:
             root = get_character_lss_root(source)
             matches = [i for i in carried_items(root) if i.get("instance_id")==payload.instance_id]
-            if len(matches)!=1 or not transferable(matches[0]) or any(
-                    isinstance(i,dict) and i.get("instance_id")==payload.instance_id for i in bag):
-                raise HTTPException(status_code=409, detail="Предмет недоступен")
-            item = matches[0]
-            write_pack(source,[i for i in root["inventory"] if not isinstance(i,dict) or i.get("instance_id")!=payload.instance_id])
-        write_pack(dest,[*bag,item])
-        map_action_event(combat,target,"Получено · " + str(item.get("name") or "Предмет"))
+            if len(matches)!=1 or not transferable(matches[0]):
+                raise HTTPException(status_code=409,detail="Предмет недоступен")
+            original=matches[0]
+            item, rest = split_stack(original,payload.quantity)
+            remaining = [i for i in root["inventory"] if not isinstance(i,dict) or i.get("instance_id")!=payload.instance_id]
+            if rest:
+                remaining.append(rest)
+            write_pack(source,remaining)
+        if drop:
+            position = actor["scene_state"]
+            point = {k:position[k] for k in ("x","y","z")}
+            piles.append({"id":uuid4().hex,"item":item,"point":point})
+        else:
+            if any(isinstance(i,dict) and i.get("instance_id")==item["instance_id"] for i in bag):
+                raise HTTPException(status_code=409,detail="Предмет уже в рюкзаке")
+            write_pack(dest,[*bag,item])
+        label = ("В сундуке" if payload.chest is not None else "На земле") if drop else "Получено"
+        map_action_event(combat,target,f"{label} · {item.get('name') or 'Предмет'} ×{item.get('quantity',1)}")
+        flag_modified(table, "settings")
         db.commit()
         return serialize_combat(table,viewer_user_id=current_user.id,can_manage=manage)
 
@@ -5997,30 +7023,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         if not any(matches(d) and touches_door(grid, actor, d) for d in visible_doors(grid, actor)):
             raise HTTPException(status_code=422, detail="Встань рядом с доступной дверью")
         door = next(d for d in grid["doors"] if matches(d))
-        resources = actor["turn_resources"]
-        locked = door["state"] == "locked"
-        if payload.method != "default" and payload.method not in lock_access(table, actor, door):
-            raise HTTPException(status_code=422, detail="Нет подходящего предмета у действующего персонажа")
-        check = locked and payload.method != "key"
-        cost = "action_available" if check or not resources["object_interaction_available"] else "object_interaction_available"
-        if not resources[cost]:
-            raise HTTPException(status_code=422, detail="Требуется действие")
-        if door["state"] == "open" and any(touches_door(grid, row, door, both=True) for row in combat["entries"]):
-            raise HTTPException(status_code=422, detail="Проход занят")
-        resources[cost] = False
-        if check:
-            mode = "disadvantage" if "poisoned" in combat_conditions(actor) else "normal"
-            roll, dice = roll_d20(actor, "check", mode)
-            tools = payload.method == "tools"
-            bonus = lock_access(table, actor, door)["tools"] if tools else 0
-            label = f"Ловкость · инструменты +{bonus}" if tools else "Сила"
-            total = roll + check_modifier(table, actor, "dex" if tools else "str", None) + bonus
-            if total >= door["dc"]:
-                door["state"] = "open"
-            result = "дверь открыта" if door["state"] == "open" else "дверь заперта"
-            map_action_event(combat, actor, f"{label} {total} против {door['dc']} · {result}{reroll_text(dice)}")
-        else:
-            door["state"] = "closed" if door["state"] == "open" else "open"
+        use_lock(table,combat,grid,actor,door,payload.method)
         for row in combat["entries"]:
             update_stealth_detection(combat, row)
         db.commit()
@@ -6037,17 +7040,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         key = ",".join(map(str, payload.cell))
         if key not in known_traps(grid, actor, adjacent=True):
             raise HTTPException(status_code=422, detail="Нет доступной руны в пределах 5 фт.")
-        actor["turn_resources"]["action_available"] = False
-        mode = "disadvantage" if "poisoned" in combat_conditions(actor) else "normal"
-        natural, dice = roll_d20(actor, "check", mode)
-        total = natural + check_modifier(table, actor, "dex", "sleight of hand")
-        dc = grid["traps"][key]["disarm_dc"]
-        result = "руна снята" if total >= dc else "руна сработала"
-        map_action_event(combat, actor, f"Ловкость рук {total} против {dc} · {result}{reroll_text(dice)}")
-        if total >= dc:
-            del grid["traps"][key]
-        else:
-            trigger_rune(combat, actor, key)
+        attempt_disarm(table,combat,actor,grid["traps"].pop(key))
         db.commit()
         return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
 
@@ -6067,6 +7060,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         # Existing sheets and imported stat blocks store 10 + Perception.
         total = natural + actor["passive_perception"] - 10
         found = bool(known_traps(combat["scene_grid"], actor, search=total))
+        found |= bool(known_traps(chest_traps(combat,combat["scene_grid"]),actor,search=total))
         for target in combat["entries"]:
             point = target["scene_state"]
             if (not point or target["entry_type"] == actor["entry_type"] or target["stealth_total"] is None
@@ -6136,7 +7130,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         if speed <= 0 or conditions.intersection({"grappled", "restrained"}):
             raise HTTPException(status_code=422, detail="При нулевой скорости встать нельзя")
         if conditions.intersection({"slowed", "hasted"}) or any(
-            effect.get("mechanic") not in {"ac_bonus", "attack_advantage_against", "marked_weapon_damage", "no_reactions", "attack_save_bonus", "speed_delta", "dodge", "turned", "next_attack_advantage", "melee_hit_rider", "hp_max_bonus", "difficult_ground", "timed_condition"} for effect in actor["buffs"] + actor["debuffs"]
+            effect.get("mechanic") not in {"ac_bonus", "attack_advantage_against", "marked_weapon_damage", "no_reactions", "attack_save_bonus", "speed_delta", "dodge", "turned", "next_attack_advantage", "melee_hit_rider", "hp_max_bonus", "difficult_ground", "resistance", "periodic", "timed_condition"} for effect in actor["buffs"] + actor["debuffs"]
         ):
             raise HTTPException(status_code=422, detail="Требуется расчёт текущей скорости с учётом эффектов")
         cost = speed / 2
@@ -6227,7 +7221,7 @@ def create_gm_router(*, get_db) -> APIRouter:
     def dash_speed(actor: dict) -> float:
         if not actor["turn_resources"] or combat_conditions(actor) & {"grappled", "restrained", "slowed", "hasted"} or any(
             not isinstance(effect, dict) or effect.get("mechanic") not in {
-                "ac_bonus", "attack_advantage_against", "marked_weapon_damage", "no_reactions", "attack_save_bonus", "speed_delta", "dodge", "turned", "next_attack_advantage", "melee_hit_rider", "hp_max_bonus", "difficult_ground", "timed_condition",
+                "ac_bonus", "attack_advantage_against", "marked_weapon_damage", "no_reactions", "attack_save_bonus", "speed_delta", "dodge", "turned", "next_attack_advantage", "melee_hit_rider", "hp_max_bonus", "difficult_ground", "resistance", "periodic", "timed_condition",
             } for effect in actor["buffs"] + actor["debuffs"]
         ):
             return 0
@@ -6300,7 +7294,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             {"dead", "unconscious", "paralyzed", "stunned", "grappled", "restrained", "surprised"}
         ):
             raise HTTPException(status_code=422, detail="Состояние блокирует движение")
-        unknown_effect = any(not isinstance(effect, dict) or effect.get("mechanic") not in {"ac_bonus", "attack_advantage_against", "marked_weapon_damage", "no_reactions", "attack_save_bonus", "speed_delta", "dodge", "turned", "next_attack_advantage", "melee_hit_rider", "hp_max_bonus", "difficult_ground", "timed_condition"}
+        unknown_effect = any(not isinstance(effect, dict) or effect.get("mechanic") not in {"ac_bonus", "attack_advantage_against", "marked_weapon_damage", "no_reactions", "attack_save_bonus", "speed_delta", "dodge", "turned", "next_attack_advantage", "melee_hit_rider", "hp_max_bonus", "difficult_ground", "resistance", "periodic", "timed_condition"}
                              for effect in entry["buffs"] + entry["debuffs"])
         if conditions.intersection({"slowed", "hasted", "prone", "difficult_terrain"}) or unknown_effect:
             raise HTTPException(status_code=422, detail="Для участника требуется расчёт эффектов движения")
@@ -6437,6 +7431,9 @@ def create_gm_router(*, get_db) -> APIRouter:
                 if x > grid.width or y > grid.height:
                     raise HTTPException(status_code=422, detail="Рельеф за пределами карты")
             old = combat["scene_grid"] or {}
+            if any(c["cell"][0]*grid.grid_size_ft>grid.width or c["cell"][1]*grid.grid_size_ft>grid.height
+                   for c in combat["chests"].values()):
+                raise HTTPException(status_code=422,detail="Сундук окажется за пределами карты")
             new = grid.model_dump(exclude_none=True)
             for row in entries:
                 point = row.get("scene_state")
@@ -6476,11 +7473,13 @@ def create_gm_router(*, get_db) -> APIRouter:
                 if update.condition_keys is not None:
                     entry["condition_keys"] = list(dict.fromkeys(update.condition_keys))
                 if update.timed_buffs is not None:
-                    hp_buffs = [effect for effect in entry["buffs"] if isinstance(effect, dict) and effect.get("mechanic") == "hp_max_bonus"]
+                    hp_buffs = [effect for effect in entry["buffs"] if isinstance(effect, dict) and (effect.get("mechanic") in {"hp_max_bonus","periodic"} or effect.get("item_use"))]
                     hp_buff_ids = {row["id"] for row in hp_buffs}
                     entry["buffs"] = hp_buffs + [effect.model_dump() for effect in update.timed_buffs if effect.id not in hp_buff_ids]
                 if update.timed_debuffs is not None:
-                    entry["debuffs"] = [effect.model_dump() for effect in update.timed_debuffs]
+                    periodic = [d for d in entry["debuffs"] if isinstance(d,dict) and d.get("mechanic")=="periodic"]
+                    entry["debuffs"] = periodic + [effect.model_dump() for effect in update.timed_debuffs
+                                                   if not any(d["id"]==effect.id for d in periodic)]
                 resources["movement_remaining"] = movement_left(entry)
                 if update.health is not None:
                     was_down = entry["hp_current"] == 0
@@ -6672,6 +7671,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 "attack_advantage_ally_radius_ft": payload.attack_advantage_ally_radius_ft,
                 "ally_hit_damage": payload.ally_hit_damage.model_dump() if payload.ally_hit_damage else None,
                 "surprise_damage_dice": payload.surprise_damage_dice,
+                "inorganic": payload.inorganic,
                 "creature_type": payload.creature_type,
                 "size": payload.size,
                 "free_hand": payload.free_hand,
@@ -6685,6 +7685,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 "attacks": payload.attacks or [],
                 "abilities": payload.abilities or {},
                 "spells": payload.spells or [],
+                "spell_slots": [slot.model_dump() for slot in payload.spell_slots],
             }
         )
         combat["entries"] = sorted(

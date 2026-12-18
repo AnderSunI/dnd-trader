@@ -52,7 +52,6 @@
 }
 
 #cabinet-quests .quest-ref-hero-v39,
-#cabinet-quests .quest-ref-toolbar-v39,
 #cabinet-quests .quest-ref-card-v39,
 #cabinet-quests .quest-ref-detail-v39,
 #cabinet-quests .quest-ref-empty,
@@ -80,8 +79,7 @@
 #cabinet-quests .quest-ref-kicker,
 #cabinet-quests .quest-ref-card-kicker,
 #cabinet-quests .quest-ref-toolbar-head-v39 > span,
-#cabinet-quests .quest-ref-filter-field > span,
-#cabinet-quests .filter-group > span {
+#cabinet-quests .filter-group:not(.quest-ref-filter-field) > span {
   color: var(--rpg-gold) !important;
   font-family: var(--rpg-font-title) !important;
   font-size: 0.76rem !important;
@@ -177,12 +175,6 @@
   background: linear-gradient(145deg, rgba(5, 13, 18, 0.94), rgba(2, 7, 11, 0.99)) !important;
 }
 
-#cabinet-quests .quest-ref-toolbar-v39 {
-  padding: 13px 16px !important;
-  background:
-    radial-gradient(circle at right top, rgba(101, 195, 207, 0.07), transparent 38%),
-    linear-gradient(145deg, rgba(7, 18, 24, 0.96), rgba(3, 8, 12, 0.985)) !important;
-}
 
 #cabinet-quests .quest-ref-toolbar-head-v39 {
   display: flex !important;
@@ -210,10 +202,8 @@
   align-items: end !important;
 }
 
-#cabinet-quests .quest-ref-filter-field input,
-#cabinet-quests .quest-ref-filter-field select,
-#cabinet-quests input,
-#cabinet-quests select,
+#cabinet-quests input:not(.cab-fields input),
+#cabinet-quests select:not(.cab-fields select),
 #cabinet-quests textarea {
   min-height: var(--rpg-control-h) !important;
   border-radius: 12px !important;
@@ -359,8 +349,7 @@
 
 #cabinet-quests .quest-ref-kicker,
 #cabinet-quests .quest-ref-card-kicker,
-#cabinet-quests .quest-ref-filter-field > span,
-#cabinet-quests .filter-group > span {
+#cabinet-quests .filter-group:not(.quest-ref-filter-field) > span {
   font-size: 0.68rem !important;
   letter-spacing: 0.105em !important;
 }
@@ -423,11 +412,6 @@
 }
 
 /* Filter bar: compact working toolbar. */
-#cabinet-quests .quest-ref-toolbar-v39 {
-  padding: 10px 12px !important;
-  border-radius: 16px !important;
-  background: var(--quest-r94-panel-bg) !important;
-}
 
 #cabinet-quests .quest-ref-toolbar-head-v39 {
   display: grid !important;
@@ -451,10 +435,7 @@
   flex-wrap: wrap !important;
 }
 
-#cabinet-quests .quest-ref-toolbar-actions .btn,
 #cabinet-quests .quest-ref-create-main,
-#cabinet-quests #questsRefreshBtn,
-#cabinet-quests #questsToggleFormBtn,
 #cabinet-quests #questsHeroCreateBtn {
   min-height: 32px !important;
   padding: 6px 12px !important;
@@ -469,10 +450,8 @@
   align-items: end !important;
 }
 
-#cabinet-quests .quest-ref-filter-field input,
-#cabinet-quests .quest-ref-filter-field select,
-#cabinet-quests input,
-#cabinet-quests select {
+#cabinet-quests input:not(.cab-fields input),
+#cabinet-quests select:not(.cab-fields select) {
   min-height: 34px !important;
   height: 34px !important;
   padding: 6px 10px !important;
@@ -595,6 +574,14 @@
 #cabinet-quests .quest-ref-art-detail {
   height: 146px !important;
   margin: -4px -4px 10px !important;
+}
+
+#cabinet-quests .quest-ref-art > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 #cabinet-quests .quest-ref-art-overlay {
@@ -931,12 +918,33 @@ ROUND 95 — QUESTS SAFE FORM / AUTO CHECKPOINTS UI
 
 
 
-#cabinet-quests .quest-journal-heading { padding: 10px 14px; }
-#cabinet-quests .quest-journal-heading h2 { margin: 0; }
-#cabinet-quests .quest-ref-toolbar-head { justify-content: flex-end; }
+#cabinet-quests .quest-ref-toolbar {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 0;
+}
+
+#cabinet-quests .quest-ref-card-v39.quest-text-only {
+  grid-template-columns: minmax(0, 1fr) auto !important;
+  min-height: 0 !important;
+  padding: 12px !important;
+}
+
+#cabinet-quests .quest-ref-card-titleblock,
+#cabinet-quests .quest-ref-detail-hero > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#cabinet-quests .quest-ref-stage-card:only-child { grid-column: 1 / -1; }
+@media (max-width: 760px) {
+  #cabinet-quests .quest-ref-card-v39.quest-text-only {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
 #cabinet-quests .quest-ref-filter-grid-v39 { grid-template-columns: minmax(0, 1fr) minmax(150px, 220px) !important; }
 #cabinet-quests .quest-ref-card-description { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-#cabinet-quests .quest-card-open { background: none; border: 0; color: inherit; font: inherit; padding: 0; text-align: left; cursor: pointer; }
+#cabinet-quests .quest-card-open { overflow-wrap: anywhere; background: none; border: 0; color: inherit; font: inherit; padding: 0; text-align: left; cursor: pointer; }
 #cabinet-quests .quest-card-open:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 #cabinet-quests .quest-ref-detail { scroll-margin-block: 12px; }
 @media (min-width: 1121px) {
@@ -961,9 +969,38 @@ ROUND 95 — QUESTS SAFE FORM / AUTO CHECKPOINTS UI
 }
 
 @media (max-width: 760px) {
-  #cabinet-quests .quest-journal-heading,
-  #cabinet-quests .quest-ref-toolbar-v39,
+  #cabinet-quests .quest-ref-toolbar,
   #cabinet-quests .quest-ref-status-tabs-v39 {
     min-width: 0 !important;
   }
 }
+
+#cabinet-quests .quest-return { display: none; }
+#cabinet-quests .quest-ref-list-panel:only-child { grid-column: 1 / -1; }
+#cabinet-quests .quest-ref-detail .quest-ref-detail-goal {
+  display: grid;
+  grid-template-columns: 22px minmax(0,1fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+#cabinet-quests .quest-ref-detail-goal input.quest-checkpoint-toggle {
+  width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: #54ceb8;
+}
+#cabinet-quests .quest-ref-detail-goal.done span { text-decoration: line-through; opacity: .75; }
+#cabinet-quests .quest-reward { overflow-wrap: anywhere; white-space: pre-line; }
+#cabinet-quests .quest-ref-card-titleblock .quest-card-open { min-height: 0; background: transparent; border: none; box-shadow: none; }
+@media (max-width: 760px) {
+  #cabinet-quests .quest-return { display: block; }
+  #cabinet-quests .quest-ref-toolbar .quest-ref-filter-grid-v39 { grid-template-columns: minmax(0,1fr) 40% !important; }
+  #cabinet-quests .quest-ref-filter-field { min-width: 0; }
+}
+
+#cabinet-quests .quest-ref-list .quest-ref-card.quest-ref-card-selected {
+  border-color: #3dadac !important;
+  background: linear-gradient(110deg, #0d4146, #0b1c22) !important;
+  box-shadow: inset 3px 0 #54ceb8 !important;
+}
+#cabinet-quests .quest-ref-detail-card + .quest-reward { margin-top: 10px; }

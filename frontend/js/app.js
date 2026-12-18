@@ -1685,7 +1685,7 @@ function updateUserUI() {
     guestWarning?.classList.add("hidden");
     logoutBtn?.classList.remove("hidden");
     showAuthBtn?.classList.add("hidden");
-    authContainer?.classList.add("hidden");
+    if (authContainer?.open) authContainer.close();
 
     if (userMoney) {
       userMoney.classList.remove("hidden");
@@ -1702,7 +1702,7 @@ function updateUserUI() {
     guestWarning?.classList.remove("hidden");
     logoutBtn?.classList.add("hidden");
     showAuthBtn?.classList.remove("hidden");
-    authContainer?.classList.add("hidden");
+
 
     if (userMoney) {
       userMoney.classList.remove("hidden");
@@ -1861,8 +1861,7 @@ async function handleLogin() {
 
     showToast("Вход выполнен");
   } catch (error) {
-    console.error(error);
-    showToast(error.message || "Ошибка входа");
+    getEl("authMessage").textContent = error.message || "Ошибка входа";
   } finally {
     setBusy(false);
   }
@@ -1890,10 +1889,9 @@ async function handleRegister() {
       actor: email,
     });
 
-    showToast("Регистрация успешна. Теперь войдите.");
+    return true;
   } catch (error) {
-    console.error(error);
-    showToast(error.message || "Ошибка регистрации");
+    getEl("authMessage").textContent = error.message || "Ошибка регистрации";
   } finally {
     setBusy(false);
   }

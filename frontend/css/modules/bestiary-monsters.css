@@ -132,3 +132,49 @@
     gap: 3px;
   }
 }
+
+.bestiari-ref-statblock-drawer {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:is(#cabinet-bestiari, #cabinet-codex) .bestiari-ref-statblock-drawer :is(.bestiari-ref-monster-core-grid, .bestiari-ref-ability-grid) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 6px;
+}
+.bestiari-ref-statblock-drawer .bestiari-ref-ability-grid > div {
+  min-width: 0;
+  text-align: center;
+}
+.bestiari-ref-statblock-drawer .bestiari-ref-meta-line { display: grid; gap: 5px; }
+
+@media (max-width: 440px) {
+  :is(#cabinet-bestiari, #cabinet-codex) .bestiari-ref-statblock-drawer .bestiari-ref-monster-core-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+.catalog-monsters .monster-filters { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.catalog-monsters .monster-filters #monsterReset { grid-column:span 2; }
+.catalog-monsters .monster-filters .btn { background:#103436 !important; color:#ecdfc6 !important; border:1px solid #408783 !important; border-radius:8px; grid-column:auto; }
+.monster-sigil { font:32px/1 Georgia,serif; color:#d5b274; }
+.catalog-monsters .catalog-tile small { overflow-wrap:anywhere; }
+:is(#cabinet-bestiari,#cabinet-codex) .catalog-monsters .bestiari-ref-main-head:not(:has(.bestiari-ref-portrait)) { grid-template-columns:minmax(0,1fr) !important; }
+.catalog-monsters .bestiari-ref-main-head .bestiari-ref-main-actions { grid-column:1/-1; }
+@media(min-width:1181px) {
+  :is(#cabinet-bestiari,#cabinet-codex) .catalog-monsters .bestiari-ref-ability-grid { grid-template-columns:repeat(6,minmax(0,1fr)) !important; }
+}
+@media(max-width:500px){
+  .catalog-monsters .monster-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+
+.monster-switch { display:flex; flex-wrap:wrap; gap:5px; }
+.monster-switch button {
+  flex:1 0 auto; padding:6px 9px; min-height:40px; border:1px solid #53605a; border-radius:8px;
+  background:#0b171d; color:#ecd3a2; font:600 13px system-ui; cursor:pointer;
+}
+.monster-switch button[aria-pressed=true] { border-color:#64e3d6; color:#e4fffa; background:#103f40; }
+.monster-panel:not([hidden]) { display:grid; gap:8px; }
+.monster-panel[hidden] { display:none !important; }

@@ -521,99 +521,6 @@ button:not(:disabled):hover {
   min-height: 18px;
 }
 
-.custom-item-form {
-  margin-bottom: 12px;
-}
-
-.custom-item-form-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.custom-item-form-head h3 {
-  margin: 0;
-}
-
-.custom-item-form-kicker {
-  margin-bottom: 4px;
-  font-size: 0.7rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.custom-item-form-sections {
-  display: grid;
-  gap: 10px;
-}
-
-.custom-item-section {
-  padding: 12px;
-  border: 1px solid rgba(134, 203, 211, 0.12);
-  border-radius: 14px;
-  background:
-    linear-gradient(180deg, rgba(14, 24, 31, 0.74), rgba(7, 13, 18, 0.58));
-}
-
-.custom-item-section h4 {
-  margin: 0 0 10px;
-  color: var(--accent-warm-2);
-}
-
-.custom-item-field-grid,
-.custom-item-text-grid {
-  display: grid;
-  gap: 10px;
-}
-
-.custom-item-field-grid-main {
-  grid-template-columns: minmax(220px, 1.4fr) minmax(88px, 0.45fr) repeat(4, minmax(130px, 1fr));
-}
-
-.custom-item-field-grid-economy {
-  grid-template-columns: repeat(4, minmax(90px, 0.7fr)) repeat(2, minmax(140px, 1fr));
-}
-
-.custom-item-text-grid {
-  grid-template-columns: repeat(3, minmax(180px, 1fr));
-}
-
-.custom-item-check {
-  align-self: end;
-}
-
-.custom-item-form-actions {
-  margin-top: 12px;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.custom-item-form-note {
-  margin-top: 10px;
-}
-
-@media (max-width: 1180px) {
-  .custom-item-field-grid-main,
-  .custom-item-field-grid-economy {
-    grid-template-columns: repeat(3, minmax(140px, 1fr));
-  }
-}
-
-@media (max-width: 760px) {
-  .custom-item-form-head {
-    flex-direction: column;
-  }
-
-  .custom-item-field-grid-main,
-  .custom-item-field-grid-economy,
-  .custom-item-text-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 /* =========================================================
    TRADERS GRID / CARDS
    ========================================================= */
@@ -4298,6 +4205,9 @@ td .item-description-short,
 }
 
 .bestiari-ref-source-list strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
   color: rgba(226,233,235,0.8);
   font-size: 12px;
 }
@@ -4380,7 +4290,7 @@ td .item-description-short,
 
   .bestiari-ref-right-rail {
     position: static;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   }
 }
 
@@ -6419,10 +6329,8 @@ body,
   min-height: 0 !important;
   padding: 14px 16px !important;
   border-radius: 18px !important;
-  background:
-    linear-gradient(90deg, rgba(7, 13, 21, 0.90), rgba(9, 17, 27, 0.74), rgba(7, 13, 21, 0.96)),
-    radial-gradient(circle at 52% 44%, rgba(95, 185, 206, 0.10), transparent 32%),
-    var(--project-r107-panel-bg) !important;
+  background:linear-gradient(95deg,#07141df7 5%,#07141dd9 38%,#07141d55 72%,#07141dab),
+    url("/static/images/atlas-demo.jpg") center 48% / cover no-repeat !important;
   border-color: var(--project-r107-border) !important;
 }
 
@@ -6524,7 +6432,7 @@ body,
 
 /* Module cards: меньше воздуха, одинаковая высота, читаемый быстрый переход. */
 #cabinet-project .project-ref-modules {
-  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
   gap: 10px !important;
 }
 
@@ -7046,3 +6954,32 @@ body,
 #cabinet-project .project-ref-roadmap-disclosure[open] > summary {
   margin-bottom: 12px;
 }
+
+#cabinet-project button.project-ref-module-card { width:100%; text-align:left; cursor:pointer; color:#edcf98; background:#0e2029 !important; border:1px solid #284149; }
+#cabinet-project button.project-ref-module-card:is(:hover,:focus-visible) { background:#143438 !important; border-color:#53d4c6 !important; }
+#cabinet-project .project-copy { display:grid; gap:6px; min-width:0; color:#d5e0e5; font:400 14px/1.45 system-ui; }
+#cabinet-project .project-copy strong { color:#edcf98; font:600 18px Georgia,serif; }
+#cabinet-project .project-ref-module-icon { color:#85dcd3; }
+#cabinet-project .project-ref-roadmap-disclosure > summary { padding-block:8px; color:#edcf98; }
+@media(max-width:680px){
+ #cabinet-project button.project-ref-module-card { min-height:0 !important; padding:11px !important; }
+ #cabinet-project .project-ref-hero { background-image:linear-gradient(180deg,#07141dbc,#07141de0 55%,#07141d6e),url("/static/images/atlas-demo.jpg") !important; }
+ #cabinet-project .project-ref-hero .project-ref-hero-copy p { color:#e4eced !important; }
+}
+
+#authContainer { margin:auto; padding:0; width:min(900px,94vw); max-height:94dvh; border:1px solid #816943; border-radius:18px; background:#0c1a22; color:#e7e5d8; }
+#authContainer::backdrop { background:#02090dd9; }
+#authContainer [hidden],#authContainer:not([open]),#authMessage:empty { display:none !important; }
+.auth-scene { display:grid; grid-template-columns:1fr 1.1fr; }
+.auth-brand { display:grid; align-content:center; text-align:center; font:bold 54px/1 Georgia,serif; color:#ffe2a6; text-shadow:0 3px 8px #000; background:linear-gradient(#08131b44,#08131baa),url("/static/images/atlas-demo.jpg") center/cover; }
+#accountAccess { display:grid; gap:15px; padding:44px 32px 26px; background:linear-gradient(145deg,#172e36,#09141d); text-align:left; }
+#accountAccess h2 { font:600 28px Georgia,serif; color:#f1d5a5; text-align:center; margin:0 0 6px; }
+#accountAccess label,#authRepeat { display:grid; gap:7px; font:500 15px/1.4 system-ui; }
+#accountAccess input:not([type=checkbox]) { min-width:0; width:100%; box-sizing:border-box; background:#08151c; color:#fff; font-size:16px; border:1px solid #456067; padding:12px; border-radius:8px; }
+#accountAccess .auth-reveal { display:flex; align-items:center; }
+#authReveal { width:18px; height:18px; }
+#accountAccess button { min-height:44px; cursor:pointer; color:#90efe4; background:transparent; border:none; }
+#accountAccess button[type=submit] { background:linear-gradient(#147774,#0b444b); border:1px solid #55d9cc; border-radius:9px; color:white; }
+#authClose { position:absolute; top:0; right:6px; width:44px; font-size:24px; }
+#authMessage { color:#ffdaa3; margin:0; }
+@media(max-width:700px){.auth-scene { grid-template-columns:minmax(0,1fr); } .auth-brand { display:flex; gap:8px; justify-content:center; font-size:26px; padding:15px; } #accountAccess { padding:18px; gap:12px; }}

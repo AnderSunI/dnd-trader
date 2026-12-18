@@ -7403,6 +7403,25 @@ body.cabinet-tab-masterroom #cabinetModal:not(.cabinet-rail-collapsed) .cabinet-
   font-size: .82rem;
 }
 
+#cabinet-masterroom .shared-gm-inspector [hidden] {
+  display: none;
+}
+
+#cabinet-masterroom .shared-equipment-review {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--shared-border);
+}
+
+#cabinet-masterroom .shared-equipment-review span {
+  flex: 1 1 100%;
+  line-height: 1.5;
+}
+
 #cabinet-masterroom .shared-gm-inspector strong,
 #cabinet-masterroom .shared-gm-inspector small {
   display: block;

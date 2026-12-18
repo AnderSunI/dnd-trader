@@ -408,23 +408,7 @@ def _run_post_patch_cleanup(engine: Engine, conn, inspector, table_names: set[st
             except Exception as exc:
                 print(f"[schema-patch] cleanup warning {table_name}.{column_name}: {exc}")
 
-    # Single-user legacy rescue: if old Character rows had no user_id, attach
-    # them to the first user instead of leaving them orphaned. If there are no
-    # users, this safely does nothing.
-    if "characters" in table_names and "users" in table_names:
-        character_columns = _table_columns(inspector, "characters")
-        user_columns = _table_columns(inspector, "users")
-        if "user_id" in character_columns and "id" in user_columns:
-            try:
-                conn.execute(
-                    text(
-                        'UPDATE "characters" '
-                        'SET "user_id" = (SELECT "id" FROM "users" ORDER BY "id" ASC LIMIT 1) '
-                        'WHERE "user_id" IS NULL'
-                    )
-                )
-            except Exception as exc:
-                print(f"[schema-patch] cleanup warning characters.user_id backfill: {exc}")
+    # Leave legacy characters unassigned until ownership is explicitly verified.
 
 
 def run_legacy_schema_patch(engine: Engine) -> None:

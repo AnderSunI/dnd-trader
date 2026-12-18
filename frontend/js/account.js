@@ -56,11 +56,12 @@ const ACCOUNT_SECTIONS = [
   { key: "profile", label: "Профиль" },
   { key: "friends", label: "Друзья" },
   { key: "chat", label: "Чат" },
-  { key: "parties", label: "Столы / Партии" },
+  { key: "privacy", label: "Приватность" },
+  { key: "settings", label: "Настройки" },
+  { key: "parties", label: "Столы и партии" },
   { key: "characters", label: "Персонажи" },
   { key: "showcase", label: "Витрина" },
   { key: "trade", label: "Обмен" },
-  { key: "settings", label: "Настройки" },
 ];
 
 function getAccountHistoryActor() {
@@ -294,7 +295,7 @@ function renderSocialProfilePanel() {
   if (!user) {
     return `
       <aside class="cabinet-block account-social-profile-panel account-social-profile-empty">
-        <div class="account-hub-kicker">Player profile</div>
+        <div class="account-hub-kicker">Профиль игрока</div>
         <h4 class="account-social-title">Профиль игрока</h4>
         <div class="account-social-empty account-social-profile-empty-box">Выбери друга или найденного игрока — здесь появятся профиль, статус, витрина и быстрые действия.</div>
       </aside>
@@ -311,7 +312,7 @@ function renderSocialProfilePanel() {
   const activeCharacter = user.active_character || user.showcase?.active_character || null;
   const activeParty = user.active_party || user.showcase?.active_party || null;
   const about = user.bio || user.about_me || user.showcase?.about_me || user.short_status || "Профиль пока почти пуст.";
-  const relationshipState = getFriendRelationshipState(user);
+  const relationshipState = getFriendRelationshipState(user.id);
   const isFriend = relationshipState === "friend";
 
   return `
@@ -325,7 +326,7 @@ function renderSocialProfilePanel() {
             ${avatar ? `<img src="${escapeHtml(avatar)}" alt="${escapeHtml(displayName)} avatar">` : `<span>${escapeHtml(displayName.slice(0, 1).toUpperCase())}</span>`}
           </div>
           <div class="account-social-profile-title">
-            <div class="account-hub-kicker">Player profile</div>
+            <div class="account-hub-kicker">Профиль игрока</div>
             <h4>${escapeHtml(displayName)}</h4>
             <span>@${escapeHtml(nickname)}</span>
           </div>
@@ -364,33 +365,6 @@ function renderSocialProfilePanel() {
         </div>
       </div>
     </aside>
-  `;
-}
-
-function renderOnlineFriendsPanel() {
-  const friends = Array.isArray(ACCOUNT_STATE.friends?.friends) ? ACCOUNT_STATE.friends.friends : [];
-  const onlineFriends = friends.map((entry) => entry?.friend || entry?.user || entry).filter((user) => user?.is_online);
-
-  return `
-    <section class="cabinet-block account-social-online-panel">
-      <div class="account-social-panel-head">
-        <div>
-          <div class="account-hub-kicker">Online</div>
-          <h4 class="account-social-title">Сейчас онлайн</h4>
-        </div>
-        <span class="meta-item">${escapeHtml(String(onlineFriends.length))}</span>
-      </div>
-      <div class="account-social-online-list">
-        ${onlineFriends.length
-          ? onlineFriends.map((user) => `
-            <button class="account-social-online-row" type="button" data-account-view-profile="${escapeHtml(String(user.id || ""))}">
-              ${renderAccountChatAvatar(user, "account-chat-avatar account-chat-avatar-small")}
-              <span>${escapeHtml(user.display_name || user.nickname || "Игрок")}</span>
-            </button>
-          `).join("")
-          : `<div class="account-social-empty account-social-empty-small">Сейчас никто из друзей не онлайн.</div>`}
-      </div>
-    </section>
   `;
 }
 
@@ -501,7 +475,7 @@ function getChatEntries() {
 function getFriendRelationshipState(userId) {
   const targetId = Number(userId || 0);
   if (!targetId) return "none";
-  if ((ACCOUNT_STATE.friends?.friends || []).some((entry) => Number(entry?.friend?.id || 0) === targetId)) {
+  if ((ACCOUNT_STATE.friends?.friends || []).some((entry) => Number((entry?.friend || entry?.user || entry)?.id || 0) === targetId)) {
     return "friend";
   }
   if ((ACCOUNT_STATE.friends?.outgoing_requests || []).some((entry) => Number(entry?.user?.id || 0) === targetId)) {
@@ -553,6 +527,14 @@ function ensureChatPolling() {
       if (ACCOUNT_STATE.activeConversationId) {
         await loadMessages(ACCOUNT_STATE.activeConversationId, { silent: true });
       }
+      if (ACCOUNT_STATE.section !== "chat") return;
+      const chat = getAccountRoot().querySelector(".direct-chat");
+      if (chat?.querySelector(".dialog-search")?.value ||
+          chat?.querySelector("#accountChatMessageInput")?.value ||
+          chat?.querySelector("textarea:focus, input:focus")) {
+        refreshChatThread(chat);
+        return;
+      }
       renderAccountModule();
     } catch (_) {}
   }, 8000);
@@ -564,9 +546,9 @@ function isAuthError(error) {
 
 function roleBadgeLabel(user) {
   const preferred = safeText(user?.preferred_role || user?.role || "player", "player").toLowerCase();
-  if (preferred === "both") return "mixed";
-  if (preferred === "gm") return "gm";
-  return "player";
+  if (preferred === "both") return "Игрок и мастер";
+  if (preferred === "gm") return "Мастер";
+  return "Игрок";
 }
 
 function getCharacterNameState(character) {
@@ -579,7 +561,7 @@ function getCharacterNameState(character) {
     table_manual: "Ручное имя за столом",
     character_manual: "Ручное имя персонажа",
     manual: "Ручное имя персонажа",
-    lss: "Из LSS",
+    lss: "Из ЛСС",
     fallback: "Базовое имя",
   };
   return {
@@ -627,55 +609,43 @@ function renderMediaSlot(kind, title, description, previewUrl) {
 }
 
 function renderShowcaseGallery() {
-  const media = getProfileMedia();
-  const items = Array.isArray(media.showcase) ? media.showcase : [];
-  const pendingPreview = getPendingMediaData("showcase").dataUrl;
+  const items = getProfileMedia().showcase;
   return `
-    <div class="cabinet-block">
-      <div class="flex-between account-hub-card-head">
-        <div>
-          <h4 class="account-hub-card-title">Витрина и скриншоты</h4>
-          <div class="muted account-hub-card-copy">Можно хранить игровые скрины, арты и обложку профиля.</div>
-        </div>
-        <div class="trader-meta cabinet-header-meta">
-          <button class="btn btn-primary" type="button" data-account-pick-media="showcase">Добавить скрин</button>
-          <button class="btn" type="button" data-account-upload-media="showcase">Загрузить выбранное</button>
-        </div>
-      </div>
-      <div class="profile-grid account-media-slot-grid account-showcase-upload-grid">
-        <div class="account-media-preview ${pendingPreview ? "account-media-preview-filled" : ""}" data-account-media-preview="showcase">
-          ${pendingPreview ? `<img src="${escapeHtml(pendingPreview)}" alt="showcase preview" class="account-media-preview-image">` : `<div class="muted account-media-preview-empty">Drag-and-drop через браузер пока не нужен: достаточно выбора файла, превью и серверной загрузки.</div>`}
-        </div>
-        <div class="filter-group">
-          <label>Подпись к скрину</label>
-          <input id="accountShowcaseCaptionInput" type="text" maxlength="160" placeholder="Например: победа над боссом или арт персонажа">
-          <div class="muted account-media-slot-note">Первый или помеченный primary элемент становится обложкой витрины.</div>
-        </div>
-      </div>
+    <div class="gallery-hub">
+      <header class="cab-actions">
+        <h2 class="cab-title">Витрина</h2>
+        <button class="btn btn-primary" type="button" data-account-pick-media="showcase">Добавить изображение</button>
+      </header>
+      <section class="gallery-draft cab-panel cab-fields cab-actions" hidden>
+        <div data-account-media-preview="showcase"></div>
+        <label>Подпись<input id="accountShowcaseCaptionInput" type="text" maxlength="160" placeholder="Например, первая встреча партии"></label>
+        <button class="btn btn-primary" type="button" data-account-upload-media="showcase">Загрузить</button>
+        <button class="btn" type="button" data-gallery-reset>Отменить</button>
+      </section>
       <input id="accountShowcaseFileInput" type="file" accept="image/*" hidden>
       ${
         items.length
-          ? `<div class="account-showcase-grid">
+          ? `<div class="gallery-grid">
               ${items.map((entry) => `
                 <article class="account-showcase-card">
                   <div class="account-showcase-thumb">
-                    <img src="${escapeHtml(entry.url || "")}" alt="${escapeHtml(entry.caption || "showcase")}">
+                    <img src="${escapeHtml(entry.url || "")}" alt="${escapeHtml(entry.caption || "Изображение витрины")}">
                   </div>
                   <div class="flex-between account-showcase-card-head">
                     <div>
                       <div class="account-showcase-card-title">${escapeHtml(entry.caption || "Без подписи")}</div>
-                      <div class="muted account-showcase-card-note">${entry.is_primary ? "Обложка витрины" : "Доп. скрин"}</div>
+                      <div class="muted account-showcase-card-note">${entry.is_primary ? "Обложка витрины" : "Изображение"}</div>
                     </div>
-                    ${entry.is_primary ? `<span class="meta-item">primary</span>` : ""}
+
                   </div>
-                  <div class="cart-buttons account-showcase-card-actions">
+                  <div class="cab-actions gallery-actions">
                     ${entry.is_primary ? "" : `<button class="btn" type="button" data-account-set-primary-media="${escapeHtml(entry.id)}">Сделать обложкой</button>`}
                     <button class="btn btn-danger" type="button" data-account-delete-media="${escapeHtml(entry.id)}">Удалить</button>
                   </div>
                 </article>
               `).join("")}
             </div>`
-          : `<div class="muted">Витрина пока пустая. Загрузите первый скрин или арт.</div>`
+          : `<div class="muted">Добавьте иллюстрацию или снимок игры до 8 МБ. Первое изображение станет обложкой витрины.</div>`
       }
     </div>
   `;
@@ -694,8 +664,10 @@ function renderAccountHero() {
     : `<div class="account-hub-avatar-fallback">${escapeHtml((user.nickname || user.email || "U").slice(0, 1).toUpperCase())}</div>`;
   const isGm = String(user.role || "").trim().toLowerCase() === "gm";
   const lssName = getCurrentLssCharacterName();
-  const partiesCount = getCurrentParties().length;
-  const charactersCount = getCurrentCharacters().length;
+  const parties = getCurrentParties();
+  const characters = getCurrentCharacters();
+  const partiesCount = parties.length;
+  const charactersCount = characters.length;
   const friendsCount = ACCOUNT_STATE.friends?.friends?.length || getCurrentShowcase().friends_count || 0;
   const showcaseCount = (getProfileMedia().showcase || []).length;
   const createdAt = user.created_at || user.createdAt || ACCOUNT_STATE.account?.created_at || "";
@@ -713,103 +685,79 @@ function renderAccountHero() {
             @${escapeHtml(user.nickname || user.username || "player")}
           </div>
           <div class="account-clean-status-line account-reference-status-line">
-            <span class="meta-item">👑 Роль: ${escapeHtml(roleBadgeLabel(user))}</span>
+            <span class="meta-item">Роль: ${escapeHtml(roleBadgeLabel(user))}</span>
             ${renderOnlineBadge(user)}
             ${createdAt ? `<span class="meta-item">🗓️ Создан: ${escapeHtml(formatDateTime(createdAt))}</span>` : ""}
-            ${lssName ? `<span class="meta-item">🎲 LSS: ${escapeHtml(lssName)}</span>` : `<span class="meta-item">🎲 LSS: Персонаж</span>`}
+            ${lssName ? `<span class="meta-item">Персонаж: ${escapeHtml(lssName)}</span>` : ``}
           </div>
           ${user.short_status ? `<div class="account-reference-short-status">${escapeHtml(user.short_status)}</div>` : ""}
         </div>
-        <div class="account-clean-actions account-reference-actions">
+        <div class="account-profile-tools cab-actions">
           <button class="btn ${isGm ? "btn-danger" : "btn-primary"}" type="button" id="accountToggleGmModeBtn">
-            ${isGm ? "Player mode" : "GM mode"}
+            ${isGm ? "Режим игрока" : "Режим мастера"}
           </button>
-          <button class="btn btn-primary" type="button" data-account-section-open="masterroom">👥 Открыть Master Room</button>
-          <button class="btn" type="button" data-account-section="chat">💬 Открыть чат</button>
-          <button class="btn btn-danger account-hub-logout-btn" type="button" data-account-logout="1">🚪 Выйти</button>
+          <button class="btn btn-primary" type="button" data-account-section-open="masterroom">Открыть Master Room</button>
+          <button class="btn btn-danger account-hub-logout-btn" type="button" data-account-logout="1">Выйти</button>
         </div>
       </div>
 
-      <div class="account-clean-summary-grid account-reference-summary-grid">
-        <div class="account-clean-summary-card"><span>Персонажи</span><strong>${escapeHtml(String(charactersCount))}</strong></div>
-        <div class="account-clean-summary-card"><span>Партии</span><strong>${escapeHtml(String(partiesCount))}</strong></div>
-        <div class="account-clean-summary-card"><span>Друзья</span><strong>${escapeHtml(String(friendsCount))}</strong></div>
-        <div class="account-clean-summary-card"><span>Витрина</span><strong>${escapeHtml(String(showcaseCount))}</strong></div>
+      <div class="profile-overview">
+        <button type="button" data-account-section="parties">
+          <strong>Мои партии · ${partiesCount}</strong>
+          <span>${escapeHtml(parties.slice(0, 3).map(entry => entry.title || "Стол").join(" · ") || "Нет партий")}</span>
+        </button>
+        <button type="button" data-account-section="characters">
+          <strong>Персонажи · ${charactersCount}</strong>
+          <span>${escapeHtml(characters.slice(0, 3).map(entry => getCharacterNameState(entry).resolved).join(" · ") || "Нет персонажей")}</span>
+        </button>
+        <button type="button" data-account-section="friends"><strong>Друзья</strong><span>${escapeHtml(String(friendsCount))}</span></button>
+        <button type="button" data-account-section="showcase"><strong>Витрина</strong><span>${escapeHtml(String(showcaseCount))}</span></button>
       </div>
-
-      ${user.bio ? `<details class="account-clean-details account-reference-drawer account-reference-quick-drawer">
-        <summary>О себе</summary>
-        <div>${escapeHtml(user.bio)}</div>
+      ${user.bio ? `<details class="profile-bio" ${user.bio.length < 240 ? "open" : ""}>
+        <summary>О себе</summary><p>${escapeHtml(user.bio)}</p>
       </details>` : ""}
     </section>
   `;
 }
 
 function renderSectionNav() {
-  const orderedKeys = ["profile", "friends", "parties", "characters", "showcase", "trade", "settings", "chat"];
-  const sectionMeta = {
-    profile: { icon: "👤", label: "Профиль" },
-    friends: { icon: "👥", label: "Друзья" },
-    parties: { icon: "⚔️", label: "Столы / Партии" },
-    characters: { icon: "🪖", label: "Персонажи" },
-    showcase: { icon: "🖼️", label: "Витрина" },
-    trade: { icon: "🔄", label: "Обмен" },
-    settings: { icon: "⚙️", label: "Настройки", iconOnly: true },
-    chat: { icon: "💬", label: "Чат" },
-  };
-
-  const orderedSections = orderedKeys
-    .map((key) => ACCOUNT_SECTIONS.find((section) => section.key === key))
-    .filter(Boolean);
-
+  const links = ACCOUNT_SECTIONS.map(({ key, label }) => {
+    const current = ACCOUNT_STATE.section === key;
+    return `<button type="button" class="account-section-link" data-account-section="${key}"
+      aria-current="${current ? "page" : "false"}">${label}</button>`;
+  }).join("");
   return `
-    <div class="cabinet-block account-hub-nav account-hub-nav-shell account-clean-nav account-steam-nav">
-      <div class="account-hub-tab-row account-clean-tab-row account-steam-tab-row">
-        ${orderedSections.map((section) => {
-          const meta = sectionMeta[section.key] || { icon: "•", label: section.label || section.key };
-          const activeClass = ACCOUNT_STATE.section === section.key ? "active" : "";
-          const iconOnlyClass = meta.iconOnly ? "account-nav-tab-icon-only" : "";
-          return `
-            <button
-              class="btn account-nav-tab ${activeClass} ${iconOnlyClass}"
-              type="button"
-              data-account-section="${escapeHtml(section.key)}"
-              title="${escapeHtml(meta.label)}"
-              aria-label="${escapeHtml(meta.label)}"
-            >
-              <span class="account-nav-tab-icon" aria-hidden="true">${escapeHtml(meta.icon)}</span>
-              ${meta.iconOnly ? "" : `<span class="account-nav-tab-label">${escapeHtml(meta.label)}</span>`}
-            </button>
-          `;
-        }).join("")}
-      </div>
-    </div>
-  `;
+    <nav class="account-sections" aria-label="Мой аккаунт">
+      <div class="account-section-links">${links}</div>
+      <label class="account-section-picker cab-fields">Раздел аккаунта
+        <select id="accountSectionPicker">
+          ${ACCOUNT_SECTIONS.map(({ key, label }) => `<option value="${key}" ${key === ACCOUNT_STATE.section ? "selected" : ""}>${label}</option>`).join("")}
+        </select>
+      </label>
+    </nav>`;
 }
 
+function renderProfileMediaCompact(kind, title, previewUrl, recommendedSize) {
 
-function renderProfileMediaCompact(kind, title, description, previewUrl, recommendedSize) {
-  const pendingPreview = getPendingMediaData(kind).dataUrl;
-  const effectivePreview = pendingPreview || previewUrl;
   const fileInputId = `account${kind.charAt(0).toUpperCase() + kind.slice(1)}FileInput`;
   const urlInputId = kind === "avatar" ? "accountAvatarUrlInput" : "accountBannerUrlInput";
   return `
-    <div class="account-profile-media-compact account-profile-media-${escapeHtml(kind)} ${effectivePreview ? "has-preview" : ""}">
+    <div class="account-profile-media-compact account-profile-media-${escapeHtml(kind)} ${previewUrl ? "has-preview" : ""}">
       <div class="account-profile-media-preview" data-account-media-preview="${escapeHtml(kind)}">
-        ${effectivePreview
-          ? `<img src="${escapeHtml(effectivePreview)}" alt="${escapeHtml(title)}">`
-          : `<span>＋</span>`}
+        ${previewUrl
+          ? `<img src="${escapeHtml(previewUrl)}" alt="${escapeHtml(title)}">`
+          : `<span aria-hidden="true">◇</span>`}
       </div>
       <div class="account-profile-media-copy">
         <strong>${escapeHtml(title)}</strong>
-        <span>${escapeHtml(description)}</span>
-        <small>${escapeHtml(recommendedSize)}</small>
-        <div class="account-profile-media-actions">
-          <button class="btn" type="button" data-account-pick-media="${escapeHtml(kind)}">Выбрать</button>
-          <button class="btn btn-primary" type="button" data-account-upload-media="${escapeHtml(kind)}">Загрузить</button>
-          <button class="btn btn-danger" type="button" data-account-delete-media="${escapeHtml(kind)}">Очистить</button>
+        <small>${escapeHtml(recommendedSize)} · до 4 МБ</small>
+        <span role="status" data-media-status></span>
+        <div class="account-profile-media-actions cab-actions">
+          <button class="btn" type="button" data-account-pick-media="${escapeHtml(kind)}">Выбрать файл</button>
+          <button class="btn btn-primary" type="button" disabled data-account-upload-media="${escapeHtml(kind)}">Загрузить</button>
+          <button class="btn btn-danger" type="button" data-account-delete-media="${escapeHtml(kind)}" ${previewUrl ? "" : "hidden"}>Удалить</button>
         </div>
-        <input id="${urlInputId}" class="account-profile-media-url" type="text" value="${escapeHtml(previewUrl || "")}" placeholder="URL fallback">
+        <details class="profile-url"><summary>Указать ссылку</summary><input aria-label="Ссылка на изображение" id="${urlInputId}" class="account-profile-media-url" type="text" value="${escapeHtml(previewUrl || "")}" placeholder="https://…"></details>
       </div>
       <input id="${fileInputId}" type="file" accept="image/*" hidden>
     </div>
@@ -834,20 +782,19 @@ function renderProfileSection() {
     <div class="account-profile-reference-grid account-profile-reference-grid-round112">
       <details class="cabinet-block account-clean-details account-reference-drawer account-profile-info-card account-profile-edit-drawer">
         <summary>
-          <span class="account-profile-section-title">Информация профиля</span>
-          <small>редактирование</small>
+          <span class="account-profile-section-title">Редактировать профиль</span>
         </summary>
         <div class="account-profile-edit-layout">
           <div class="account-profile-form-grid">
             <label class="account-profile-field account-profile-field-with-icon">
-              <span>Username / nickname</span>
+              <span>Имя пользователя</span>
               <div class="account-profile-input-wrap">
                 <i aria-hidden="true">👤</i>
-                <input id="accountNicknameInput" type="text" value="${escapeHtml(user.nickname || "")}" placeholder="nickname">
+                <input id="accountNicknameInput" type="text" value="${escapeHtml(user.nickname || "")}" placeholder="Никнейм">
               </div>
             </label>
             <label class="account-profile-field account-profile-field-with-icon">
-              <span>Display name</span>
+              <span>Отображаемое имя</span>
               <div class="account-profile-input-wrap">
                 <i aria-hidden="true">T</i>
                 <input id="accountDisplayNameInput" type="text" value="${escapeHtml(user.display_name || "")}" placeholder="Введите отображаемое имя">
@@ -867,31 +814,28 @@ function renderProfileSection() {
                 <textarea id="accountBioInput" rows="4" placeholder="Расскажите о себе, интересах, стиле игры...">${escapeHtml(user.bio || "")}</textarea>
               </div>
             </label>
+            <div class="account-profile-save-row cab-actions">
+              <button class="btn btn-primary" type="button" id="accountSaveProfileBtn">Сохранить профиль</button>
+              <span class="muted">Сохраняет текст и ссылки. Файлы загружаются отдельно.</span>
+            </div>
           </div>
 
           <details class="account-clean-details account-reference-drawer account-profile-media-drawer">
             <summary>
-              <span class="account-profile-section-title">Медиа профиля</span>
-              <small>аватар и баннер</small>
+              <span class="account-profile-section-title">Аватар и обложка</span>
             </summary>
             <div class="account-profile-media-column">
-              ${renderProfileMediaCompact("avatar", "Аватар", "Загрузите аватар", media.avatar?.url || user.avatar_url || "", media.avatar?.description || "Рекомендуемый размер 512×512 px")}
-              ${renderProfileMediaCompact("banner", "Баннер профиля", "Загрузите баннер", media.banner?.url || user.banner_url || "", media.banner?.description || "Рекомендуемый размер 1920×640 px")}
+              ${renderProfileMediaCompact("avatar", "Аватар", media.avatar?.url || user.avatar_url || "", media.avatar?.description || "512 × 512")}
+              ${renderProfileMediaCompact("banner", "Обложка", media.banner?.url || user.banner_url || "", media.banner?.description || "1920 × 640")}
             </div>
           </details>
         </div>
-        <div class="account-profile-save-row">
-          <button class="btn btn-primary" type="button" id="accountSaveProfileBtn">Сохранить профиль</button>
-          <span class="muted">Изменения применятся в шапке, social-профиле и витрине.</span>
-        </div>
-      </details>
-
       <section class="cabinet-block account-profile-preview-card account-profile-preview-card-round112 ${banner ? "has-profile-banner" : "has-default-profile-art"}">
         <div class="account-profile-preview-bg" aria-hidden="true">
           <img src="${escapeHtml(previewBanner)}" alt="">
         </div>
         <div class="account-profile-preview-content">
-          <div class="account-profile-preview-kicker">Личный кабинет — превью</div>
+          <div class="account-profile-preview-kicker">Как выглядит сохранённый профиль</div>
           <div class="account-profile-preview-row">
             <div class="account-profile-preview-avatar">
               ${avatar ? `<img src="${escapeHtml(avatar)}" alt="${escapeHtml(displayName)}">` : `<span>✦</span>`}
@@ -907,10 +851,11 @@ function renderProfileSection() {
           <div class="account-profile-preview-strip">
             <div><span>Персонаж</span><strong>${escapeHtml(activeCharacter?.name || getCurrentLssCharacterName() || "Не выбран")}</strong></div>
             <div><span>Партия</span><strong>${escapeHtml(activeParty?.title || "Не выбрана")}</strong></div>
-            <div><span>Витрина</span><strong>${escapeHtml(String((media.showcase || []).length))} media</strong></div>
+            <div><span>Витрина</span><strong>${escapeHtml(String((media.showcase || []).length))}</strong></div>
           </div>
         </div>
       </section>
+      </details>
     </div>
   `;
 }
@@ -922,21 +867,9 @@ function lssCharacterMeta(user, activeCharacter) {
 function renderFriendsSearch() {
   const results = Array.isArray(ACCOUNT_STATE.searchResults) ? ACCOUNT_STATE.searchResults : [];
   return `
-    <section class="cabinet-block account-social-search account-social-search-discord">
-      <div class="account-social-search-head">
-        <div>
-          <div class="account-hub-kicker">Social search</div>
-          <h4 class="account-social-title">Поиск и добавление</h4>
-          <div class="muted account-social-copy">Найди игрока по нику, display name или email. Выбери профиль, чтобы посмотреть статус, витрину и быстрые действия.</div>
-        </div>
-        <span class="meta-item">${escapeHtml(String(results.length))} найдено</span>
-      </div>
-
-      <div class="account-social-search-row account-social-search-row-discord">
-        <div class="filter-group">
-          <label>Поиск игрока</label>
-          <input id="accountFriendsSearchInput" type="text" value="${escapeHtml(ACCOUNT_STATE.searchQuery || "")}" placeholder="Ник, display name или email">
-        </div>
+    <section class="friends-search">
+      <div class="friends-query cab-fields cab-actions">
+        <input aria-label="Поиск игрока" id="accountFriendsSearchInput" type="search" value="${escapeHtml(ACCOUNT_STATE.searchQuery || "")}" placeholder="Ник, имя или почта">
         <button class="btn btn-primary" type="button" id="accountFriendsSearchBtn">Найти</button>
       </div>
 
@@ -956,7 +889,7 @@ function renderFriendsSearch() {
                 </div>
               </div>
             `).join("")
-          : `<div class="account-social-empty">Здесь появятся найденные игроки. Введи ник, display name или email.</div>`}
+          : ACCOUNT_STATE.searchQuery ? '<div class="account-social-empty">Игроки не найдены</div>' : ""}
       </div>
     </section>
   `;
@@ -968,56 +901,50 @@ function renderFriendsList() {
   const incoming = Array.isArray(state.incoming_requests) ? state.incoming_requests : [];
   const outgoing = Array.isArray(state.outgoing_requests) ? state.outgoing_requests : [];
 
+  const users = friends.map(entry => entry.friend || entry.user || entry);
+  const online = users.filter(user => user.is_online);
+  const visible = ACCOUNT_STATE.onlineOnly ? online : users;
   return `
-    <div class="account-social-shell account-social-shell-discord">
-      <div class="account-social-discord-layout account-social-discord-layout-profile">
-        <aside class="account-social-sidebar">
-          ${renderFriendsSearch()}
-          ${renderOnlineFriendsPanel()}
-        </aside>
-
-        <div class="account-social-mainstack">
-          <section class="cabinet-block account-social-panel account-social-panel-main account-social-panel-friends">
-            <div class="account-social-panel-head">
-              <div>
-                <div class="account-hub-kicker">Party network</div>
-                <h4 class="account-social-title">Друзья</h4>
-                <div class="muted account-social-copy">Контакты, online-статус, профиль, чат и обмен без лишних дублей.</div>
-              </div>
-              <span class="meta-item">${escapeHtml(String(friends.length))}</span>
-            </div>
-            <div class="account-social-list account-social-list-friends">
-              ${friends.length
-                ? friends.map((entry) => {
-                    const friend = entry.friend || entry.user || entry || {};
+    <div class="friends-page">
+      <section class="friends-directory cab-panel">
+        <h2 class="cab-title">Друзья</h2>
+        ${renderFriendsSearch()}
+        <div class="friends-switch cab-actions">
+          <button type="button" class="btn" aria-pressed="${!ACCOUNT_STATE.onlineOnly}" data-friend-filter="all">Все · ${users.length}</button>
+          <button type="button" class="btn" aria-pressed="${Boolean(ACCOUNT_STATE.onlineOnly)}" data-friend-filter="online">В сети · ${online.length}</button>
+          <button type="button" class="btn" data-friend-requests>Заявки · ${incoming.length + outgoing.length}</button>
+        </div>
+        <div class="friends-list">
+              ${visible.length
+                ? visible.map(friend => {
                     const isSelected = String(ACCOUNT_STATE.selectedSocialProfileId || "") === String(friend.id || "");
                     return `
-                      <div class="account-social-friend-card account-social-friend-card-main ${isSelected ? "account-social-friend-card-active" : ""}">
+                      <div class="friend-line cab-actions ${isSelected ? "is-selected" : ""}">
                         ${renderAccountChatAvatar(friend)}
                         <div class="account-social-person-copy">
-                          <strong>${escapeHtml(friend.display_name || friend.nickname || "Игрок")}</strong>
+                          <button class="friend-name" title="Открыть профиль" type="button" data-account-view-profile="${escapeHtml(String(friend.id || ""))}"><strong>${escapeHtml(friend.display_name || friend.nickname || "Игрок")}</strong></button>
                           <span>@${escapeHtml(friend.nickname || "")}</span>
                           ${renderOnlineBadge(friend)}
                           ${friend.short_status ? `<small>${escapeHtml(friend.short_status)}</small>` : ""}
                         </div>
-                        <div class="account-social-actions account-social-actions-main">
-                          <button class="btn" type="button" data-account-view-profile="${escapeHtml(String(friend.id || ""))}">Профиль</button>
+
                           <button class="btn" type="button" data-account-open-chat="${escapeHtml(String(friend.id || ""))}">Чат</button>
+                        <details class="friend-more"><summary>Ещё</summary>
                           <button class="btn" type="button" data-account-open-trade="${escapeHtml(String(friend.id || ""))}">Обмен</button>
-                          <button class="btn btn-danger" type="button" data-account-remove-friend="${escapeHtml(String(friend.id || ""))}">Удалить</button>
-                        </div>
+                          <button class="btn btn-danger" type="button" data-account-remove-friend="${escapeHtml(String(friend.id || ""))}">Удалить из друзей</button>
+                        </details>
                       </div>
                     `;
                   }).join("")
-                : `<div class="account-social-empty">Друзей пока нет. Используй поиск слева, чтобы собрать свой social hub.</div>`}
-            </div>
-          </section>
-
-          <div class="account-social-request-grid">
-            <section class="cabinet-block account-social-panel">
+                : `<p class="muted">${users.length ? "Сейчас никто из друзей не в сети." : "Найдите игрока по имени, чтобы добавить его в друзья."}</p>`}
+        </div>
+      </section>
+      <aside class="friends-side">
+        ${ACCOUNT_STATE.selectedSocialProfileId && getSocialUserById(ACCOUNT_STATE.selectedSocialProfileId) ? `<div class="friend-focus" tabindex="-1">${renderSocialProfilePanel()}</div>` : ""}
+        <div class="friends-requests" tabindex="-1">
+            <section class="cab-panel cab-actions">
               <div class="account-social-panel-head">
                 <div>
-                  <div class="account-hub-kicker">Incoming</div>
                   <h4 class="account-social-title">Входящие заявки</h4>
                 </div>
                 <span class="meta-item">${escapeHtml(String(incoming.length))}</span>
@@ -1027,7 +954,7 @@ function renderFriendsList() {
                   ? incoming.map((entry) => {
                       const user = entry.user || {};
                       return `
-                        <div class="account-social-request-card">
+                        <div class="friend-request">
                           ${renderAccountChatAvatar(user, "account-chat-avatar account-chat-avatar-small")}
                           <div class="account-social-person-copy">
                             <strong>${escapeHtml(user.display_name || user.nickname || "Игрок")}</strong>
@@ -1046,10 +973,9 @@ function renderFriendsList() {
               </div>
             </section>
 
-            <section class="cabinet-block account-social-panel">
+            <section class="cab-panel cab-actions">
               <div class="account-social-panel-head">
                 <div>
-                  <div class="account-hub-kicker">Outgoing</div>
                   <h4 class="account-social-title">Исходящие заявки</h4>
                 </div>
                 <span class="meta-item">${escapeHtml(String(outgoing.length))}</span>
@@ -1059,7 +985,7 @@ function renderFriendsList() {
                   ? outgoing.map((entry) => {
                       const user = entry.user || entry.target_user || {};
                       return `
-                        <div class="account-social-request-card">
+                        <div class="friend-request">
                           ${renderAccountChatAvatar(user, "account-chat-avatar account-chat-avatar-small")}
                           <div class="account-social-person-copy">
                             <strong>${escapeHtml(user.display_name || user.nickname || "Игрок")}</strong>
@@ -1077,432 +1003,400 @@ function renderFriendsList() {
               </div>
             </section>
           </div>
-        </div>
-
-        ${renderSocialProfilePanel()}
-      </div>
+        </aside>
     </div>
   `;
 }
 
 function renderTradeSection() {
-  const activePeer = getActiveChatPeer();
-  const friends = Array.isArray(ACCOUNT_STATE.friends?.friends) ? ACCOUNT_STATE.friends.friends : [];
-  const tradeItems = Array.isArray(ACCOUNT_STATE.tradeInventory) ? ACCOUNT_STATE.tradeInventory : [];
-  const currentMoneyLabel = formatMoneyCp(getCurrentUser()?.money_cp_total || 0);
-  const activePeerName = activePeer?.display_name || activePeer?.nickname || "Обмен с другом";
-
-  return `
-    <div class="account-trade-shell">
-      <section class="cabinet-block account-trade-hero">
-        <div class="account-trade-hero-copy">
-          <div class="account-hub-kicker">Player exchange</div>
-          <h4 class="account-social-title">Обмен / передача</h4>
-          <div class="muted account-social-copy">Передай золото или предмет игроку из списка друзей. Вся логика передачи остаётся через текущий API.</div>
-        </div>
-        <div class="account-trade-summary">
-          <div class="account-social-summary-card">
-            <span>Золото</span>
-            <strong>${escapeHtml(currentMoneyLabel)}</strong>
-          </div>
-          <div class="account-social-summary-card">
-            <span>Предметы</span>
-            <strong>${escapeHtml(String(tradeItems.length))}</strong>
-          </div>
-          <div class="account-social-summary-card">
-            <span>Друзья</span>
-            <strong>${escapeHtml(String(friends.length))}</strong>
-          </div>
+  const friends = (ACCOUNT_STATE.friends?.friends || []).map(entry => entry.friend || entry.user || entry);
+  const items = ACCOUNT_STATE.tradeInventory || [];
+  const balance = formatMoneyCp(getCurrentUser()?.money_cp_total || 0);
+  return `<section class="account-exchange">
+    <header><h2 class="cab-title">Обмен</h2><span>Баланс · ${escapeHtml(balance)}</span></header>
+    ${friends.length ? `
+    <div class="exchange-layout">
+      <section class="cab-panel cab-fields">
+        <h3>Передача другу</h3>
+        <label>Получатель
+          <select id="accountTradeRecipient">
+            <option value="">Выберите друга</option>
+            ${friends.map(friend => `<option value="${Number(friend.id)}" ${Number(friend.id) === Number(ACCOUNT_STATE.tradeRecipientId) ? "selected" : ""}>${escapeHtml(friend.display_name || friend.nickname || "Игрок")}${friend.nickname ? " · @" + escapeHtml(friend.nickname) : ""}</option>`).join("")}
+          </select>
+        </label>
+        <label>Предмет из инвентаря
+          <select id="accountTradeItemSelect">
+            <option value="">Без предмета</option>
+            ${items.map(item => `<option value="${escapeHtml(String(item.item_id || item.id || ""))}" data-count="${Number(item.quantity || 1)}" data-title="${escapeHtml(item.name || "Предмет")}">${escapeHtml(item.name || "Предмет")} ×${Number(item.quantity || 1)}</option>`).join("")}
+          </select>
+        </label>
+        <div class="exchange-amounts">
+          <label>Количество<input id="accountTradeQuantityInput" type="number" min="1" step="1" value="1" inputmode="numeric" disabled></label>
+          <label>Медные монеты<input id="accountTradeGoldInput" type="number" min="0" max="10000000" step="1" placeholder="0" inputmode="numeric"></label>
         </div>
       </section>
-
-      <div class="account-trade-grid">
-        <aside class="cabinet-block account-trade-peer-panel">
-          <div class="account-social-panel-head">
-            <div>
-              <div class="account-hub-kicker">Recipient</div>
-              <h4 class="account-social-title">Кому передать</h4>
-            </div>
-            <span class="meta-item">${escapeHtml(String(friends.length))}</span>
-          </div>
-          <div class="account-trade-peer-list">
-            ${friends.length
-              ? friends.map((entry) => {
-                  const friend = entry?.friend || {};
-                  const isActive = Number(friend.id || 0) === Number(ACCOUNT_STATE.activeFriendId || 0);
-                  return `
-                    <button
-                      class="account-trade-peer-card ${isActive ? "account-trade-peer-card-active" : ""}"
-                      type="button"
-                      data-account-open-trade="${escapeHtml(String(friend.id || ""))}"
-                    >
-                      ${renderAccountChatAvatar(friend, "account-chat-avatar account-chat-avatar-small")}
-                      <span class="account-social-person-copy">
-                        <strong>${escapeHtml(friend.display_name || friend.nickname || "Друг")}</strong>
-                        <span>@${escapeHtml(friend.nickname || "")} • ${friend.is_online ? "online" : "offline"}</span>
-                      </span>
-                    </button>
-                  `;
-                }).join("")
-              : `<div class="account-social-empty">Сначала добавь друзей.</div>`}
-          </div>
-        </aside>
-
-        <section class="cabinet-block account-trade-console">
-          <div class="account-chat-header">
-            <div class="account-chat-peer">
-              ${renderAccountChatAvatar(activePeer || {}, "account-chat-avatar account-chat-avatar-large")}
-              <div class="account-chat-peer-copy">
-                <h4>${escapeHtml(activePeerName)}</h4>
-                <span>${activePeer ? `@${escapeHtml(activePeer.nickname || "")}` : "Выбери друга слева"}</span>
-              </div>
-            </div>
-            <span class="meta-item">Твоё золото: ${escapeHtml(currentMoneyLabel)}</span>
-          </div>
-
-          <div class="account-trade-form-grid">
-            <div class="filter-group">
-              <label>Золото</label>
-              <input id="accountTradeGoldInput" type="number" min="0" step="1" placeholder="в медяках" ${activePeer ? "" : "disabled"}>
-              <div class="muted account-chat-field-note">Можно оставить 0, если передаёшь только предмет.</div>
-            </div>
-            <div class="filter-group">
-              <label>Предмет</label>
-              <select id="accountTradeItemSelect" ${activePeer ? "" : "disabled"}>
-                <option value="">Не выбран</option>
-                ${tradeItems.map((item) => `
-                  <option value="${escapeHtml(String(item.item_id || item.id || ""))}">
-                    ${escapeHtml(item.name || "Предмет")} ×${escapeHtml(String(item.quantity || 1))}
-                  </option>
-                `).join("")}
-              </select>
-            </div>
-            <div class="filter-group">
-              <label>Количество</label>
-              <input id="accountTradeQuantityInput" type="number" min="1" step="1" value="1" ${activePeer ? "" : "disabled"}>
-            </div>
-          </div>
-
-          <div class="account-trade-note">
-            <span>Передача попадёт в social/trade flow аккаунта.</span>
-            <strong>${escapeHtml(activePeer ? "Готово к отправке" : "Получатель не выбран")}</strong>
-          </div>
-
-          <div class="cart-buttons account-trade-actions">
-            <button class="btn btn-primary" type="button" id="accountSendTradeBtn" ${activePeer ? "" : "disabled"}>Передать</button>
-            <button class="btn" type="button" data-account-section="chat">Открыть чат</button>
-          </div>
-        </section>
-      </div>
-    </div>
-  `;
+      <section class="cab-panel cab-actions">
+        <h3>К передаче</h3>
+        <output id="exchangeReview" aria-live="polite"></output>
+        <p>Предметы и монеты передаются без встречного предложения.</p>
+        <button class="btn btn-primary" type="button" id="accountSendTradeBtn" disabled>Передать</button>
+        <button class="btn" type="button" id="tradePeerChat" disabled>Открыть чат</button>
+      </section>
+    </div>` : `<div class="cab-panel cab-actions"><p>Для передачи нужен друг.</p><button class="btn" type="button" data-account-section="friends">К друзьям</button></div>`}
+  </section>`;
 }
+
+function bindExchange() {
+  const recipient = getEl("accountTradeRecipient");
+  if (!recipient) return;
+  const item = getEl("accountTradeItemSelect");
+  const count = getEl("accountTradeQuantityInput");
+  const coins = getEl("accountTradeGoldInput");
+  const chat = getEl("tradePeerChat");
+  const update = () => {
+    const option = item.selectedOptions[0];
+    count.disabled = !item.value;
+    count.max = option.dataset.count || "";
+    const valid = coins.validity.valid && (!item.value || (count.value && count.validity.valid));
+    const summary = [recipient.value ? recipient.selectedOptions[0].textContent : "Получатель не выбран"];
+    if (item.value) summary.push(option.dataset.title + " × " + count.value);
+    if (+coins.value > 0) summary.push(formatMoneyCp(+coins.value));
+    if (!valid) summary.push("Проверьте сумму и количество.");
+    else if (summary.length === 1) summary.push("Выберите предмет или укажите сумму.");
+    getEl("exchangeReview").textContent = summary.join("\n");
+    chat.disabled = !recipient.value;
+    getEl("accountSendTradeBtn").disabled = !recipient.value || !valid || (!item.value && !+coins.value);
+  };
+  recipient.onchange = () => { ACCOUNT_STATE.tradeRecipientId = recipient.value; update(); };
+  item.onchange = () => { count.value = "1"; update(); };
+  count.oninput = coins.oninput = update;
+  chat.onclick = () => openConversationByFriendId(recipient.value).catch(() => showToast("Не удалось открыть чат"));
+  update();
+}
+
+const partyRoles = { gm: "Мастер", player: "Игрок", spectator: "Наблюдатель" };
+const partyStatuses = { active: "Активен", archived: "В архиве", paused: "На паузе", closed: "Закрыт", inactive: "Неактивен", draft: "Черновик" };
+const partyLabel = (map, key) => escapeHtml(Object.hasOwn(map, key) ? map[key] : key || "—");
 
 function renderPartiesSection() {
   const parties = getCurrentParties();
+  const activeId = getCurrentUser()?.active_party_id;
+  const initial = Math.max(0, parties.findIndex(entry => activeId && entry.table_id === activeId));
+  const title = entry => escapeHtml(entry.title || "Стол");
   return `
-    <div class="cabinet-block">
-      <h4 style="margin:0 0 10px;">Мои столы / партии</h4>
-      ${parties.length
-        ? parties.map((entry) => `
-            <div style="padding:10px 0; border-top:1px solid rgba(255,255,255,0.06);">
-              <div style="font-weight:800;">${escapeHtml(entry.title || "Стол")}</div>
-              <div class="muted" style="font-size:0.82rem;">role: ${escapeHtml(entry.role_in_table || "player")} • status: ${escapeHtml(entry.status || "active")} • token: ${escapeHtml(entry.token || "")}</div>
-            </div>
-          `).join("")
-        : `<div class="muted">Вы пока не участвуете ни в одном столе.</div>`}
-    </div>
-  `;
+    <div class="party-hub">
+      <header class="cab-actions">
+        <h2 class="cab-title">Столы и партии</h2>
+        <button type="button" class="btn" data-account-section-open="masterroom">Мастер Рум</button>
+      </header>
+      ${parties.length ? `
+        <div class="party-browser">
+          <div class="party-picker" role="group" aria-label="Мои партии">
+            ${parties.map((entry, i) => `
+              <button type="button" data-party-index="${i}" aria-pressed="${initial === i}">
+                <strong>${title(entry)}</strong>
+                <span>${partyLabel(partyRoles,entry.role_in_table)} · ${partyLabel(partyStatuses,entry.status)}</span>
+              </button>`).join("")}
+          </div>
+          <div class="party-details" aria-live="polite">
+            ${parties.map((entry,i) => {
+              const character = getCurrentCharacters().find(c => entry.selected_character_id && c.id === entry.selected_character_id);
+              const name = entry.selected_character_name || (character && getCharacterNameState(character).resolved);
+              return `
+              <article class="cab-panel" ${i === initial ? "" : "hidden"}>
+                <h3>${title(entry)}</h3>
+                ${activeId && activeId === entry.table_id ? '<span class="party-current">Основная партия профиля</span>' : ""}
+                <dl>
+                  <div><dt>Ваша роль</dt><dd>${partyLabel(partyRoles,entry.role_in_table)}</dd></div>
+                  <div><dt>Состояние стола</dt><dd>${partyLabel(partyStatuses,entry.status)}</dd></div>
+                  <div><dt>Персонаж</dt><dd>${escapeHtml(name || "Не выбран")}</dd></div>
+                </dl>
+                ${entry.token ? `<details><summary>Код приглашения</summary><code>${escapeHtml(entry.token)}</code></details>` : ""}
+                <div class="cab-actions">
+                  <button type="button" class="btn btn-primary" data-open-party="${i}">Открыть стол</button>
+                  <button type="button" class="btn" data-account-section="settings">Настройки аккаунта</button>
+                </div>
+              </article>`;
+            }).join("")}
+          </div>
+        </div>` : `<div class="cab-panel"><h3>У вас пока нет партий</h3><p>Откройте Мастер Рум, чтобы создать стол или присоединиться по коду.</p></div>`}
+    </div>`;
+}
+
+function bindPartyBrowser(root) {
+  const picker = root.querySelector(".party-picker");
+  if (!picker) return;
+  const panels = root.querySelectorAll(".party-details article");
+  picker.querySelectorAll("[data-party-index]").forEach(button => {
+    button.onclick = () => {
+      picker.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-pressed", "true");
+      panels.forEach((panel, i) => { panel.hidden = i !== Number(button.dataset.partyIndex); });
+      button.scrollIntoView({block:"nearest", inline:"nearest"});
+    };
+  });
+  root.querySelectorAll("[data-open-party]").forEach(button => {
+    button.onclick = async () => {
+      const entry = getCurrentParties()[Number(button.dataset.openParty)];
+      if (!entry?.table_id || !window.cabinetModule?.switchCabinetTab) {
+        return showToast("Не удалось открыть стол");
+      }
+      button.disabled = true;
+      try {
+        await window.cabinetModule.switchCabinetTab("masterroom", { sharedTableId: entry.table_id });
+      } catch {
+        showToast("Не удалось открыть стол");
+      } finally {
+        button.disabled = false;
+      }
+    };
+  });
 }
 
 function renderCharactersSection() {
   const characters = getCurrentCharacters();
-  const activeCharacterId = Number(getCurrentUser()?.active_character_id || 0);
+  const activeId = Number(getCurrentUser()?.active_character_id);
   const lssName = getCurrentLssCharacterName();
+  const parties = getCurrentParties().filter(party => party.table_id);
   return `
-    <div class="cabinet-block">
-      <div class="flex-between" style="gap:12px; align-items:flex-start; flex-wrap:wrap; margin-bottom:10px;">
-        <div>
-          <h4 style="margin:0 0 4px;">Мои персонажи</h4>
-          <div class="muted" style="font-size:0.82rem;">Приоритет имени сейчас такой: ручное имя персонажа в аккаунте, затем имя из LSS. Это видно прямо в карточке.</div>
+    <section class="party-hub account-roster">
+      <header class="cab-actions">
+        <h2 class="cab-title">Мои персонажи</h2>
+        <button type="button" class="btn" data-account-section-open="lss">
+          ${lssName ? `Открыть ЛСС · ${escapeHtml(lssName)}` : "Редактор персонажа"}
+        </button>
+      </header>
+      ${characters.length ? `
+        <div class="roster-filters cab-fields">
+          <input type="search" aria-label="Поиск персонажа" placeholder="Имя, раса или класс" data-roster-search>
+          <select aria-label="Фильтр по партии" data-roster-party>
+            <option value="">Все партии</option>
+            ${parties.map(entry => `<option value="${escapeHtml(String(entry.table_id))}">${escapeHtml(entry.title || "Стол")}</option>`).join("")}
+            <option value="solo">Без партии</option>
+          </select>
         </div>
-      </div>
-      ${lssName ? `
-        <div class="cabinet-block" style="padding:10px 12px; margin-bottom:10px;">
-          <div style="font-weight:800;">Текущий персонаж из LSS</div>
-          <div class="muted" style="font-size:0.82rem; margin-top:4px;">${escapeHtml(lssName)}</div>
-        </div>
-      ` : ""}
-      <div class="account-showcase-grid">
-      ${characters.length
-        ? characters.map((character) => {
-            const nameState = getCharacterNameState(character);
+        <div class="roster-grid">
+          ${characters.map(character => {
+            const id = Number(character.id);
+            const active = id === activeId;
+            const name = getCharacterNameState(character);
+            const groups = parties.filter(entry => entry.selected_character_id && Number(entry.selected_character_id) === id);
+            const initials = name.resolved.trim().split(/\s+/).slice(0,2).map(word => Array.from(word)[0]).join("").toUpperCase();
             return `
-            <article class="account-showcase-card">
-              <div class="flex-between" style="gap:10px; flex-wrap:wrap;">
-                <div>
-                  <div style="font-weight:800;">${escapeHtml(nameState.resolved)}</div>
-                  <div class="muted" style="font-size:0.82rem; margin-top:4px;">lvl ${escapeHtml(String(character.level || 1))} • ${escapeHtml(character.class_name || "class")} • ${escapeHtml(character.race || "race")}</div>
-                  <div class="muted" style="font-size:0.76rem; margin-top:6px;">Источник имени: ${escapeHtml(nameState.sourceLabel)}${nameState.lssName ? ` • LSS: ${escapeHtml(nameState.lssName)}` : ""}</div>
-                </div>
-                <label class="meta-item" style="cursor:pointer;">
-                  <input type="radio" name="accountActiveCharacter" value="${escapeHtml(String(character.id))}" ${activeCharacterId === Number(character.id) ? "checked" : ""}>
-                  active
+              <article class="roster-card ${active ? "is-current" : ""}"
+                  data-roster-groups="${groups.map(group => Number(group.table_id)).join(" ") || "solo"}"
+                  data-roster-name="${escapeHtml([name.resolved, name.lssName, character.race, character.class_name].join(" ").toLowerCase())}">
+                <div class="roster-crest" aria-hidden="true">${escapeHtml(initials)}</div>
+                <span class="roster-level">Ур. ${escapeHtml(String(character.level || 1))}</span>
+                <h3>${escapeHtml(name.resolved)}</h3>
+                <p>${escapeHtml([character.race,character.class_name].filter(Boolean).join(" · ") || "Класс и раса не указаны")}</p>
+                <div class="roster-membership">${escapeHtml(groups.map(group => group.title || "Стол").join(" · ") || "Без партии")}</div>
+                <details>
+                  <summary>Сведения о персонаже</summary>
+                  <div>Источник имени · ${escapeHtml(name.sourceLabel)}</div>
+                  ${name.lssName ? `<div>Имя в ЛСС · ${escapeHtml(name.lssName)}</div>` : ""}
+                  ${character.alignment ? `<div>Мировоззрение · ${escapeHtml(character.alignment)}</div>` : ""}
+                </details>
+                <label class="roster-choice">
+                  <input type="radio" name="accountActiveCharacter" value="${id}" ${active ? "checked" : ""} aria-label="Выбрать персонажа ${escapeHtml(name.resolved)}">
+                  ${active ? "Активный в профиле" : "Выбрать"}
                 </label>
-              </div>
-            </article>
-          `;
-          }).join("")
-        : `<div class="muted">Персонажей пока нет.</div>`}
-      </div>
-      <div class="cart-buttons" style="margin-top:10px;">
-        <button class="btn btn-primary" type="button" id="accountSaveActiveCharacterBtn">Сохранить active character</button>
-      </div>
-    </div>
-  `;
+              </article>`;
+          }).join("")}
+        </div>
+        <p data-roster-empty role="status" hidden>По этим условиям персонажей нет.</p>
+        <div class="roster-save cab-actions" hidden>
+          <span role="status"></span>
+          <button type="button" class="btn btn-primary" id="accountSaveActiveCharacterBtn">Сохранить выбор</button>
+        </div>` : '<p class="cab-panel">В аккаунте пока нет персонажей.</p>'}
+    </section>`;
+}
+
+function bindCharacterRoster(root) {
+  const grid = root.querySelector(".roster-grid");
+  if (!grid) return;
+  const search = root.querySelector("[data-roster-search]");
+  const party = root.querySelector("[data-roster-party]");
+  const filter = () => {
+    const term = search.value.toLowerCase().trim();
+    let count = 0;
+    for (const card of grid.querySelectorAll(".roster-card")) {
+      card.hidden = !card.dataset.rosterName.includes(term) ||
+        Boolean(party.value && !card.dataset.rosterGroups.split(" ").includes(party.value));
+      if (!card.hidden) count++;
+    }
+    root.querySelector("[data-roster-empty]").hidden = count > 0;
+    const pending = root.querySelector(".roster-save:not([hidden])");
+    if (pending && pending.closest(".roster-card")?.hidden) root.querySelector(".account-roster").append(pending);
+  };
+  search.oninput = party.onchange = filter;
+  grid.onchange = event => {
+    const card = event.target.closest(".roster-card");
+    if (!card) return;
+    const save = root.querySelector(".roster-save");
+    save.hidden = card.classList.contains("is-current");
+    save.querySelector("span").textContent = "Выбран персонаж · " + card.querySelector("h3").textContent;
+    card.append(save);
+    if (!save.hidden) save.scrollIntoView({block:"nearest"});
+  };
 }
 
 function renderShowcaseSection() {
   const showcase = getCurrentShowcase();
   return `
+    ${renderShowcaseGallery()}
+    <details class="cab-panel gallery-summary">
+    <summary>Профиль и избранные предметы</summary>
     <div class="profile-grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px;">
       <div class="cabinet-block">
-        <h4 style="margin:0 0 8px;">About me</h4>
+        <h4 style="margin:0 0 8px;">О себе</h4>
         <div>${escapeHtml(showcase.about_me || "Пока пусто.")}</div>
       </div>
       <div class="cabinet-block">
-        <h4 style="margin:0 0 8px;">Active character</h4>
+        <h4 style="margin:0 0 8px;">Активный персонаж</h4>
         ${showcase.active_character
-          ? `<div style="font-weight:800;">${escapeHtml(showcase.active_character.name || "Персонаж")}</div><div class="muted">${escapeHtml(showcase.active_character.class_name || "")} • lvl ${escapeHtml(String(showcase.active_character.level || 1))}</div>`
+          ? `<div style="font-weight:800;">${escapeHtml(showcase.active_character.name || "Персонаж")}</div><div class="muted">${escapeHtml(showcase.active_character.class_name || "")} · Ур. ${escapeHtml(String(showcase.active_character.level || 1))}</div>`
           : `<div class="muted">Не выбран.</div>`}
       </div>
       <div class="cabinet-block">
-        <h4 style="margin:0 0 8px;">Current party</h4>
+        <h4 style="margin:0 0 8px;">Текущая партия</h4>
         ${showcase.active_party
-          ? `<div style="font-weight:800;">${escapeHtml(showcase.active_party.title || "Стол")}</div><div class="muted">${escapeHtml(showcase.active_party.role_in_table || "player")} • ${escapeHtml(showcase.active_party.status || "active")}</div>`
+          ? `<div style="font-weight:800;">${escapeHtml(showcase.active_party.title || "Стол")}</div><div class="muted">${partyLabel(partyRoles, showcase.active_party.role_in_table)} • ${partyLabel(partyStatuses, showcase.active_party.status)}</div>`
           : `<div class="muted">Не выбрана.</div>`}
       </div>
       <div class="cabinet-block">
-        <h4 style="margin:0 0 8px;">Featured items</h4>
+        <h4 style="margin:0 0 8px;">Избранные предметы</h4>
         ${Array.isArray(showcase.featured_items) && showcase.featured_items.length
           ? showcase.featured_items.map((item) => `<div style="padding:6px 0;">${escapeHtml(item.name || "Предмет")} ×${escapeHtml(String(item.quantity || 1))}</div>`).join("")
           : `<div class="muted">Пока пусто.</div>`}
       </div>
     </div>
-    <div style="margin-top:12px;">
-      ${renderShowcaseGallery()}
+    </details>
+  `;
+}
+
+function renderAccountFormActions() {
+  return `
+    <div class="cab-actions account-form-actions">
+      <button class="btn btn-primary" type="button" id="accountSaveSettingsBtn">Сохранить изменения</button>
+      <button class="btn" type="reset">Отменить</button>
     </div>
   `;
 }
 
-function renderSettingsSection() {
-  const user = getCurrentUser();
-  const parties = getCurrentParties();
-  return `
-    <div class="cabinet-block account-settings-shell">
-      <div class="account-settings-head">
-        <div>
-          <h4 class="account-hub-card-title" style="margin:0;">Настройки аккаунта</h4>
-          <div class="muted account-hub-card-copy">Приватность, social-права и базовые параметры профиля без ощущения сырой формы.</div>
-        </div>
-        <span class="meta-item">⚙️ account</span>
-      </div>
-
-      <div class="profile-grid account-settings-grid">
+function renderPrivacySection(user) {
+  function toggle(id, label, checked) {
+    return `<label class="account-settings-toggle-item">
+      <span>${label}</span>
+      <input id="${id}" type="checkbox" ${checked ? "checked" : ""}>
+    </label>`;
+  }
+  return `<form class="account-form" id="accountPrivacyForm">
+    <h2 class="cab-title">Приватность</h2>
+    <div class="privacy-groups cab-fields">
+      <section class="cab-panel">
+        <h3>Профиль</h3>
         <div class="filter-group">
-          <label>Предпочитаемая роль</label>
-          <select id="accountPreferredRoleInput">
-            <option value="player" ${user?.preferred_role === "player" ? "selected" : ""}>Игрок</option>
-            <option value="gm" ${user?.preferred_role === "gm" ? "selected" : ""}>ГМ</option>
-            <option value="both" ${user?.preferred_role === "both" ? "selected" : ""}>Оба режима</option>
-          </select>
-        </div>
-        <div class="filter-group">
-          <label>Приватность профиля</label>
+          <label for="accountPrivacyLevelInput">Видимость профиля</label>
           <select id="accountPrivacyLevelInput">
-            <option value="public" ${user?.privacy_level === "public" ? "selected" : ""}>Публичный</option>
+            <option value="public" ${user?.privacy_level === "public" ? "selected" : ""}>Все</option>
             <option value="friends" ${user?.privacy_level === "friends" ? "selected" : ""}>Только друзья</option>
             <option value="private" ${user?.privacy_level === "private" ? "selected" : ""}>Приватный</option>
           </select>
         </div>
+        ${toggle("accountAllowProfilePublicInput", "Публичный просмотр профиля", user?.allow_profile_view_public)}
+        ${toggle("accountShowGmBadgeInput", "Показывать значок мастера", user?.show_gm_badge)}
+        <p role="status" id="privacyConflict" hidden>Видимость и публичный просмотр заданы по-разному. Проверьте оба значения перед сохранением.</p>
+      </section>
+      <section class="cab-panel">
+        <h3>Общение</h3>
         <div class="filter-group">
-          <label>Кто может писать</label>
+          <label for="accountAllowMessagesInput">Кто может писать мне</label>
           <select id="accountAllowMessagesInput">
             <option value="everyone" ${user?.allow_direct_messages === "everyone" ? "selected" : ""}>Все</option>
             <option value="friends" ${user?.allow_direct_messages !== "everyone" && user?.allow_direct_messages !== "nobody" ? "selected" : ""}>Только друзья</option>
             <option value="nobody" ${user?.allow_direct_messages === "nobody" ? "selected" : ""}>Никто</option>
           </select>
         </div>
+        ${toggle("accountAllowFriendRequestsInput", "Разрешить заявки в друзья", user?.allow_friend_requests)}
+        ${toggle("accountAllowPartyInvitesInput", "Разрешить приглашения в партию", user?.allow_party_invites)}
+      </section>
+    </div>
+    ${renderAccountFormActions()}
+  </form>`;
+}
+
+function bindPrivacyForm() {
+  const form = getEl("accountPrivacyForm");
+  if (!form) return;
+  const checkVisibility = () => {
+    const publicLevel = getEl("accountPrivacyLevelInput").value === "public";
+    getEl("privacyConflict").hidden = publicLevel === getEl("accountAllowProfilePublicInput").checked;
+  };
+  form.addEventListener("change", checkVisibility);
+  form.addEventListener("reset", () => queueMicrotask(checkVisibility));
+  checkVisibility();
+}
+
+function renderSettingsSection() {
+  const user = getCurrentUser();
+  if (ACCOUNT_STATE.section === "privacy") return renderPrivacySection(user);
+  const parties = getCurrentParties();
+  const zones = ["UTC", ...(Intl.supportedValuesOf?.("timeZone") || [])];
+  return `
+    <form class="account-form" id="accountSettingsForm">
+      <h2 class="cab-title">Настройки аккаунта</h2>
+      <div class="account-preferences cab-fields">
+        <section class="cab-panel">
+          <h3>Игра и партии</h3>
         <div class="filter-group">
-          <label>Часовой пояс</label>
-          <input id="accountTimezoneInput" type="text" value="${escapeHtml(user?.timezone || "UTC")}">
+          <label for="accountPreferredRoleInput">Предпочитаемая роль</label>
+          <select id="accountPreferredRoleInput">
+            <option value="player" ${user?.preferred_role === "player" ? "selected" : ""}>Игрок</option>
+            <option value="gm" ${user?.preferred_role === "gm" ? "selected" : ""}>Мастер</option>
+            <option value="both" ${user?.preferred_role === "both" ? "selected" : ""}>Игрок и мастер</option>
+          </select>
         </div>
         <div class="filter-group">
-          <label>Локаль</label>
-          <input id="accountLocaleInput" type="text" value="${escapeHtml(user?.locale || "ru-RU")}">
-        </div>
-        <div class="filter-group">
-          <label>Теги профиля</label>
-          <input id="accountProfileTagsInput" type="text" value="${escapeHtml((user?.profile_tags || []).join(", "))}" placeholder="co-op, roleplay, bg3">
-        </div>
-        <div class="filter-group">
-          <label>Предпочитаемые системы</label>
-          <input id="accountPreferredSystemsInput" type="text" value="${escapeHtml((user?.preferred_systems || []).join(", "))}" placeholder="D&D, BG3">
-        </div>
-        <div class="filter-group">
-          <label>Активная партия</label>
-          <select id="accountActivePartyInput">
-            <option value="">Не выбрана</option>
+          <label for="accountActivePartyInput">Активная партия</label>
+          <select id="accountActivePartyInput" ${parties.length ? "" : "disabled"}>
+            <option value="">${user?.active_party_id ? "Оставить текущую" : "Не выбрана"}</option>
             ${parties.map((entry) => `
               <option value="${escapeHtml(String(entry.table_id || ""))}" ${Number(user?.active_party_id || 0) === Number(entry.table_id) ? "selected" : ""}>${escapeHtml(entry.title || "Стол")}</option>
             `).join("")}
           </select>
         </div>
+        <div class="filter-group">
+          <label for="accountPreferredSystemsInput">Игровые системы через запятую</label>
+          <input id="accountPreferredSystemsInput" type="text" value="${escapeHtml((user?.preferred_systems || []).join(", "))}" placeholder="D&D, BG3">
+        </div>
+        </section>
+        <section class="cab-panel">
+          <h3>Профиль и регион</h3>
+        <div class="filter-group">
+          <label for="accountProfileTagsInput">Теги профиля</label>
+          <input id="accountProfileTagsInput" type="text" value="${escapeHtml((user?.profile_tags || []).join(", "))}" placeholder="Исследование, отыгрыш">
+        </div>
+        <div class="filter-group">
+          <label for="accountLocaleInput">Язык и регион</label>
+          <input id="accountLocaleInput" type="text" maxlength="32" placeholder="ru-RU" value="${escapeHtml(user?.locale || "ru-RU")}">
+        </div>
+        <div class="filter-group">
+          <label for="accountTimezoneInput">Часовой пояс</label>
+          <input id="accountTimezoneInput" type="text" maxlength="80" list="accountTimezones" placeholder="Europe/Minsk" value="${escapeHtml(user?.timezone || "UTC")}">
+        </div>
+          <datalist id="accountTimezones">${zones.map(zone => `<option value="${escapeHtml(zone)}"></option>`).join("")}</datalist>
+          <small>Введите город латиницей.</small>
+        </section>
       </div>
-
-      <div class="account-settings-toggle-list">
-        <label class="account-settings-toggle-item">
-          <div class="account-settings-toggle-copy">
-            <strong>Разрешить заявки в друзья</strong>
-            <span>Другие игроки смогут отправлять тебе friend request.</span>
-          </div>
-          <input id="accountAllowFriendRequestsInput" type="checkbox" ${user?.allow_friend_requests ? "checked" : ""}>
-        </label>
-        <label class="account-settings-toggle-item">
-          <div class="account-settings-toggle-copy">
-            <strong>Разрешить приглашения в партию</strong>
-            <span>Игроки и ГМ смогут отправлять инвайты в стол / партию.</span>
-          </div>
-          <input id="accountAllowPartyInvitesInput" type="checkbox" ${user?.allow_party_invites ? "checked" : ""}>
-        </label>
-        <label class="account-settings-toggle-item">
-          <div class="account-settings-toggle-copy">
-            <strong>Публичный профиль</strong>
-            <span>Другие увидят профиль, витрину и базовые social-данные.</span>
-          </div>
-          <input id="accountAllowProfilePublicInput" type="checkbox" ${user?.allow_profile_view_public ? "checked" : ""}>
-        </label>
-        <label class="account-settings-toggle-item">
-          <div class="account-settings-toggle-copy">
-            <strong>Показывать значок ГМа</strong>
-            <span>Отображать мастерский badge в профиле и social-блоках.</span>
-          </div>
-          <input id="accountShowGmBadgeInput" type="checkbox" ${user?.show_gm_badge ? "checked" : ""}>
-        </label>
-      </div>
-
-      <div class="cart-buttons account-settings-actions">
-        <button class="btn btn-primary" type="button" id="accountSaveSettingsBtn">Сохранить настройки</button>
-      </div>
-    </div>
+      ${renderAccountFormActions()}
+    </form>
   `;
 }
 
-function renderChatSection() {
-  const activeConversation = getActiveConversation();
-  const activePeer = getActiveChatPeer();
-  const chatEntries = getChatEntries();
-  const tradeItems = Array.isArray(ACCOUNT_STATE.tradeInventory) ? ACCOUNT_STATE.tradeInventory : [];
-  const currentUser = getCurrentUser() || {};
-  const currentMoneyLabel = formatMoneyCp(currentUser?.money_cp_total || 0);
-  const currentUserId = Number(currentUser?.id || 0);
-  const activePeerName = activePeer?.display_name || activePeer?.nickname || "Выбери диалог";
-  const activePeerStatus = activePeer
-    ? (activePeer.is_online ? "online" : `last seen ${formatDateTime(activePeer.last_seen_at)}`)
-    : "Диалог не выбран";
-  const lastMessageStamp = activeConversation?.last_message_at || activeConversation?.updated_at || "";
-  const participantRows = [
-    {
-      user: currentUser,
-      title: currentUser?.display_name || currentUser?.nickname || "Ты",
-      role: "Ты",
-      status: "online",
-    },
-    activePeer
-      ? {
-          user: activePeer,
-          title: activePeer.display_name || activePeer.nickname || "Игрок",
-          role: activePeer.is_online ? "В сети" : "Не в сети",
-          status: activePeer.is_online ? "online" : "offline",
-        }
-      : null,
-  ].filter(Boolean);
-
-  return `
-    <div class="account-messenger-shell">
-      <aside class="cabinet-block account-messenger-list">
-        <div class="account-messenger-list-head">
-          <div>
-            <div class="account-hub-kicker">Direct messages</div>
-            <h4 class="account-messenger-title">Чаты</h4>
-          </div>
-          <button class="btn account-chat-icon-btn" type="button" data-account-refresh-chat="1" title="Обновить" aria-label="Обновить">↻</button>
-        </div>
-
-        <div class="account-messenger-list-scroll">
-          ${chatEntries.length
-            ? chatEntries.map((entry) => {
-                const friend = entry?.friend || {};
-                const latest = entry?.conversation?.latest_message || null;
-                const isActive =
-                  String(entry?.conversation?.id || "") === String(ACCOUNT_STATE.activeConversationId || "") ||
-                  Number(friend?.id || 0) === Number(ACCOUNT_STATE.activeFriendId || 0);
-                const unreadCount = safeNumber(entry?.conversation?.unread_count, 0);
-                const preview = latest?.body || friend?.short_status || "Открыть диалог";
-                const stamp = entry?.conversation?.last_message_at || entry?.conversation?.updated_at || friend?.last_seen_at || "";
-                const stampLabel = stamp ? formatAccountChatTime(stamp) : "";
-                return `
-                  <button
-                    class="account-dialog-row ${isActive ? "account-dialog-row-active" : ""}"
-                    type="button"
-                    data-account-open-friend="${escapeHtml(String(friend?.id || ""))}"
-                  >
-                    ${renderAccountChatAvatar(friend)}
-                    <span class="account-dialog-main">
-                      <span class="account-dialog-topline">
-                        <strong>${escapeHtml(friend?.display_name || friend?.nickname || "Диалог")}</strong>
-                        <small>${escapeHtml(stampLabel)}</small>
-                      </span>
-                      <span class="account-dialog-preview">${escapeHtml(preview)}</span>
-                      <span class="account-dialog-status ${friend?.is_online ? "account-dialog-status-online" : "account-dialog-status-offline"}">${friend?.is_online ? "online" : "offline"}</span>
-                    </span>
-                    ${unreadCount > 0 ? `<span class="account-dialog-unread">${escapeHtml(String(unreadCount))}</span>` : ""}
-                  </button>
-                `;
-              }).join("")
-            : `
-              <div class="account-chat-empty-state">
-                <strong>Диалогов пока нет</strong>
-                <span>Добавь друга, и direct chat появится здесь.</span>
-                <button class="btn" type="button" data-account-section="friends">К друзьям</button>
-              </div>
-            `}
-        </div>
-      </aside>
-
-      <section class="cabinet-block account-messenger-panel">
-        <header class="account-chat-header">
-          <div class="account-chat-peer">
-            ${renderAccountChatAvatar(activePeer || {}, "account-chat-avatar account-chat-avatar-large")}
-            <div class="account-chat-peer-copy">
-              <h4>${escapeHtml(activePeerName)}</h4>
-              <span>${activePeer ? `@${escapeHtml(activePeer.nickname || "")} • ${escapeHtml(activePeerStatus)}` : "Слева выбери друга или существующий диалог"}</span>
-            </div>
-          </div>
-          <div class="account-chat-header-actions">
-            <button class="btn" type="button" data-account-section="friends">Друзья</button>
-            <button class="btn" type="button" data-account-open-trade="${escapeHtml(String(activePeer?.id || ""))}" ${activePeer ? "" : "disabled"}>Обмен</button>
-          </div>
-        </header>
-
-        <div class="account-chat-pinned">
-          <span class="account-chat-pinned-mark">Закреплено</span>
-          <span>${escapeHtml(activePeer ? "Личная беседа игрока, обмен и быстрые сообщения." : "Выбери диалог слева, чтобы открыть переписку.")}</span>
-          ${lastMessageStamp ? `<small>${escapeHtml(formatDateTime(lastMessageStamp))}</small>` : ""}
-        </div>
-
-        <div class="account-chat-thread" aria-live="polite">
-          ${ACCOUNT_STATE.messages.length
+function renderChatMessages(activePeer) {
+  const currentUserId = Number(getCurrentUser()?.id || 0);
+  return ACCOUNT_STATE.messages.length
             ? ACCOUNT_STATE.messages.map((message) => {
                 const own = Number(message.sender_user_id) === currentUserId;
                 return `
@@ -1520,90 +1414,104 @@ function renderChatSection() {
                 <strong>${activePeer ? "Диалог ещё пуст" : "Диалог не выбран"}</strong>
                 <span>${activePeer ? "Напиши первым." : "Выбери друга слева, чтобы открыть личные сообщения."}</span>
               </div>
-            `}
+            `;
+}
+
+function refreshChatThread(chat) {
+  const thread = chat.querySelector(".account-chat-thread");
+  const bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 24;
+  const previous = thread.scrollTop;
+  thread.innerHTML = renderChatMessages(getActiveChatPeer());
+  thread.scrollTop = bottom ? thread.scrollHeight : previous;
+}
+
+function renderChatSection() {
+
+  const activePeer = getActiveChatPeer();
+  const chatEntries = getChatEntries();
+  const activePeerName = activePeer?.display_name || activePeer?.nickname || "Выбери диалог";
+  const activePeerStatus = activePeer ? getOnlineLabel(activePeer) : "";
+  return `
+    <div class="account-messenger-shell direct-chat ${!activePeer || ACCOUNT_STATE.chatListOpen ? "show-dialogs" : ""}">
+      <aside class="cabinet-block account-messenger-list">
+        <div class="account-messenger-list-head">
+          <div>
+
+            <h4 class="account-messenger-title">Личные чаты</h4>
+          </div>
+          <button class="btn account-chat-icon-btn" type="button" data-account-refresh-chat="1" title="Обновить" aria-label="Обновить">↻</button>
         </div>
 
-        <footer class="account-chat-composer">
-          <textarea id="accountChatMessageInput" rows="1" placeholder="Сообщение..." ${activePeer ? "" : "disabled"}></textarea>
+        <input type="search" class="dialog-search" aria-label="Поиск по диалогам" placeholder="Поиск по диалогам">
+        <p class="muted" data-dialog-empty hidden>Нет совпадений</p>
+        <div class="account-messenger-list-scroll">
+          ${chatEntries.length
+            ? chatEntries.map((entry) => {
+                const friend = entry?.friend || {};
+                const latest = entry?.conversation?.latest_message || null;
+                const isActive =
+                  (entry.conversation && String(entry.conversation.id) === String(ACCOUNT_STATE.activeConversationId)) ||
+                  Number(friend?.id || 0) === Number(ACCOUNT_STATE.activeFriendId || 0);
+                const unreadCount = safeNumber(entry?.conversation?.unread_count, 0);
+                const preview = latest?.body || friend?.short_status || "Открыть диалог";
+                const stamp = entry?.conversation?.last_message_at || entry?.conversation?.updated_at || friend?.last_seen_at || "";
+                const stampLabel = stamp ? formatAccountChatTime(stamp) : "";
+                return `
+                  <button
+                    class="account-dialog-row ${isActive ? "account-dialog-row-active" : ""}"
+                    type="button"
+                    data-dialog-name="${escapeHtml([friend.display_name, friend.nickname].join(" "))}" data-account-open-friend="${escapeHtml(String(friend?.id || ""))}"
+                  >
+                    ${renderAccountChatAvatar(friend)}
+                    <span class="account-dialog-main">
+                      <span class="account-dialog-topline">
+                        <strong>${escapeHtml(friend?.display_name || friend?.nickname || "Диалог")}</strong>
+                        <small>${escapeHtml(stampLabel)}</small>
+                      </span>
+                      <span class="account-dialog-preview">${escapeHtml(preview)}</span>
+                      <span class="account-dialog-status ${friend?.is_online ? "account-dialog-status-online" : "account-dialog-status-offline"}">${friend?.is_online ? "В сети" : "Не в сети"}</span>
+                    </span>
+                    ${unreadCount > 0 ? `<span class="account-dialog-unread">${escapeHtml(String(unreadCount))}</span>` : ""}
+                  </button>
+                `;
+              }).join("")
+            : `
+              <div class="account-chat-empty-state">
+                <strong>Диалогов пока нет</strong>
+                <span>Выберите друга, чтобы начать переписку.</span>
+                <button class="btn" type="button" data-account-section="friends">К друзьям</button>
+              </div>
+            `}
+        </div>
+      </aside>
+
+      <section class="cabinet-block account-messenger-panel">
+        <header class="account-chat-header cab-actions">
+          <button type="button" class="btn chat-back" aria-label="К списку диалогов">‹ Чаты</button>
+          <div class="account-chat-peer">
+            ${renderAccountChatAvatar(activePeer || {}, "account-chat-avatar account-chat-avatar-large")}
+            <div class="account-chat-peer-copy">
+              <h4>${escapeHtml(activePeerName)}</h4>
+              <span>${activePeer ? `@${escapeHtml(activePeer.nickname || "")} • ${escapeHtml(activePeerStatus)}` : "Слева выбери друга или существующий диалог"}</span>
+            </div>
+          </div>
+          <div class="account-chat-header-actions">
+            <button class="btn" type="button" data-account-section="friends">Друзья</button>
+            <button class="btn" type="button" data-account-open-trade="${escapeHtml(String(activePeer?.id || ""))}" ${activePeer ? "" : "disabled"}>Обмен</button>
+          </div>
+        </header>
+
+        <div class="account-chat-thread" aria-live="polite">
+          ${renderChatMessages(activePeer)}
+        </div>
+
+        <footer class="account-chat-composer cab-actions">
+          <textarea id="accountChatMessageInput" rows="1" aria-label="Сообщение" placeholder="Сообщение…" ${activePeer ? "" : "disabled"}></textarea>
           <button class="btn btn-primary account-chat-send-btn" type="button" id="accountSendMessageBtn" ${activePeer ? "" : "disabled"}>Отправить</button>
         </footer>
 
-        <details class="account-chat-trade-drawer">
-          <summary>
-            <span>Обмен / Бартер</span>
-            <span class="meta-item">Твоё золото: ${escapeHtml(currentMoneyLabel)}</span>
-          </summary>
-          <div class="account-chat-trade-body">
-            <div class="muted account-hub-card-copy">
-              ${activePeer ? `Передача другу ${escapeHtml(activePeer.display_name || activePeer.nickname || "игроку")}` : "Сначала выбери друга"}
-            </div>
-
-            <div class="profile-grid account-chat-trade-grid">
-            <div class="filter-group">
-              <label>Передать золото</label>
-              <input id="accountTradeGoldInput" type="number" min="0" step="1" placeholder="в медяках" ${activePeer ? "" : "disabled"}>
-              <div class="muted account-chat-field-note">Ввод в медяках для точного расчёта.</div>
-            </div>
-            <div class="filter-group">
-              <label>Предмет</label>
-              <select id="accountTradeItemSelect" ${activePeer ? "" : "disabled"}>
-                <option value="">Не выбран</option>
-                ${tradeItems.map((item) => `
-                  <option value="${escapeHtml(String(item.item_id || item.id || ""))}">
-                    ${escapeHtml(item.name || "Предмет")} ×${escapeHtml(String(item.quantity || 1))}
-                  </option>
-                `).join("")}
-              </select>
-            </div>
-            <div class="filter-group">
-              <label>Количество предмета</label>
-              <input id="accountTradeQuantityInput" type="number" min="1" step="1" value="1" ${activePeer ? "" : "disabled"}>
-            </div>
-          </div>
-          <div class="cart-buttons account-chat-trade-actions">
-            <button class="btn btn-primary" type="button" id="accountSendTradeBtn" ${activePeer ? "" : "disabled"}>Передать</button>
-          </div>
-          </div>
-        </details>
       </section>
 
-      <aside class="cabinet-block account-messenger-info">
-        <div class="account-messenger-info-head">
-          <div class="account-hub-kicker">О беседе</div>
-          <div class="account-messenger-info-title">${escapeHtml(activePeerName)}</div>
-          <div class="account-messenger-info-subtitle">
-            ${escapeHtml(activePeer ? "Личные сообщения" : "Диалог не выбран")}
-          </div>
-        </div>
-
-        <div class="account-messenger-info-card">
-          <div class="account-messenger-info-label">Статус</div>
-          <strong>${escapeHtml(activePeerStatus)}</strong>
-          <span>${escapeHtml(activeConversation ? "conversation active" : "выбери друга или беседу")}</span>
-        </div>
-
-        <div class="account-messenger-participants">
-          <div class="account-messenger-info-row-head">
-            <span>Участники</span>
-            <strong>${escapeHtml(String(participantRows.length))}</strong>
-          </div>
-          ${participantRows.map((entry) => `
-            <div class="account-messenger-participant-row">
-              ${renderAccountChatAvatar(entry.user, "account-chat-avatar account-chat-avatar-small")}
-              <span>
-                <strong>${escapeHtml(entry.title)}</strong>
-                <small class="account-messenger-participant-${escapeHtml(entry.status)}">${escapeHtml(entry.role)}</small>
-              </span>
-            </div>
-          `).join("")}
-        </div>
-
-        <div class="account-messenger-actions">
-          <button class="btn" type="button" data-account-section="friends">Друзья</button>
-          <button class="btn" type="button" data-account-open-trade="${escapeHtml(String(activePeer?.id || ""))}" ${activePeer ? "" : "disabled"}>Открыть обмен</button>
-          <button class="btn" type="button" data-account-section="profile">Профиль</button>
-        </div>
-      </aside>
     </div>
   `;
 }
@@ -1615,7 +1523,7 @@ function renderCurrentSection() {
   if (ACCOUNT_STATE.section === "characters") return renderCharactersSection();
   if (ACCOUNT_STATE.section === "showcase") return renderShowcaseSection();
   if (ACCOUNT_STATE.section === "trade") return renderTradeSection();
-  if (ACCOUNT_STATE.section === "settings") return renderSettingsSection();
+  if (["settings", "privacy"].includes(ACCOUNT_STATE.section)) return renderSettingsSection();
   return renderChatSection();
 }
 
@@ -1638,7 +1546,7 @@ async function loadConversations() {
       ACCOUNT_STATE.activeConversationId = String(matching.id);
     }
   }
-  if (!ACCOUNT_STATE.activeConversationId && ACCOUNT_STATE.conversations.length) {
+  if (!ACCOUNT_STATE.activeFriendId && !ACCOUNT_STATE.activeConversationId && ACCOUNT_STATE.conversations.length) {
     ACCOUNT_STATE.activeConversationId = String(ACCOUNT_STATE.conversations[0].id);
     ACCOUNT_STATE.activeFriendId = String(ACCOUNT_STATE.conversations[0]?.friend?.id || "");
   }
@@ -1650,6 +1558,7 @@ async function loadMessages(conversationId, { silent = false } = {}) {
     return;
   }
   const payload = await fetchDirectMessages(conversationId);
+  if (silent && String(ACCOUNT_STATE.activeConversationId) !== String(conversationId)) return;
   ACCOUNT_STATE.messages = Array.isArray(payload?.messages) ? payload.messages : [];
   ACCOUNT_STATE.activeConversationId = String(conversationId);
   ACCOUNT_STATE.activeFriendId = String(getConversationFriendUserId(ACCOUNT_STATE.conversations.find((entry) => String(entry.id) === String(conversationId)) || {}));
@@ -1764,8 +1673,8 @@ export function renderAccountModule() {
 
   root.innerHTML = `
     <div class="account-hub-shell account-hub-shell-${escapeHtml(ACCOUNT_STATE.section)} account-clean-shell">
-      ${renderAccountHero()}
       ${renderSectionNav()}
+      ${ACCOUNT_STATE.section === "profile" ? renderAccountHero() : ""}
       <div class="account-hub-section account-hub-section-${escapeHtml(ACCOUNT_STATE.section)} account-clean-section">
         ${renderCurrentSection()}
       </div>
@@ -1787,7 +1696,7 @@ async function saveProfileSection() {
   });
   ACCOUNT_STATE.account = payload;
   syncAccountUser(payload?.user || {});
-  renderAccountModule();
+  refreshProfileEditor("text");
   emitAccountHistoryEvent({
     scope: "system",
     type: "account_profile_update",
@@ -1799,19 +1708,21 @@ async function saveProfileSection() {
 }
 
 async function saveSettingsSection() {
-  const payload = await updateAccount({
-    preferred_role: String(getEl("accountPreferredRoleInput")?.value || "player"),
+  const privacy = ACCOUNT_STATE.section === "privacy";
+  const payload = await updateAccount(privacy ? {
     privacy_level: String(getEl("accountPrivacyLevelInput")?.value || "public"),
     allow_direct_messages: String(getEl("accountAllowMessagesInput")?.value || "friends"),
+    allow_friend_requests: Boolean(getEl("accountAllowFriendRequestsInput")?.checked),
+    allow_party_invites: Boolean(getEl("accountAllowPartyInvitesInput")?.checked),
+    allow_profile_view_public: Boolean(getEl("accountAllowProfilePublicInput")?.checked),
+    show_gm_badge: Boolean(getEl("accountShowGmBadgeInput")?.checked),
+  } : {
+    preferred_role: String(getEl("accountPreferredRoleInput")?.value || "player"),
     timezone: String(getEl("accountTimezoneInput")?.value || "UTC").trim(),
     locale: String(getEl("accountLocaleInput")?.value || "ru-RU").trim(),
     profile_tags: parseCsvInput(getEl("accountProfileTagsInput")?.value),
     preferred_systems: parseCsvInput(getEl("accountPreferredSystemsInput")?.value),
     active_party_id: safeNumber(getEl("accountActivePartyInput")?.value, 0) || null,
-    allow_friend_requests: Boolean(getEl("accountAllowFriendRequestsInput")?.checked),
-    allow_party_invites: Boolean(getEl("accountAllowPartyInvitesInput")?.checked),
-    allow_profile_view_public: Boolean(getEl("accountAllowProfilePublicInput")?.checked),
-    show_gm_badge: Boolean(getEl("accountShowGmBadgeInput")?.checked),
   });
   ACCOUNT_STATE.account = payload;
   syncAccountUser(payload?.user || {});
@@ -1843,10 +1754,10 @@ async function saveActiveCharacter() {
     type: "active_character_update",
     action: "active_character_update",
     title: "Активный персонаж обновлён",
-    message: `Выбран active character #${Number(value)}`,
+    message: `Выбран персонаж №${Number(value)}`,
     character_id: Number(value),
   });
-  showToast("Active character обновлён");
+  showToast("Активный персонаж обновлён");
 }
 
 async function toggleGlobalGmMode() {
@@ -1889,6 +1800,7 @@ async function runFriendSearch() {
 async function openConversationByFriendId(friendUserId) {
   friendUserId = Number(friendUserId);
   ACCOUNT_STATE.section = "chat";
+  ACCOUNT_STATE.chatListOpen = false;
   ACCOUNT_STATE.activeFriendId = String(friendUserId);
   await loadConversations();
   const existing = ACCOUNT_STATE.conversations.find((entry) => Number(entry?.friend?.id || 0) === friendUserId);
@@ -1907,7 +1819,8 @@ async function openConversationByFriendId(friendUserId) {
 
 async function openTradeByFriendId(friendUserId) {
   ACCOUNT_STATE.section = "trade";
-  ACCOUNT_STATE.activeFriendId = String(Number(friendUserId || 0));
+  ACCOUNT_STATE.tradeRecipientId = String(Number(friendUserId || 0));
+  ensureChatPolling();
   await loadTradeInventory();
   renderAccountModule();
 }
@@ -1945,7 +1858,7 @@ async function sendCurrentDirectMessage() {
 }
 
 async function sendTradeToCurrentFriend() {
-  const friendUserId = safeNumber(ACCOUNT_STATE.activeFriendId, 0);
+  const friendUserId = safeNumber(getEl("accountTradeRecipient")?.value, 0);
   if (!friendUserId) {
     showToast("Сначала выбери друга для обмена");
     return;
@@ -2025,11 +1938,51 @@ async function handleMediaFilePicked(kind) {
   const file = input?.files?.[0];
   validateImageFile(file, kind);
   const dataUrl = await readImageFileAsDataUrl(file);
-  if (input) {
-    input.dataset.previewDataUrl = dataUrl;
-    input.dataset.fileName = file.name || `${kind}.png`;
+  if (input.isConnected && input.files[0] === file) {
+    displayPickedMedia(kind, dataUrl, file.name);
   }
+}
+
+function displayPickedMedia(kind, dataUrl, fileName) {
+  const input = getAccountFileInput(kind);
+  const preview = getAccountRoot().querySelector(`[data-account-media-preview="${kind}"]`);
+  if (!input || !preview) return;
+  input.dataset.previewDataUrl = dataUrl;
+  input.dataset.fileName = fileName;
+  const image = new Image();
+  image.src = dataUrl;
+  image.alt = fileName;
+  if (kind === "showcase") {
+    preview.closest(".gallery-draft").hidden = false;
+    image.className = "account-media-preview-image";
+    preview.classList.add("account-media-preview-filled");
+  }
+  preview.replaceChildren(image);
+  const card = preview.closest(".account-profile-media-compact");
+  if (card) {
+    card.querySelector("[data-media-status]").textContent = "Выбран файл «" + fileName + "»";
+    card.querySelector("[data-account-upload-media]").disabled = false;
+  }
+}
+
+// Keep unsaved fields and other selected images across successful profile updates.
+function refreshProfileEditor(savedKind) {
+  const editor = getAccountRoot().querySelector(".account-profile-edit-drawer");
+  if (!editor?.open) return renderAccountModule();
+  const open = editor.querySelector(".account-profile-media-drawer").open;
+  const fields = savedKind === "text" ? [] : Array.from(editor.querySelectorAll("input[type=text],textarea"))
+    .filter(field => field.id !== (savedKind === "avatar" ? "accountAvatarUrlInput" : "accountBannerUrlInput"))
+    .map(field => [field.id, field.value]);
+  const pending = ["avatar", "banner"].filter(kind => kind !== savedKind)
+    .map(kind => [kind, getPendingMediaData(kind)]);
   renderAccountModule();
+  const next = getAccountRoot().querySelector(".account-profile-edit-drawer");
+  next.open = true;
+  next.querySelector(".account-profile-media-drawer").open = open;
+  for (const [id, value] of fields) getEl(id).value = value;
+  for (const [kind, file] of pending) {
+    if (file.dataUrl) displayPickedMedia(kind, file.dataUrl, file.fileName);
+  }
 }
 
 function getPendingMediaData(kind) {
@@ -2058,7 +2011,7 @@ async function uploadPickedMedia(kind) {
   }
   ACCOUNT_STATE.account = payload;
   syncAccountUser(payload?.user || {});
-  renderAccountModule();
+  refreshProfileEditor(kind);
   emitAccountHistoryEvent({
     scope: "system",
     type: "account_media_upload",
@@ -2083,7 +2036,7 @@ async function removeAccountMedia(mediaId) {
   }
   ACCOUNT_STATE.account = payload;
   syncAccountUser(payload?.user || {});
-  renderAccountModule();
+  refreshProfileEditor(mediaId);
   emitAccountHistoryEvent({
     scope: "system",
     type: "account_media_delete",
@@ -2112,6 +2065,10 @@ async function promoteAccountMedia(mediaId) {
 }
 
 export function bindAccountModuleActions() {
+  getEl("accountSectionPicker")?.addEventListener("change", (event) => {
+    getAccountRoot().querySelector(`.account-section-link[data-account-section="${event.target.value}"]`)?.click();
+    getEl("accountSectionPicker")?.focus({ preventScroll: true });
+  });
   document.querySelectorAll("[data-account-section]").forEach((btn) => {
     if (btn.dataset.boundAccountSection === "1") return;
     btn.dataset.boundAccountSection = "1";
@@ -2119,6 +2076,9 @@ export function bindAccountModuleActions() {
       ACCOUNT_STATE.section = btn.dataset.accountSection || "profile";
       ensureChatPolling();
       renderAccountModule();
+      if (btn.matches(".account-section-link")) {
+        getAccountRoot().querySelector('.account-section-link[aria-current="page"]')?.focus({ preventScroll: true });
+      }
       if (ACCOUNT_STATE.section === "chat") {
         await loadConversations();
         await loadTradeInventory();
@@ -2141,6 +2101,11 @@ export function bindAccountModuleActions() {
     }
   });
 
+  getAccountRoot().querySelector("[data-gallery-reset]")?.addEventListener("click", renderAccountModule);
+  bindExchange();
+  bindPartyBrowser(getAccountRoot());
+  bindCharacterRoster(getAccountRoot());
+  bindPrivacyForm();
   getEl("accountSaveSettingsBtn")?.addEventListener("click", async () => {
     try {
       await saveSettingsSection();
@@ -2311,6 +2276,42 @@ export function bindAccountModuleActions() {
     });
   });
 
+  const accountRoot = getAccountRoot();
+  const chat = accountRoot.querySelector(".direct-chat");
+  if (chat) {
+    const input = chat.querySelector("#accountChatMessageInput");
+    input.addEventListener("input", () => {
+      input.style.height = "auto";
+      input.style.height = (input.scrollHeight + 2) + "px";
+    });
+    const search = chat.querySelector(".dialog-search");
+    chat.querySelector(".chat-back").onclick = () => {
+      ACCOUNT_STATE.chatListOpen = true;
+      chat.classList.add("show-dialogs");
+      search.focus();
+    };
+    search.oninput = () => {
+      const term = search.value.trim().toLowerCase();
+      let count = 0;
+      chat.querySelectorAll("[data-dialog-name]").forEach(row => {
+        row.hidden = !row.dataset.dialogName.toLowerCase().includes(term);
+        if (!row.hidden) count++;
+      });
+      chat.querySelector("[data-dialog-empty]").hidden = !term || count > 0;
+    };
+  }
+  accountRoot.querySelectorAll("[data-friend-filter]").forEach(button => {
+    button.onclick = () => {
+      const mode = button.dataset.friendFilter;
+      ACCOUNT_STATE.onlineOnly = mode === "online";
+      renderAccountModule();
+      accountRoot.querySelector(`[data-friend-filter="${mode}"]`)?.focus({preventScroll:true});
+    };
+  });
+  accountRoot.querySelector("[data-friend-requests]")?.addEventListener("click", () => {
+    accountRoot.querySelector(".friends-requests")?.focus();
+  });
+
   document.querySelectorAll("[data-account-view-profile]").forEach((btn) => {
     if (btn.dataset.boundAccountViewProfile === "1") return;
     btn.dataset.boundAccountViewProfile = "1";
@@ -2319,6 +2320,7 @@ export function bindAccountModuleActions() {
       if (!userId) return;
       ACCOUNT_STATE.selectedSocialProfileId = userId;
       renderAccountModule();
+      getAccountRoot().querySelector(".friend-focus")?.focus();
     });
   });
 
@@ -2472,8 +2474,8 @@ export function bindAccountModuleActions() {
     btn.dataset.boundAccountSectionOpen = "1";
     btn.addEventListener("click", async () => {
       const target = String(btn.dataset.accountSectionOpen || "").trim();
-      if (target === "masterroom" && typeof window.cabinetModule?.switchCabinetTab === "function") {
-        await window.cabinetModule.switchCabinetTab("masterroom");
+      if (["masterroom", "lss"].includes(target) && typeof window.cabinetModule?.switchCabinetTab === "function") {
+        await window.cabinetModule.switchCabinetTab(target);
       }
     });
   });

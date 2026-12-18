@@ -109,25 +109,27 @@
     <h1>🏪 D&D Trader — Помощник ГМ</h1>
 
     <!-- АВТОРИЗАЦИЯ -->
-    <section id="authContainer" class="auth-container hidden">
-      <div class="auth-form">
-        <input
-          id="loginEmail"
-          type="email"
-          placeholder="Email"
-          autocomplete="email"
-        />
-        <input
-          id="loginPassword"
-          type="password"
-          placeholder="Пароль"
-          autocomplete="current-password"
-        />
-        <button id="doLogin" class="primary">Войти</button>
-        <button id="doRegister" class="success">Регистрация</button>
-        <button id="logoutBtn" class="danger hidden">Выйти</button>
+    <dialog id="authContainer" aria-labelledby="authTitle">
+      <div class="auth-scene">
+        <div class="auth-brand">D&amp;D <span>Trader</span></div>
+        <form id="accountAccess">
+          <button type="button" id="authClose" aria-label="Закрыть">×</button>
+          <h2 id="authTitle">Вход в аккаунт</h2>
+          <label>Электронная почта<input id="loginEmail" type="email" placeholder="name@example.com" autocomplete="username" required autofocus></label>
+          <label>Пароль<input id="loginPassword" type="password" autocomplete="current-password" required></label>
+          <div id="authRepeat" hidden>
+            <small>От 12 символов, до 72 байт в UTF-8. Кириллица обычно занимает 2 байта на букву.</small>
+            <label>Повторите пароль<input id="repeatPassword" type="password" autocomplete="new-password" disabled></label>
+          </div>
+          <label class="auth-reveal"><input type="checkbox" id="authReveal"> Показать пароль</label>
+          <p role="status" id="authMessage"></p>
+          <button id="doLogin" type="submit">Войти</button>
+          <button id="doRegister" type="submit" hidden>Создать аккаунт</button>
+          <button type="button" id="authSwitch">Зарегистрироваться</button>
+        </form>
       </div>
-    </section>
+    </dialog>
+    <button id="logoutBtn" class="danger hidden">Выйти</button>
 
     <!-- ПРЕДУПРЕЖДЕНИЕ ГОСТЯ -->
     <section id="guestWarning" class="guest-warning">
@@ -363,8 +365,8 @@
       <span class="close">&times;</span>
 
       <div class="cabinet-layout">
-        <aside class="cabinet-sidebar">
-          <div class="cabinet-sidebar-title">👤 Кабинет</div>
+        <aside class="cabinet-sidebar" aria-label="Разделы D&D Trader">
+          <div class="cabinet-sidebar-title">D&amp;D Trader</div>
           <div id="cabinetTabButtons" class="cabinet-tab-buttons"></div>
         </aside>
 

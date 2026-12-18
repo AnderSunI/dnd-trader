@@ -745,51 +745,6 @@ def create_traders_router(
         }
 
     # ========================================================
-    # 👤 SINGLE TRADER
-    # ========================================================
-
-    @router.get("/traders/{trader_id}")
-    def get_trader(
-        trader_id: int,
-        current_user: User | None = Depends(get_optional_current_user),
-        db: Session = Depends(get_db),
-    ):
-        """
-        Получить одного торговца с актуальным составом items.
-        """
-        allowed_trader_ids = get_allowed_trader_ids_for_user(db, current_user)
-        if allowed_trader_ids is not None and trader_id not in allowed_trader_ids:
-            return {
-                "status": "error",
-                "detail": "Торговец недоступен для текущей партии",
-            }
-
-        trader = (
-            db.query(Trader)
-            .options(
-                joinedload(Trader.trader_items).joinedload(TraderItem.item)
-            )
-            .filter(Trader.id == trader_id)
-            .first()
-        )
-
-        if not trader:
-            return {
-                "status": "error",
-                "detail": "Торговец не найден",
-            }
-
-        try:
-            serialized = serialize_trader(trader)
-        except Exception as error:
-            serialized = serialize_broken_trader_payload(trader, error)
-
-        return {
-            "status": "ok",
-            "trader": serialized,
-        }
-
-    # ========================================================
     # 📚 FILTER META
     # ========================================================
 
@@ -849,6 +804,51 @@ def create_traders_router(
             "types": trader_types,
             "categories": categories,
             "rarities": rarities,
+        }
+
+    # ========================================================
+    # 👤 SINGLE TRADER
+    # ========================================================
+
+    @router.get("/traders/{trader_id}")
+    def get_trader(
+        trader_id: int,
+        current_user: User | None = Depends(get_optional_current_user),
+        db: Session = Depends(get_db),
+    ):
+        """
+        Получить одного торговца с актуальным составом items.
+        """
+        allowed_trader_ids = get_allowed_trader_ids_for_user(db, current_user)
+        if allowed_trader_ids is not None and trader_id not in allowed_trader_ids:
+            return {
+                "status": "error",
+                "detail": "Торговец недоступен для текущей партии",
+            }
+
+        trader = (
+            db.query(Trader)
+            .options(
+                joinedload(Trader.trader_items).joinedload(TraderItem.item)
+            )
+            .filter(Trader.id == trader_id)
+            .first()
+        )
+
+        if not trader:
+            return {
+                "status": "error",
+                "detail": "Торговец не найден",
+            }
+
+        try:
+            serialized = serialize_trader(trader)
+        except Exception as error:
+            serialized = serialize_broken_trader_payload(trader, error)
+
+        return {
+            "status": "ok",
+            "trader": serialized,
         }
 
     # ========================================================

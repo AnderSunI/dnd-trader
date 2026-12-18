@@ -534,6 +534,8 @@ export async function savePlayerNotes(options = {}) {
 }
 
 function queueAutosave() {
+  const status = document.querySelector("#cabinet-playernotes .notes-ref-status-pill");
+  if (status) status.textContent = "Есть изменения";
   if (PLAYER_NOTES_STATE.autosaveTimer) {
     clearTimeout(PLAYER_NOTES_STATE.autosaveTimer);
   }
@@ -557,17 +559,112 @@ function getSaveStateLabel() {
   return "Черновик";
 }
 
+function bindWritingTools(field, panel) {
+  const toolbar = panel.nextElementSibling;
+  const count = toolbar.querySelector("output");
+  const refresh = () => {
+    const words = field.value.match(/[^\s•☐☑]+/gu)?.length || 0;
+    count.textContent = `Слов: ${words} · Знаков: ${field.value.length}`;
+  };
+  refresh();
+  field.addEventListener("input", refresh);
+  toolbar.addEventListener("click", event => {
+    const action = event.target.closest("[data-note-command]")?.dataset.noteCommand;
+    if (!action || field.disabled || field.readOnly) return;
+    const value = field.value;
+    const start = field.selectionStart, end = field.selectionEnd;
+    const from = value.slice(0,start).lastIndexOf("\n")+1;
+    const stop = end > start && value[end-1] === "\n" ? end-1 : end;
+    const newline = value.indexOf("\n",stop);
+    const to = newline < 0 ? value.length : newline;
+    const lines = value.slice(from,to).split("\n");
+    const marker = action === "list" ? "•" : "☐";
+    const remove = lines.every(line => line.trimStart().startsWith(marker+" "));
+    const change = line => line.replace(/^(\s*)(?:([•☐☑]) )?/, (_,space,old) => {
+      if (action === "done") return space + (old === "☑" ? "☐ " : "☑ ");
+      return space + (remove ? "" : marker+" ");
+    });
+    const text = lines.map(change).join("\n");
+    const scroll = field.scrollTop;
+    field.setRangeText(text,from,to,"select");
+    if (start === end) {
+      const cursor = Math.max(from,start + text.length - (to-from));
+      field.setSelectionRange(cursor,cursor);
+    }
+    field.focus({preventScroll:true});
+    field.scrollTop = scroll;
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+}
+
+export function renderNoteSearch() {
+  return `<div class="note-search cab-fields cab-actions" role="search" aria-label="Поиск в открытой заметке">
+    <input type="search" placeholder="Найти в заметке" aria-label="Найти в заметке" autocomplete="off">
+    <output aria-live="polite"></output>
+    <button class="btn" type="button" aria-label="Предыдущее совпадение" title="Предыдущее совпадение" disabled>↑</button>
+    <button class="btn" type="button" aria-label="Следующее совпадение" title="Следующее совпадение" disabled>↓</button>
+  </div><div class="note-writing" role="group" aria-label="Оформление строк">
+    <button type="button" data-note-command="list">• Список</button>
+    <button type="button" data-note-command="task">☐ Задача</button>
+    <button type="button" data-note-command="done">☑ Готово</button>
+    <output></output>
+  </div>`;
+}
+
+export function bindNoteSearch(field, query = "") {
+  const panel = field.closest("section").querySelector(".note-search");
+  bindWritingTools(field, panel);
+  const input = panel.querySelector("input");
+  const result = panel.querySelector("output");
+  const [prev, next] = panel.querySelectorAll("button");
+  let matches = [];
+  let index = -1;
+  function refresh() {
+    const term = input.value;
+    matches = [];
+    index = -1;
+    if (term) {
+      const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+      matches = Array.from(field.value.matchAll(pattern), match => match.index);
+    }
+    prev.disabled = next.disabled = !matches.length;
+    result.textContent = term ? (matches.length ? String(matches.length) : "Нет") : "";
+  }
+  function jump(direction) {
+    if (!matches.length) return;
+    index = index < 0 ? (direction > 0 ? 0 : matches.length - 1)
+      : (index + direction + matches.length) % matches.length;
+    result.textContent = `${index + 1} / ${matches.length}`;
+    const start = matches[index];
+    field.setSelectionRange(start, start + input.value.length);
+    field.focus({ preventScroll: true });
+    field.scrollIntoView({ block: "nearest" });
+  }
+  prev.onclick = () => jump(-1);
+  next.onclick = () => jump(1);
+  input.oninput = refresh;
+  input.onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      jump(event.shiftKey ? -1 : 1);
+    }
+  };
+  field.addEventListener("input", refresh);
+  input.value = query;
+  refresh();
+}
+
 function renderEditorToolbar() {
   return `
     <div class="notes-ref-toolbar notes-ref-toolbar-round106">
-      <div class="notes-ref-save-actions">
-        <button id="savePlayerNotesBtn" class="btn btn-success" ${PLAYER_NOTES_STATE.isSaving ? "disabled" : ""}>
+      <div class="notes-ref-save-actions cab-actions">
+        <button id="savePlayerNotesBtn" class="btn btn-primary" ${PLAYER_NOTES_STATE.isSaving ? "disabled" : ""}>
           ${PLAYER_NOTES_STATE.isSaving ? "Сохраняю..." : "Сохранить"}
         </button>
         <button id="reloadPlayerNotesBtn" class="btn">Обновить</button>
         <button id="clearPlayerNotesBtn" class="btn btn-danger">Очистить</button>
       </div>
-      <div class="notes-ref-template-actions" aria-label="Быстрые шаблоны заметок">
+      <details class="note-templates"><summary>Шаблоны</summary><div class="notes-ref-template-actions" aria-label="Быстрые шаблоны заметок">
         ${NOTES_QUICK_TEMPLATES.map((template) => `
           <button
             class="notes-ref-template-chip"
@@ -575,26 +672,26 @@ function renderEditorToolbar() {
             data-notes-insert-template="${escapeHtml(template.key)}"
             title="Вставить шаблон: ${escapeHtml(template.label)}"
           >
-            <span>${escapeHtml(template.icon)}</span>
             ${escapeHtml(template.label)}
           </button>
         `).join("")}
-      </div>
+      </div></details>
     </div>
   `;
 }
 
 function renderPlayerEditorPanel() {
   return `
-    <section class="cabinet-block notes-ref-panel notes-ref-editor-panel notes-ref-editor-panel-round106">
+    <section class="cabinet-block cab-panel notes-ref-panel notes-ref-editor-panel notes-ref-editor-panel-round106">
       <div class="notes-ref-panel-head">
         <div>
-          <h3 id="playerNotesHeading">Заметки игрока</h3>
+          <h2 class="cab-title" id="playerNotesHeading">Заметки игрока</h2>
           <p class="muted">Сохраняются автоматически</p>
         </div>
         <span class="notes-ref-status-pill" role="status">${escapeHtml(getSaveStateLabel())}</span>
       </div>
 
+      ${renderNoteSearch()}
       <div class="notes-ref-editor-shell">
         <textarea
           id="playerNotesTextarea" aria-labelledby="playerNotesHeading"
@@ -613,7 +710,7 @@ function renderGmOverlayPanel() {
   const editable = PLAYER_NOTES_STATE.role === "gm";
 
   return `
-    <section class="cabinet-block notes-ref-panel notes-ref-gm-panel ${hasContent ? "has-gm-message" : "is-empty"}">
+    <section class="cabinet-block cab-panel notes-ref-panel notes-ref-gm-panel ${hasContent ? "has-gm-message" : "is-empty"}">
       <div class="notes-ref-panel-head">
         <div>
           <h4 id="gmOverlayHeading">Сообщение мастера</h4>
@@ -627,9 +724,9 @@ function renderGmOverlayPanel() {
             <textarea
               id="gmOverlayTextarea" aria-labelledby="gmOverlayHeading"
               rows="10"
-              placeholder="Сообщение от ГМа: подсказка, предупреждение, секретный контекст, рамка сцены..."
+              placeholder="Подсказка или сообщение для игрока…"
             >${escapeHtml(PLAYER_NOTES_STATE.gmOverlayText || PLAYER_NOTES_STATE.gmOverlayRaw || "")}</textarea>
-            <div class="notes-ref-overlay-actions">
+            <div class="notes-ref-overlay-actions cab-actions">
               <button id="clearGmOverlayBtn" class="btn btn-danger" type="button">Очистить сообщение</button>
             </div>
           `
@@ -702,6 +799,9 @@ export function renderNotes() {
   const container = getEl("cabinet-playernotes");
   if (!container) return;
 
+  const previousSearch = container.querySelector(".note-search input");
+  const searchOwner = getLocalStorageKey() + PLAYER_NOTES_STATE.role;
+  const keepSearch = previousSearch?.noteOwner === searchOwner;
   const active = document.activeElement;
   const editor = active?.matches("#playerNotesTextarea, #gmOverlayTextarea") && container.contains(active)
     ? { id: active.id, start: active.selectionStart, end: active.selectionEnd, scrollTop: active.scrollTop }
@@ -716,7 +816,7 @@ export function renderNotes() {
         </main>
 
         <aside class="notes-ref-side-column">
-          ${renderGmOverlayPanel()}
+          ${PLAYER_NOTES_STATE.role === "gm" || trimText(PLAYER_NOTES_STATE.gmOverlayText || PLAYER_NOTES_STATE.gmOverlayRaw) ? renderGmOverlayPanel() : ""}
           ${PLAYER_NOTES_STATE.role === "gm" ? renderGmPreviewBlock() : ""}
         </aside>
       </div>
@@ -724,6 +824,10 @@ export function renderNotes() {
   `;
 
   bindNotesActions();
+  bindNoteSearch(getEl("playerNotesTextarea"), keepSearch ? previousSearch.value : "");
+  const search = container.querySelector(".note-search input");
+  search.noteOwner = searchOwner;
+  if (keepSearch && active === previousSearch) search.focus({ preventScroll: true });
   if (editor) {
     const field = getEl(editor.id);
     field?.focus({ preventScroll: true });

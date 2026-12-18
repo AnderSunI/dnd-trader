@@ -777,10 +777,6 @@
   gap: 12px !important;
   align-items: center !important;
   min-height: 54px !important;
-  padding: 12px 14px !important;
-  border-radius: 16px !important;
-  background: var(--files-r105-panel-bg) !important;
-  border: 1px solid var(--files-r105-border) !important;
 }
 
 #cabinet-files .files-ref-hero-main {
@@ -794,13 +790,7 @@
   text-transform: uppercase !important;
 }
 
-#cabinet-files .files-ref-hero-main h3 {
-  margin: 3px 0 4px !important;
-  color: var(--rpg-gold-2, #ead7ad) !important;
-  font-family: var(--rpg-font-title, Georgia, "Times New Roman", serif) !important;
-  font-size: clamp(1.45rem, 1.9vw, 2.05rem) !important;
-  line-height: 1.02 !important;
-}
+
 
 #cabinet-files .files-ref-hero-main p {
   max-width: 78ch !important;
@@ -819,17 +809,7 @@
   min-width: 0 !important;
 }
 
-#cabinet-files .files-ref-hero-actions .btn,
-#cabinet-files #cabinetFilesUploadBtn,
-#cabinet-files #cabinetFilesRefreshBtn,
-#cabinet-files #cabinetFilesToggleUploadBtn {
-  min-height: 33px !important;
-  height: 33px !important;
-  padding: 6px 11px !important;
-  border-radius: 13px !important;
-  font-size: 0.8rem !important;
-  white-space: nowrap !important;
-}
+
 
 #cabinet-files .files-ref-summary-grid {
   display: grid !important;
@@ -926,10 +906,6 @@
   gap: 8px !important;
   align-items: end !important;
   min-height: 74px !important;
-  padding: 10px 12px !important;
-  border-radius: 16px !important;
-  background: var(--files-r105-panel-bg) !important;
-  border: 1px solid var(--files-r105-border) !important;
 }
 
 #cabinet-files .filter-group {
@@ -939,12 +915,7 @@
   margin: 0 !important;
 }
 
-#cabinet-files .filter-group > span {
-  color: var(--rpg-gold, #cda967) !important;
-  font-size: 0.68rem !important;
-  letter-spacing: 0.06em !important;
-  text-transform: uppercase !important;
-}
+
 
 #cabinet-files .files-ref-search-box {
   display: grid !important;
@@ -952,16 +923,8 @@
   gap: 6px !important;
   align-items: center !important;
   min-width: 0 !important;
-  min-height: 34px !important;
-  padding: 0 7px 0 0 !important;
-  border-radius: 11px !important;
-  background: rgba(3, 9, 14, 0.72) !important;
-  border: 1px solid rgba(126, 205, 220, 0.16) !important;
 }
 
-#cabinet-files .files-ref-search-box input,
-#cabinet-files .files-ref-toolbar input,
-#cabinet-files .files-ref-toolbar select,
 #cabinet-files .files-ref-edit-grid input,
 #cabinet-files .files-ref-edit-grid select,
 #cabinet-files .files-ref-edit-grid textarea {
@@ -1535,18 +1498,26 @@
   min-width: 0 !important;
 }
 
-#cabinet-playernotes .notes-ref-panel {
-  border-radius: 17px !important;
-  background: var(--notes-r106-panel-bg) !important;
-  border: 1px solid var(--notes-r106-border) !important;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.025) !important;
+#cabinetModal .note-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
-#cabinet-playernotes .notes-ref-editor-panel,
-#cabinet-playernotes .notes-ref-editor-panel-round106 {
-  min-height: 0 !important;
-  padding: 13px !important;
+#cabinetModal .note-search output {
+  color: var(--cab-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
+
+#cabinetModal .note-search output:empty { display: none; }
+#cabinetModal .note-search button:first-of-type { grid-column: 3; }
+#cabinetModal .note-search button { min-width: 38px; font-size: 17px; }
+#cabinetModal .notes-ref-editor-panel .note-search { margin-bottom: 10px; }
+#cabinetModal .notes-ref-status-pill { justify-self: start; max-width: 100%; }
+#cabinetModal .notes-ref-editor-panel .notes-ref-panel-head .notes-ref-status-pill { justify-self: end; }
 
 #cabinet-playernotes .notes-ref-panel-head {
   display: grid !important;
@@ -1572,47 +1543,35 @@
   line-height: 1.3 !important;
 }
 
-#cabinet-playernotes .notes-ref-editor-shell {
-  border-radius: 15px !important;
-  overflow: hidden !important;
-  border: 1px solid rgba(101, 195, 207, 0.16) !important;
-  background:
-    radial-gradient(circle at 50% 0%, rgba(101, 195, 207, 0.06), transparent 36%),
-    rgba(3, 9, 13, 0.74) !important;
+#cabinetModal :is(#playerNotesTextarea, #gmOverlayTextarea, #gmPrivateNotesTextarea) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 14px;
+  border: 1px solid #74828b;
+  border-radius: 7px;
+  background: #182126;
+  color: var(--cab-text);
+  font: 16px/1.6 system-ui, sans-serif;
+  scrollbar-color: var(--cab-border) transparent;
 }
 
-#cabinet-playernotes #playerNotesTextarea,
-#cabinet-playernotes #gmOverlayTextarea {
-  width: 100% !important;
-  min-width: 0 !important;
-  resize: vertical !important;
-  border: 0 !important;
-  outline: 0 !important;
-  box-shadow: none !important;
-  background: transparent !important;
-  color: rgba(232, 226, 210, 0.92) !important;
-  font-size: 0.9rem !important;
-  line-height: 1.48 !important;
-  scrollbar-width: thin !important;
-  scrollbar-color: rgba(101, 195, 207, 0.50) rgba(4, 10, 14, 0.82) !important;
+#cabinetModal :is(#playerNotesTextarea, #gmPrivateNotesTextarea) {
+  height: clamp(18rem, 43dvh, 32rem);
+  min-height: 12rem;
 }
 
-#cabinet-playernotes #playerNotesTextarea {
-  min-height: clamp(310px, 44vh, 520px) !important;
-  padding: 14px 15px !important;
+#cabinetModal #gmOverlayTextarea { min-height: 9rem; }
+#cabinetModal :is(#playerNotesTextarea, #gmOverlayTextarea, #gmPrivateNotesTextarea):focus {
+  outline: 2px solid var(--cab-accent);
+  outline-offset: 1px;
 }
 
-#cabinet-playernotes #gmOverlayTextarea {
-  min-height: 150px !important;
-  padding: 12px !important;
-  border-radius: 14px !important;
-  border: 1px solid rgba(101, 195, 207, 0.14) !important;
-  background: rgba(3, 9, 13, 0.64) !important;
-}
-
-#cabinet-playernotes #playerNotesTextarea::placeholder,
-#cabinet-playernotes #gmOverlayTextarea::placeholder {
-  color: rgba(201, 215, 216, 0.50) !important;
+#cabinetModal :is(#playerNotesTextarea, #gmOverlayTextarea, #gmPrivateNotesTextarea)::placeholder {
+  color: var(--cab-muted);
+  opacity: 1;
 }
 
 /* Панель действий с быстрыми шаблонами. */
@@ -1638,26 +1597,20 @@
   justify-content: flex-end !important;
 }
 
-#cabinet-playernotes .notes-ref-toolbar .btn,
-#cabinet-playernotes .notes-ref-save-actions .btn {
-  min-height: 31px !important;
-  padding: 5px 10px !important;
-  border-radius: 11px !important;
-  font-size: 0.76rem !important;
+#cabinet-playernotes .notes-ref-template-chip {
+  min-height: 36px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  color: #ead7ad;
+  background: var(--cab-bg);
+  border: 1px solid var(--cab-border);
+  font-size: 13px;
+  cursor: pointer;
 }
 
-#cabinet-playernotes .notes-ref-template-chip {
-  min-height: 29px !important;
-  padding: 4px 8px !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 5px !important;
-  border-radius: 999px !important;
-  color: rgba(239, 229, 206, 0.9) !important;
-  background: rgba(4, 11, 16, 0.72) !important;
-  border: 1px solid rgba(205, 169, 103, 0.15) !important;
-  font-size: 0.72rem !important;
-  cursor: pointer !important;
+#cabinet-playernotes .notes-ref-template-chip:focus-visible {
+  outline: 2px solid var(--cab-accent);
+  outline-offset: 2px;
 }
 
 #cabinet-playernotes .notes-ref-template-chip:hover {
@@ -1816,20 +1769,14 @@
 }
 
 
-#cabinet-playernotes #playerNotesHeading,
-#cabinet-gmnotes #gmPrivateNotesHeading {
-  margin: 0 0 4px;
-  font-size: clamp(1.25rem, 2vw, 1.65rem);
-}
+#cabinet-playernotes .notes-ref-overlay-actions { margin-top: 8px; }
 
-#cabinet-playernotes .notes-ref-overlay-actions {
-  margin-top: 8px;
-}
-
-#cabinet-playernotes .notes-ref-editor-shell:focus-within,
-#cabinet-playernotes #gmOverlayTextarea:focus-visible {
-  outline: 2px solid #78bcc2 !important;
-  outline-offset: -2px;
+@media (max-width: 760px) {
+  #cabinetModal :is(#playerNotesTextarea, #gmPrivateNotesTextarea) { height: 32dvh; }
+  #cabinetModal .notes-ref-editor-panel .notes-ref-panel-head .notes-ref-status-pill { justify-self: start; }
+  #cabinetModal .note-search button { min-width: 44px; }
+  #cabinetModal .notes-ref-template-actions .notes-ref-template-chip { min-height: 44px !important; }
+  #cabinetModal :is(.notes-ref-save-actions, .gm-notes-actions) .btn { flex: 1 1 auto; padding-inline: 5px; }
 }
 
 #cabinet-gmnotes .gm-notes-editor {
@@ -1857,11 +1804,42 @@
   justify-content: flex-start;
 }
 
-#cabinet-gmnotes #gmPrivateNotesTextarea {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: clamp(14rem, 40vh, 30rem);
-  resize: vertical;
-  padding: 12px;
-  line-height: 1.5;
+#cabinet-files .files-ref-shell:not(.has-file-preview) .files-ref-layout { grid-template-columns:minmax(0,1fr) !important; }
+#cabinet-files .files-ref-list.file-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,165px),1fr)); gap:10px; align-items:stretch; }
+#cabinet-files .file-grid .files-ref-row { display:flex !important; flex-direction:column; align-items:stretch !important; gap:8px; padding:9px; min-width:0; background:#0d1d25; border:1px solid #284149; }
+#cabinet-files .file-grid .files-ref-row:is(:hover,:focus-visible,.files-ref-row-active) { border-color:#53d4c6; background:#123036; }
+#cabinet-files .file-grid .files-ref-row-icon { width:100% !important; height:108px !important; max-width:none !important; background:#09141c; color:#e7c288; font-size:32px; border-radius:8px; overflow:hidden; }
+#cabinet-files .file-grid img { width:100%; height:100%; object-fit:cover; }
+#cabinet-files .file-grid .files-ref-row-main strong { color:#efdbb3; font:600 16px/1.3 Georgia,serif; overflow-wrap:anywhere; white-space:normal !important; display:block !important; }
+#cabinet-files .file-grid .files-ref-row-tags { margin-top:auto; justify-content:flex-start; flex-wrap:wrap; }
+#cabinet-files .file-edit summary { cursor:pointer; padding:12px 0; color:#edcf98; }
+#cabinet-files .file-note { overflow-wrap:anywhere; white-space:pre-line; }
+@media(max-width:900px) {
+  #cabinet-files .has-file-preview :is(.files-ref-main,.files-ref-hero,.files-ref-toolbar,.files-ref-upload) { display:none !important; }
+  #cabinet-files .files-ref-list.file-grid { grid-template-columns:repeat(2,minmax(0,1fr)) !important; }
+  #cabinet-files .files-ref-toolbar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) !important; }
+  #cabinet-files .files-ref-search-group,#cabinet-files .files-ref-toolbar label:last-child { grid-column:1/-1 !important; }
+}
+
+#cabinet-files .file-grid .files-ref-row-main { width:100%; }
+#cabinet-files .file-grid .files-ref-row-icon img { display:block; min-width:0; max-height:108px; }
+#cabinet-files .files-ref-preview img { object-fit:contain !important; }
+@media(max-width:900px){
+ #cabinet-files .files-ref-toolbar label:nth-child(2),#cabinet-files .files-ref-toolbar label:nth-child(3){ grid-column:auto !important; min-width:0; }
+ #cabinet-files #cabinetFilesToggleUploadBtn { display:none !important; }
+}
+
+#cabinet-playernotes .notes-ref-layout.notes-ref-layout-round106 { grid-template-columns:minmax(0,1fr) !important; }
+#cabinet-playernotes .notes-ref-side-column:empty { display:none; }
+.note-writing { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:6px 0; }
+.note-writing button { flex:0 1 auto; background:#102831; color:#eddbb6; border:1px solid #35555b; padding:7px 10px; min-height:40px; font:500 14px system-ui; border-radius:8px; cursor:pointer; }
+.note-writing button:is(:hover,:focus-visible) { border-color:#53d4c6; background:#12383d; }
+.note-writing output { margin-left:auto; font:400 13px system-ui; color:#adc2cb; }
+.note-templates summary { cursor:pointer; padding:10px 0; color:#edcf98; }
+:is(#cabinet-playernotes,#cabinet-gmnotes) :is(#playerNotesTextarea,#gmPrivateNotesTextarea) {
+ background:#0b171f !important; color:#e0e9ed !important; font:400 16px/1.6 system-ui !important;
+ padding:16px !important; min-height:260px !important; height:clamp(260px,38vh,520px); }
+@media(max-width:600px){
+ .note-writing button { flex:1; padding-inline:4px; white-space:nowrap; min-height:44px; }
+ .note-writing output { width:100%; text-align:right; }
 }

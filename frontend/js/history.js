@@ -36,6 +36,7 @@ const HISTORY_STATE = {
   filters: {
     scope: "all",
     search: "",
+    days: 0,
   },
 };
 
@@ -238,7 +239,7 @@ function inferStatus(entry) {
   );
 }
 
-function inferTimestamp(entry, index = 0) {
+function inferTimestamp(entry, index = 0, fallback = Date.now() - index * 1000) {
   return (
     entry?.created_at ||
     entry?.createdAt ||
@@ -248,7 +249,7 @@ function inferTimestamp(entry, index = 0) {
     entry?.time ||
     entry?.date ||
     entry?.at ||
-    Date.now() - index * 1000
+    fallback
   );
 }
 
@@ -757,14 +758,23 @@ function getScopeFilterMeta(scope) {
   return HISTORY_SCOPE_FILTERS.find((entry) => entry.key === scope) || HISTORY_SCOPE_FILTERS[0];
 }
 
-function getFilteredEntries() {
+function getFilteredEntries(ignoreScope = false) {
+  const days = HISTORY_STATE.filters.days;
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  start.setDate(start.getDate() - days + 1);
   const scope = HISTORY_STATE.filters.scope || "all";
   const search = trimText(HISTORY_STATE.filters.search).toLowerCase();
 
   return HISTORY_STATE.entries.filter((entry) => {
     const scopeOk = scope === "all" ? true : entry.scope === scope;
     const searchOk = search ? entry.searchBlob.includes(search) : true;
-    return scopeOk && searchOk;
+    if ((!ignoreScope && !scopeOk) || !searchOk) return false;
+    if (!days) return true;
+    const date = normalizeDateInput(inferTimestamp(entry.raw, 0, null));
+    return date && date >= start && date < end;
   });
 }
 
@@ -995,7 +1005,8 @@ function renderEmptyState() {
 }
 
 function renderHero() {
-  return `<header class="cabinet-block history-ref-hero history-ref-heading"><h2>История</h2></header>`;
+  return `<header class="cabinet-block cab-panel cab-journal-heading cab-actions"><h2 class="cab-title">История</h2>
+    <button class="btn" type="button" id="historyRefreshBtn">Обновить</button></header>`;
 }
 
 function renderScopeTabs(entries) {
@@ -1003,33 +1014,31 @@ function renderScopeTabs(entries) {
   const activeScope = HISTORY_STATE.filters.scope || "all";
 
   return `
-    <section class="cabinet-block history-ref-scope-panel">
-      <div class="history-ref-scope-tabs">
+    <div class="history-ref-scope-tabs" role="group" aria-label="Разделы истории">
         ${HISTORY_SCOPE_FILTERS.map((scope) => {
           const count = scope.key === "all" ? summary.total : summary[scope.key] || 0;
           const active = activeScope === scope.key;
+          if (!active && !count && scope.key !== "all") return "";
           return `
             <button
               type="button"
               class="history-ref-scope-tab ${active ? "active" : ""}"
               data-history-scope="${escapeHtml(scope.key)}" aria-pressed="${active}"
             >
-              <span class="history-ref-scope-icon">${escapeHtml(scope.icon)}</span>
-              <span class="history-ref-scope-label">${escapeHtml(scope.shortLabel || scope.label)}</span>
+              <span class="history-ref-scope-label">${escapeHtml(scope.label)}</span>
               <strong>${escapeHtml(String(count))}</strong>
             </button>
           `;
         }).join("")}
       </div>
-    </section>
+
   `;
 }
 
 function renderFilters() {
   return `
-    <section class="cabinet-block history-ref-toolbar">
+    <section class="cabinet-block cab-panel cab-fields history-ref-toolbar">
       <label class="history-ref-search" for="historySearchInput">
-        <span>⌕</span>
         <input
           id="historySearchInput"
           type="search"
@@ -1039,10 +1048,12 @@ function renderFilters() {
         />
       </label>
 
-      <div class="history-ref-actions">
-        <button class="btn" type="button" id="historyRefreshBtn">Обновить</button>
-        <button class="btn btn-danger" type="button" id="historyClearLocalBtn">Очистить историю браузера</button>
-      </div>
+      <select id="historyPeriod" aria-label="Период истории">
+        ${[[0, "Всё время"], [1, "Сегодня"], [7, "За 7 дней"], [30, "За 30 дней"]].map(([days, label]) =>
+          `<option value="${days}" ${HISTORY_STATE.filters.days === days ? "selected" : ""}>${label}</option>`
+        ).join("")}
+      </select>
+      ${renderScopeTabs(getFilteredEntries(true))}
     </section>
   `;
 }
@@ -1064,9 +1075,8 @@ function renderHistoryItem(entry) {
           <strong>${escapeHtml(entry.title)}</strong>
           <em>${escapeHtml(getEntryAgeLabel(entry.timestamp))}</em>
         </span>
-        <span class="history-ref-item-message">
-          ${entry.message ? escapeHtml(entry.message) : "Без дополнительного описания."}
-        </span>
+        ${entry.message && entry.message !== entry.title
+          ? `<span class="history-ref-item-message">${escapeHtml(entry.message)}</span>` : ""}
         <span class="history-ref-item-meta">
           <span>${escapeHtml(scopeLabel)}</span>
           ${entry.status ? `<span>${escapeHtml(entry.status)}</span>` : ""}
@@ -1122,7 +1132,7 @@ function renderAnalyticsPanel(entries, filteredEntries) {
       <summary>Сводка активности</summary>
       <div class="history-ref-analytics-stats">
         <div><strong>${escapeHtml(String(summary.total))}</strong><span>событий</span></div>
-        <div><strong>${escapeHtml(getTimeInGameLabel(entries))}</strong><span>разброс</span></div>
+        <div><strong>${escapeHtml(getTimeInGameLabel(entries))}</strong><span>период</span></div>
         <div><strong>${escapeHtml(String(filteredEntries.length))}</strong><span>в фильтре</span></div>
       </div>
 
@@ -1173,6 +1183,7 @@ function renderDetailPanel(entry) {
 
   return `
     <section class="cabinet-block history-ref-detail-panel history-ref-detail-${escapeHtml(entry.scope)}" tabindex="-1">
+      <button class="btn history-return" type="button">К выбранной записи</button>
       <div class="history-ref-detail-head">
         <div class="history-ref-detail-icon">${escapeHtml(entry.icon)}</div>
         <div>
@@ -1187,15 +1198,14 @@ function renderDetailPanel(entry) {
       </div>
 
       <div class="history-ref-detail-grid">
-        <div class="history-ref-detail-row"><span>Раздел</span><strong>${escapeHtml(getScopeLabel(entry.scope))}</strong></div>
-        <div class="history-ref-detail-row"><span>Статус</span><strong>${escapeHtml(entry.status || "—")}</strong></div>
-        <div class="history-ref-detail-row"><span>Автор</span><strong>${escapeHtml(entry.actor || "—")}</strong></div>
-        <div class="history-ref-detail-row"><span>Источник</span><strong>${escapeHtml(HISTORY_STATE.source || "—")}</strong></div>
+        ${entry.status ? `<div class="history-ref-detail-row"><span>Статус</span><strong>${escapeHtml(entry.status)}</strong></div>` : ""}
+        ${entry.actor ? `<div class="history-ref-detail-row"><span>Автор</span><strong>${escapeHtml(entry.actor)}</strong></div>` : ""}
         ${rawRows}
       </div>
 
       <details class="history-ref-raw-details">
         <summary>Данные события</summary>
+        <p>Источник — ${escapeHtml(HISTORY_STATE.source || "—")}</p>
         <pre>${escapeHtml(JSON.stringify(entry.raw || {}, null, 2))}</pre>
       </details>
     </section>
@@ -1206,6 +1216,16 @@ function renderDetailPanel(entry) {
 // 🪄 BINDINGS
 // ------------------------------------------------------------
 function bindHistoryActions() {
+  getEl("historyPeriod")?.addEventListener("change", (event) => {
+    HISTORY_STATE.filters.days = Number(event.target.value);
+    renderHistory();
+    getEl("historyPeriod")?.focus({ preventScroll: true });
+  });
+  document.querySelector("#cabinet-history .history-return")?.addEventListener("click", () => {
+    const item = document.querySelector("#cabinet-history .history-ref-item.active");
+    item?.focus({ preventScroll: true });
+    item?.scrollIntoView({ block: "center" });
+  });
   const searchInput = getEl("historySearchInput");
   if (searchInput && searchInput.dataset.boundHistorySearch !== "1") {
     searchInput.dataset.boundHistorySearch = "1";
@@ -1259,7 +1279,7 @@ function bindHistoryActions() {
   if (clearBtn && clearBtn.dataset.boundHistoryClear !== "1") {
     clearBtn.dataset.boundHistoryClear = "1";
     clearBtn.addEventListener("click", () => {
-      const ok = confirm("Очистить локально сохранённую историю? Удалятся только local-записи в браузере.");
+      const ok = confirm("Очистить локально сохранённую историю? Удалятся только записи из этого браузера.");
       if (!ok) return;
 
       clearLocalHistoryStorage();
@@ -1267,7 +1287,7 @@ function bindHistoryActions() {
       HISTORY_STATE.source = "empty";
       HISTORY_STATE.selectedEntryId = "";
       renderHistory();
-      showToast("Local history очищена");
+      showToast("Локальная история очищена");
     });
   }
 }
@@ -1301,7 +1321,6 @@ export function renderHistory() {
     container.innerHTML = `
       <div class="history-ref-shell history-ref-shell-empty history-ref-shell-reference">
         ${renderHero()}
-        ${renderScopeTabs(HISTORY_STATE.entries)}
         ${renderFilters()}
         <div class="history-ref-layout history-ref-layout-empty">
           <div class="history-ref-main-column">
@@ -1310,6 +1329,7 @@ export function renderHistory() {
           <aside class="history-ref-side-column">
             ${renderDetailPanel(selected)}
             ${renderAnalyticsPanel(HISTORY_STATE.entries, filtered)}
+            <button class="btn btn-danger" type="button" id="historyClearLocalBtn">Очистить историю браузера</button>
           </aside>
         </div>
       </div>
@@ -1322,7 +1342,6 @@ export function renderHistory() {
   container.innerHTML = `
     <div class="history-ref-shell">
       ${renderHero()}
-      ${renderScopeTabs(HISTORY_STATE.entries)}
       ${renderFilters()}
       <div class="history-ref-layout">
         <div class="history-ref-main-column">
@@ -1331,6 +1350,7 @@ export function renderHistory() {
         <aside class="history-ref-side-column">
           ${renderDetailPanel(selected)}
           ${renderAnalyticsPanel(HISTORY_STATE.entries, filtered)}
+            <button class="btn btn-danger" type="button" id="historyClearLocalBtn">Очистить историю браузера</button>
         </aside>
       </div>
     </div>

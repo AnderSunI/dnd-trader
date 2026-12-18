@@ -30,6 +30,8 @@ const MAPS_STATE = {
     createOpen: false,
     selectedMarkerId: null,
     activeFilter: "all",
+    hiddenLayers: [],
+    layersOpen: false,
     searchQuery: "",
     pendingMarkerLabel: "",
     pendingMarkerKind: "marker",
@@ -230,7 +232,10 @@ function getStorageKey() {
 function saveLocalMaps(payload) {
   try {
     localStorage.setItem(getStorageKey(), JSON.stringify(payload));
-  } catch (_) {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function loadLocalMaps() {
@@ -417,9 +422,9 @@ function normalizeMapList(list) {
 function buildDefaultMap() {
   return normalizeMapItem({
     id: "default_world_map",
-    name: "Карта мира",
+    name: "Долина Дессарин",
     description: "Долина Дессарин",
-    image: "",
+    image: "/static/images/atlas-demo.jpg",
     markers: [],
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
@@ -440,8 +445,6 @@ function getSelectedMarker() {
 }
 
 function getSelectedDisplayMarker(active = getActiveMap(), markers = null) {
-  const real = getSelectedMarker();
-  if (real) return real;
   const displayMarkers = markers || getDisplayMarkers(active);
   return displayMarkers.find((marker) => marker.id === MAPS_STATE.ui.selectedMarkerId) || displayMarkers[0] || null;
 }
@@ -451,20 +454,7 @@ function isFallbackMarker(marker) {
 }
 
 function ensureSelectedMarkerIsValid() {
-  const active = getActiveMap();
-  if (!active) {
-    MAPS_STATE.ui.selectedMarkerId = null;
-    return;
-  }
-
-  if (
-    MAPS_STATE.ui.selectedMarkerId &&
-    active.markers.some((marker) => marker.id === MAPS_STATE.ui.selectedMarkerId)
-  ) {
-    return;
-  }
-
-  MAPS_STATE.ui.selectedMarkerId = active.markers[0]?.id || null;
+  MAPS_STATE.ui.selectedMarkerId = getSelectedDisplayMarker()?.id ?? null;
 }
 
 function syncToSharedState() {
@@ -546,13 +536,10 @@ export async function loadMapData() {
 // 💾 SAVE
 // ------------------------------------------------------------
 export async function saveMapData() {
-  saveLocalMaps({
-    maps: MAPS_STATE.maps,
-  });
-
-  MAPS_STATE.source = "local";
+  const saved = saveLocalMaps({ maps: MAPS_STATE.maps });
+  MAPS_STATE.source = saved ? "local" : "unsaved";
   syncToSharedState();
-  return true;
+  return saved;
 }
 
 // ------------------------------------------------------------
@@ -838,6 +825,8 @@ function applyMapTransform() {
     rotate(${MAPS_STATE.view.rotation}deg)
   `.replace(/\s+/g, " ").trim();
 
+  layer.style.setProperty("--atlas-counter-turn", `${-MAPS_STATE.view.rotation}deg`);
+  layer.style.setProperty("--atlas-counter-scale", 1 / MAPS_STATE.view.zoom);
   viewport.style.setProperty("--map-compass-rotation", `${MAPS_STATE.view.rotation}deg`);
 
   if (MAPS_STATE.view.markerMode) {
@@ -900,17 +889,54 @@ function buildMarkerStyle(marker, selected = false) {
   `;
 }
 
-function getMarkerCoordsFromClick(event, imageEl) {
-  const rect = imageEl.getBoundingClientRect();
-  if (!rect.width || !rect.height) return null;
-
-  const x = ((event.clientX - rect.left) / rect.width) * 100;
-  const y = ((event.clientY - rect.top) / rect.height) * 100;
-
-  return {
-    x: clampPercent(x),
-    y: clampPercent(y),
+let mapBoundsObserver;
+function fitMapImage(layer) {
+  const stage = layer.parentElement;
+  const alignLabels = () => {
+    const bounds = stage.getBoundingClientRect();
+    const positions = Array.from(layer.querySelectorAll(".map-world-marker"), button => {
+      const rect = button.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      return { button, shift: Math.max(bounds.left + 83 - x, Math.min(0, bounds.right - 83 - x)),
+        above: y > bounds.top + bounds.height / 2 };
+    });
+    for (const {button, shift, above} of positions) {
+      button.style.setProperty("--label-shift", `${shift}px`);
+      button.classList.toggle("atlas-label-above", above);
+    }
   };
+  mapBoundsObserver?.disconnect();
+  mapBoundsObserver = new ResizeObserver(alignLabels);
+  mapBoundsObserver.observe(layer);
+  mapBoundsObserver.observe(stage);
+  layer.addEventListener("transitionend", event => {
+    if (event.target === layer && event.propertyName === "transform") alignLabels();
+  });
+
+  const image = layer.querySelector("img");
+  if (!image) return;
+  const fit = () => {
+    if (image.naturalWidth && image.naturalHeight) {
+      layer.style.setProperty("--atlas-ratio", image.naturalWidth / image.naturalHeight);
+    }
+  };
+  if (image.complete) fit();
+  else image.addEventListener("load", fit, { once: true });
+}
+
+function getMarkerCoordsFromClick(event, imageEl) {
+  const layer = imageEl.parentElement;
+  const rect = layer.getBoundingClientRect();
+  if (!layer.clientWidth || !layer.clientHeight) return null;
+  // The transformed centre includes pan. Invert only the linear part.
+  const matrix = new DOMMatrix(getComputedStyle(layer).transform);
+  const local = new DOMPoint(event.clientX - rect.left - rect.width / 2,
+    event.clientY - rect.top - rect.height / 2, 0, 0).matrixTransform(matrix.inverse());
+  const x = 50 + local.x * 100 / layer.clientWidth;
+  const y = 50 + local.y * 100 / layer.clientHeight;
+  if (MAPS_STATE.view.dragMode !== "marker" && (x < 0 || x > 100 || y < 0 || y > 100)) return null;
+  return { x: clampPercent(x), y: clampPercent(y) };
 }
 
 function setInteractionState(mode = "") {
@@ -982,6 +1008,14 @@ function updateDraggedMarkerPreviewOnDom() {
   }
 }
 
+function showSelectedLocation() {
+  if (!window.matchMedia("(max-width: 760px)").matches || document.fullscreenElement ||
+      getEl("cabinet-map")?.classList.contains("map-fullscreen-mode")) return;
+  const detail = document.querySelector("#cabinet-map .map-location-card-main");
+  detail?.focus({ preventScroll: true });
+  detail?.scrollIntoView({ block: "start" });
+}
+
 async function commitDraggedMarker() {
   const active = getActiveMap();
   const markerId = MAPS_STATE.view.dragMarkerId;
@@ -998,6 +1032,7 @@ async function commitDraggedMarker() {
     current &&
     (Math.abs(preview.x - current.x) > 0.2 || Math.abs(preview.y - current.y) > 0.2);
 
+  resetInteractionState();
   if (movedEnough) {
     await updateMarker(active.id, markerId, {
       x: preview.x,
@@ -1008,7 +1043,6 @@ async function commitDraggedMarker() {
   }
 
   MAPS_STATE.ui.selectedMarkerId = markerId;
-  resetInteractionState();
   renderMaps();
   showSelectedLocation();
 }
@@ -1020,20 +1054,21 @@ const MAP_CATEGORY_FILTERS = [
   ["all", "Все"],
   ["city", "Города"],
   ["trader", "Торговцы"],
-  ["quest", "Квесты"],
+  ["quest", "Задания"],
+  ["marker", "Свои метки"],
   ["camp", "Лагеря"],
   ["dungeon", "Подземелья"],
   ["event", "События"],
 ];
 
 const MAP_FALLBACK_MARKERS = [
-  { id: "fallback_city", x: 48, y: 48, label: "Аэрего Кейллин", color: "#d6b57a", kind: "city", description: "Крупный торговый и политический центр долины.", threat: "Низкий", reputation: "Дружественный (+40%)", traders: ["Лирана Торн", "Гримм Бочонок", "Мистра Вейн"], quests: ["Слухи о предателе", "Золотые контракты"], events: ["Ярмарка в Дессарине"] },
+  { id: "fallback_city", x: 17, y: 40, label: "Аэрего Кейллин", color: "#d6b57a", kind: "city", description: "Крупный торговый и политический центр долины.", threat: "Низкий", reputation: "Дружественный (+40%)", traders: ["Лирана Торн", "Гримм Бочонок", "Мистра Вейн"], quests: ["Слухи о предателе", "Золотые контракты"], events: ["Ярмарка в Дессарине"] },
   { id: "fallback_keep", x: 61, y: 22, label: "Крепость Северного Дозора", color: "#9bd7ef", kind: "city", description: "Северная сторожевая крепость и военный перевал.", threat: "Средний", reputation: "Нейтрально", traders: ["Интендант Варн"], quests: ["Патруль на перевале"], events: [] },
   { id: "fallback_swamp", x: 52, y: 75, label: "Болотные топи", color: "#8ed58f", kind: "quest", description: "Затопленные тропы, где пропадают караваны.", threat: "Средний", reputation: "Неизвестно", traders: [], quests: ["Следы в тине", "Гнилой алтарь"], events: ["Туман сгущается"] },
-  { id: "fallback_dungeon", x: 38, y: 61, label: "Подземелье Тарн", color: "#b394ee", kind: "dungeon", description: "Руины старой башни и вход в нижние залы.", threat: "Высокий", reputation: "Опасная зона", traders: [], quests: ["Ключ подземелья"], events: ["Шёпот из глубины"] },
+  { id: "fallback_dungeon", x: 35, y: 59, label: "Подземелье Тарн", color: "#b394ee", kind: "dungeon", description: "Руины старой башни и вход в нижние залы.", threat: "Высокий", reputation: "Опасная зона", traders: [], quests: ["Ключ подземелья"], events: ["Шёпот из глубины"] },
   { id: "fallback_camp", x: 74, y: 30, label: "Лагерь на перевале", color: "#f0a765", kind: "camp", description: "Временная стоянка партии и караванщиков.", threat: "Низкий", reputation: "Безопасно", traders: ["Полевой снабженец"], quests: [], events: ["Ночной дозор"] },
   { id: "fallback_trader", x: 82, y: 58, label: "Торговая застава", color: "#d6b57a", kind: "trader", description: "Малая застава с обменом припасов и слухов.", threat: "Низкий", reputation: "Дружественный", traders: ["Бродячий меняла", "Скупщик трофеев"], quests: ["Доставка ящиков"], events: [] },
-  { id: "fallback_event", x: 27, y: 39, label: "Мрачнолесье", color: "#8ed58f", kind: "event", description: "Граница леса, где часто меняются тропы.", threat: "Средний", reputation: "Тревожно", traders: [], quests: ["Пропавший следопыт"], events: ["Стая у дороги"] },
+  { id: "fallback_event", x: 69, y: 69, label: "Мрачнолесье", color: "#8ed58f", kind: "event", description: "Граница леса, где часто меняются тропы.", threat: "Средний", reputation: "Тревожно", traders: [], quests: ["Пропавший следопыт"], events: ["Стая у дороги"] },
 ];
 
 function getMarkerSearchBlob(marker, active = null) {
@@ -1063,17 +1098,23 @@ function filterDisplayMarkers(markers, active = null) {
 
   return (Array.isArray(markers) ? markers : []).filter((marker) => {
     const kind = normalizeMarkerKind(marker?.kind || marker?.type, "marker");
+    if (MAPS_STATE.ui.hiddenLayers.includes(kind)) return false;
     if (filter && filter !== "all" && kind !== filter) return false;
     if (search && !getMarkerSearchBlob(marker, active).includes(search)) return false;
     return true;
   });
 }
 
+function showsDemoMarkers(active) {
+  return !active || (active.id === "default_world_map" && !active.markers.length &&
+    active.image === "/static/images/atlas-demo.jpg");
+}
+
 function getDisplayMarkers(active) {
-  const sourceMarkers = active?.markers?.length
-    ? active.markers.map((marker, index) => ({
+  const sourceMarkers = !showsDemoMarkers(active)
+    ? (active.markers || []).map((marker) => ({
         ...marker,
-        kind: normalizeMarkerKind(marker.kind || marker.type, ["city", "trader", "quest", "camp", "dungeon", "event"][index % 6]),
+        kind: normalizeMarkerKind(marker.kind || marker.type, "marker"),
       }))
     : MAP_FALLBACK_MARKERS;
 
@@ -1113,7 +1154,7 @@ function getActiveLocation(active, markers) {
   return {
     name,
     type: getMarkerKindLabel(marker?.kind || marker?.type),
-    area: marker?.area || active?.description || "Долина Дессарин",
+    area: marker?.area || active?.name || "",
     reputation: marker?.reputation || (isGm() ? "Контролируется мастером" : "Неизвестно"),
     threat: marker?.threat || (marker?.kind === "dungeon" || marker?.kind === "event" ? "Средний" : "Низкий"),
     description: marker?.description || active?.description || "Выберите метку или создайте новую, чтобы заполнить детали локации.",
@@ -1155,8 +1196,10 @@ function renderMapMarkerButton(marker, selectedMarker) {
     <button
       type="button"
       class="map-marker-btn map-world-marker ${isSelected ? "map-world-marker-active" : ""} ${isFallback ? "map-world-marker-preview" : ""}"
+      aria-label="${escapeHtml(marker.label)}"
       data-marker-id="${escapeHtml(marker.id)}"
       style="${buildMarkerStyle(marker, isSelected)}"
+      aria-pressed="${isSelected}"
       title="${escapeHtml(marker.label)}"
     >
       <span class="map-world-marker-icon">${escapeHtml(getMarkerKindIcon(marker.kind))}</span>
@@ -1171,11 +1214,12 @@ function renderSummaryBar() {
     <div class="map-reference-head">
       <div class="map-title-block">
         <h2>Карта мира</h2>
+        <small class="atlas-name">${escapeHtml(showsDemoMarkers(getActiveMap()) ? "Долина Дессарин · Демо" : getActiveMap().name)}</small>
       </div>
 
       <label class="map-search" for="mapSearchInput">
         <span>⌕</span>
-        <input id="mapSearchInput" type="search" placeholder="Поиск локации, торговца, квеста..." value="${escapeHtml(MAPS_STATE.ui.searchQuery)}" />
+        <input id="mapSearchInput" type="search" placeholder="Место, торговец, задание" value="${escapeHtml(MAPS_STATE.ui.searchQuery)}" />
       </label>
 
       <div class="map-head-actions">
@@ -1186,21 +1230,18 @@ function renderSummaryBar() {
       </div>
     </div>
 
+    <button class="atlas-toggle" type="button" aria-controls="atlasLayers" aria-expanded="${MAPS_STATE.ui.layersOpen}">
+      Слои карты <span>${MAPS_STATE.ui.activeFilter === "all" ? MAP_CATEGORY_FILTERS.length - 1 - MAPS_STATE.ui.hiddenLayers.length : 1} из ${MAP_CATEGORY_FILTERS.length - 1} ${MAPS_STATE.ui.layersOpen ? "▴" : "▾"}</span>
+    </button>
+    <div id="atlasLayers" class="atlas-layers" role="group" aria-label="Видимые слои карты">
+      ${MAP_CATEGORY_FILTERS.filter(([key]) => key !== "all").map(([key,label]) => `
+        <button type="button" data-map-layer="${key}" aria-pressed="${!MAPS_STATE.ui.hiddenLayers.includes(key) && ["all", key].includes(MAPS_STATE.ui.activeFilter)}">
+          <span aria-hidden="true">${getMarkerKindIcon(key)}</span> ${label}
+        </button>`).join("")}
+    </div>
     <details class="map-control-drawer map-filter-drawer">
-      <summary>
-        <span>Фильтры и режимы карты</span>
-        <strong>${escapeHtml(MAPS_STATE.ui.activeFilter === "all" ? "Все метки" : getMarkerKindLabel(MAPS_STATE.ui.activeFilter))}</strong>
-      </summary>
+      <summary><span>Инструменты карты</span><strong>${MAPS_STATE.ui.activeFilter !== "all" ? getMarkerKindLabel(MAPS_STATE.ui.activeFilter) : "Слои и метки"}</strong></summary>
       <div class="map-filter-row">
-        <div class="map-filter-tabs">
-          ${MAP_CATEGORY_FILTERS.map(([key, label]) => `
-            <button class="map-filter-tab ${MAPS_STATE.ui.activeFilter === key ? "active" : ""}" type="button" data-map-filter="${escapeHtml(key)}">
-              <span>${escapeHtml(getMarkerKindIcon(key))}</span>
-              ${escapeHtml(label)}
-            </button>
-          `).join("")}
-        </div>
-
         <div class="map-filter-actions">
           <button class="map-filter-tab" type="button" id="mapMarkerModeBtn">
             <span>★</span>
@@ -1267,6 +1308,7 @@ function renderActiveMarkersDock(markers, selectedMarker) {
               type="button"
               data-marker-select="${escapeHtml(marker.id)}"
               class="map-active-marker-chip map-stage-control ${selectedMarker?.id === marker.id ? "active" : ""}"
+              aria-pressed="${selectedMarker?.id === marker.id}"
               title="${escapeHtml(marker.label)}"
             >
               <span>${escapeHtml(getMarkerKindIcon(marker.kind))}</span>
@@ -1281,13 +1323,15 @@ function renderActiveMarkersDock(markers, selectedMarker) {
 
 function renderMapStage(active, markers, selectedMarker) {
   const hasImage = Boolean(active?.image);
+  // Use the full set so filtering never moves the map.
+  const edgeMarkers = active?.markers?.some(({x, y}) => x < 10 || x > 90 || y < 20 || y > 80);
   const zoomPercent = Math.round(((MAPS_STATE.view.zoom - 0.4) / 3.6) * 100);
 
   return `
     <div class="map-stage-shell">
       <div
         id="mapStageViewport"
-        class="map-stage-outer ${hasImage ? "map-stage-outer-image" : "map-stage-outer-fallback"}"
+        class="map-stage-outer ${edgeMarkers ? "atlas-with-edges" : ""} ${hasImage ? "map-stage-outer-image" : "map-stage-outer-fallback"}"
       >
         ${renderMapCompass()}
 
@@ -1301,7 +1345,7 @@ function renderMapStage(active, markers, selectedMarker) {
                   alt="${escapeHtml(active.name)}"
                   draggable="false"
                 />`
-              : `<div id="activeMapImage" class="map-fallback-board" role="img" aria-label="${escapeHtml(active?.name || "Карта мира")}">${renderFallbackMapTexture()}</div>`
+              : `<div id="activeMapImage" class="map-fallback-board" role="img" aria-label="${escapeHtml(active?.name || "Карта мира")}">${active?.id === "fallback-map" ? renderFallbackMapTexture() : ""}</div>`
           }
 
           ${markers.map((marker) => renderMapMarkerButton(getRenderableMarker(marker), selectedMarker)).join("")}
@@ -1413,7 +1457,7 @@ function renderQuickMarkerCreate(active) {
         <button class="btn" type="button" id="mapQuickCancelMarkerBtn" ${MAPS_STATE.view.markerMode ? "" : "disabled"}>Отмена</button>
       </div>
       <div class="muted map-quick-marker-note">
-        1) Введи название. 2) Нажми «Добавить метку». 3) Кликни по карте — редактор откроется справа.
+        Введите название, нажмите «Добавить метку» и выберите точку на карте.
       </div>
     </section>
   `;
@@ -1495,7 +1539,7 @@ function renderSelectedMarkerQuickEditor(marker, realMarker) {
             <input id="mapMarkerTradersInput" type="text" value="${escapeHtml(serializeStringList(marker.traders))}" placeholder="через запятую" />
           </label>
           <label class="filter-group">
-            <span>Квесты</span>
+            <span>Задания</span>
             <input id="mapMarkerQuestsInput" type="text" value="${escapeHtml(serializeStringList(marker.quests))}" placeholder="через запятую" />
           </label>
         </div>
@@ -1521,18 +1565,20 @@ function renderLocationRail(active, markers) {
   const quests = Array.isArray(marker?.quests) ? marker.quests : [];
   const events = Array.isArray(marker?.events) ? marker.events : [];
   const realMarker = marker && !isFallbackMarker(marker);
-  const eventMarkers = markers.filter((item) => normalizeMarkerKind(item.kind, "marker") === "event");
+
 
   return `
     <aside class="map-location-rail map-location-rail-clean map-location-rail-round96">
       <section class="map-location-card map-location-card-main map-combined-panel map-location-card-round96" tabindex="-1">
+        <button type="button" class="btn map-return">К карте</button>
+        ${active.image && marker ? `<div class="atlas-preview" aria-hidden="true"><img src="${escapeHtml(active.image)}" alt="" style="object-position:${Number(marker.x)}% ${Number(marker.y)}%;transform-origin:${Number(marker.x)}% ${Number(marker.y)}%"></div>` : ""}
         <div class="map-location-title-row">
           <h3>${escapeHtml(location.name)}</h3>
           <span>${escapeHtml(location.type)}</span>
         </div>
 
         <div class="map-location-meta">
-          <p>◉ ${escapeHtml(location.area)}</p>
+          ${location.area && location.area !== location.name ? `<p>◉ ${escapeHtml(location.area)}</p>` : ""}
           <p>✙ Репутация: <strong>${escapeHtml(location.reputation)}</strong></p>
           <p>♢ Уровень угрозы: <strong>${escapeHtml(location.threat)}</strong></p>
           ${marker ? `<p>⌖ Координаты: <strong>X ${Math.round(marker.x)}% • Y ${Math.round(marker.y)}%</strong></p>` : ""}
@@ -1545,17 +1591,16 @@ function renderLocationRail(active, markers) {
           <button class="btn" type="button" id="mapShareLocationBtn" ${marker ? "" : "disabled"}>Скопировать</button>
         </div>
 
-        ${renderQuickMarkerCreate(active)}
-        ${renderSelectedMarkerQuickEditor(marker, realMarker)}
 
-        ${!realMarker && marker ? `<div class="map-demo-note">Это демонстрационная точка. Чтобы редактировать детали, создай свою метку на карте.</div>` : ""}
+
+        ${!realMarker && marker ? `<div class="map-demo-note">Демо · Примеры исчезнут при добавлении своей метки или создании карты.</div>` : ""}
 
         <div class="map-side-stack-clean">
           <details class="map-side-section">
-            <summary><span>Метки и события</span><strong>${markers.length}/${eventMarkers.length}</strong></summary>
+            <summary><span>Метки на карте</span><strong>${markers.length}</strong></summary>
             <div class="map-compact-list map-compact-list-clean">
               ${markers.length
-                ? markers.slice(0, 10).map((item) => `
+                ? markers.map((item) => `
                   <button type="button" data-marker-select="${escapeHtml(item.id)}" class="map-side-marker-row ${marker?.id === item.id ? "active" : ""}">
                     <span>${escapeHtml(getMarkerKindIcon(item.kind))}</span>
                     <div>
@@ -1572,11 +1617,8 @@ function renderLocationRail(active, markers) {
             <summary><span>Торговцы</span><strong>${traders.length}</strong></summary>
             <div class="map-compact-list map-compact-list-clean">
               ${traders.length
-                ? traders.map((name, index) => `
-                  <div class="map-compact-row">
-                    <img src="/static/images/${escapeHtml(["kaylessa", "grund", "minthra", "eldras"][index % 4])}.jpg" alt="${escapeHtml(name)}" />
-                    <div><strong>${escapeHtml(name)}</strong><small>${escapeHtml(index === 0 ? "Связанный торговец" : "Локационный NPC")}</small></div>
-                  </div>
+                ? traders.map(name => `
+                  <div class="map-compact-row"><span aria-hidden="true">⚖</span><strong>${escapeHtml(name)}</strong></div>
                 `).join("")
                 : `<div class="muted">К этой точке торговцы пока не привязаны.</div>`}
             </div>
@@ -1584,17 +1626,17 @@ function renderLocationRail(active, markers) {
           </details>
 
           <details class="map-side-section">
-            <summary><span>Квесты</span><strong>${quests.length}</strong></summary>
+            <summary><span>Задания</span><strong>${quests.length}</strong></summary>
             <div class="map-quest-list">
               ${quests.length
                 ? quests.map((quest, index) => `<div><span>${index % 2 ? "✧" : "✦"}</span><p>${escapeHtml(quest)}<small>${escapeHtml(marker?.kind === "quest" ? "Основная цель" : "Связанная запись")}</small></p></div>`).join("")
-                : `<div class="muted">Квесты пока не привязаны.</div>`}
+                : `<div class="muted">Нет связанных заданий.</div>`}
             </div>
-            <button class="map-card-link" type="button" id="mapAddQuestToMarkerBtn" ${realMarker ? "" : "disabled"}>Добавить квест</button>
+            <button class="map-card-link" type="button" id="mapAddQuestToMarkerBtn" ${realMarker ? "" : "disabled"}>Добавить задание</button>
           </details>
 
           <details class="map-side-section">
-            <summary><span>События выбранной точки</span><strong>${events.length}</strong></summary>
+            <summary><span>События точки</span><strong>${events.length}</strong></summary>
             <div class="map-event-row map-event-row-clean">
               ${events.length
                 ? events.map((eventName) => `<div><span>✹</span><strong>${escapeHtml(eventName)}</strong><small>активно</small></div>`).join("")
@@ -1603,6 +1645,8 @@ function renderLocationRail(active, markers) {
             <button class="map-card-link" type="button" id="mapAddEventToMarkerBtn" ${realMarker ? "" : "disabled"}>Добавить событие</button>
           </details>
         </div>
+        ${getActiveMap() ? renderQuickMarkerCreate(active) : ""}
+        ${realMarker ? renderSelectedMarkerQuickEditor(marker, realMarker) : ""}
       </section>
     </aside>
   `;
@@ -1612,9 +1656,9 @@ function renderMapViewer() {
   const active = getActiveMap();
   const displayMap = active || {
     id: "fallback-map",
-    name: "Карта мира",
+    name: "Долина Дессарин",
     description: "Долина Дессарин",
-    image: "",
+    image: "/static/images/atlas-demo.jpg",
     markers: [],
     updated_at: new Date().toISOString(),
   };
@@ -1625,16 +1669,17 @@ function renderMapViewer() {
     <div class="map-reference-layout map-reference-layout-round96">
       <main class="map-main-panel map-main-panel-round96">
         ${renderSummaryBar()}
+        ${MAPS_STATE.source === "unsaved" ? `<p class="cabinet-block" role="alert">Браузер не сохранил изменения. После перезагрузки они пропадут. Проверьте доступ к хранилищу и свободное место.</p>` : ""}
         ${renderCreateForm()}
         <div id="mapViewportInfo" class="map-viewport-info" hidden></div>
         ${renderMapStage(displayMap, markers, selectedMarker)}
-        <details class="map-control-drawer map-marker-editor-drawer">
+        ${active ? `<details class="map-control-drawer map-marker-editor-drawer">
           <summary>
             <span>Настройки карт и меток</span>
             <strong>${escapeHtml(String(active?.markers?.length || 0))}</strong>
           </summary>
           ${renderMarkerEditor()}
-        </details>
+        </details>` : ""}
       </main>
 
       ${renderLocationRail(displayMap, markers)}
@@ -1702,10 +1747,19 @@ export function renderMaps() {
 
   ensureSelectedMarkerIsValid();
 
-  container.innerHTML = `
-    ${renderMapViewer()}
-  `;
-
+  const stage = getEl("mapStageViewport");
+  if (stage && getNativeFullscreenElement() === stage) {
+    // Removing the native fullscreen element would force the browser to exit.
+    const template = document.createElement("template");
+    template.innerHTML = renderMapViewer();
+    const next = template.content.querySelector("#mapStageViewport");
+    stage.className = next.className;
+    stage.replaceChildren(...next.childNodes);
+    container.querySelector(".map-location-rail")?.replaceWith(template.content.querySelector(".map-location-rail"));
+  } else {
+    container.innerHTML = renderMapViewer();
+  }
+  fitMapImage(getEl("mapTransformLayer"));
   applyMapTransform();
   bindMapActions();
   ensureMapKeyboardShortcuts();
@@ -1718,15 +1772,14 @@ export function renderMaps() {
 // ------------------------------------------------------------
 function centerOnMarker(marker = getSelectedDisplayMarker()) {
   if (!marker) return;
-  const viewport = getEl("mapStageViewport");
-  const rect = viewport?.getBoundingClientRect();
-  if (!rect?.width || !rect?.height) {
-    MAPS_STATE.view.panX = 0;
-    MAPS_STATE.view.panY = 0;
-  } else {
-    MAPS_STATE.view.panX = (50 - safeNumber(marker.x, 50)) * (rect.width / 100) * MAPS_STATE.view.zoom;
-    MAPS_STATE.view.panY = (50 - safeNumber(marker.y, 50)) * (rect.height / 100) * MAPS_STATE.view.zoom;
-  }
+  const layer = getEl("mapTransformLayer");
+  if (!layer) return;
+  const view = MAPS_STATE.view;
+  const offset = new DOMPoint((50 - marker.x) * layer.clientWidth / 100,
+    (50 - marker.y) * layer.clientHeight / 100)
+    .matrixTransform(new DOMMatrix().rotate(view.rotation).scale(view.zoom));
+  view.panX = offset.x;
+  view.panY = offset.y;
   MAPS_STATE.ui.selectedMarkerId = marker.id;
   syncToSharedState();
   applyMapTransform();
@@ -1914,8 +1967,30 @@ function bindMapActions() {
     };
   }
 
+  const layersToggle = document.querySelector("#cabinet-map .atlas-toggle");
+  if (layersToggle) layersToggle.onclick = () => {
+    MAPS_STATE.ui.layersOpen = !MAPS_STATE.ui.layersOpen;
+    renderMaps();
+    document.querySelector("#cabinet-map .atlas-toggle")?.focus({ preventScroll: true });
+  };
+  document.querySelectorAll("#cabinet-map [data-map-layer]").forEach(button => {
+    button.onclick = () => {
+      const ui = MAPS_STATE.ui;
+      const key = button.dataset.mapLayer;
+      if (ui.activeFilter !== "all") {
+        ui.hiddenLayers = MAP_CATEGORY_FILTERS.map(([id]) => id).filter(id => id !== "all" && id !== ui.activeFilter);
+        ui.activeFilter = "all";
+      }
+      ui.hiddenLayers = ui.hiddenLayers.includes(key)
+        ? ui.hiddenLayers.filter(id => id !== key) : [...ui.hiddenLayers, key];
+      renderMaps();
+      getEl("cabinet-map")?.querySelector(`[data-map-layer="${key}"]`)?.focus({ preventScroll: true });
+    };
+  });
+
   document.querySelectorAll("[data-map-filter]").forEach((btn) => {
     btn.onclick = () => {
+      MAPS_STATE.ui.hiddenLayers = [];
       MAPS_STATE.ui.activeFilter = btn.dataset.mapFilter || "all";
       MAPS_STATE.ui.selectedMarkerId = null;
       renderMaps();
@@ -1925,6 +2000,7 @@ function bindMapActions() {
   const resetFiltersBtn = getEl("mapResetFiltersBtn");
   if (resetFiltersBtn) {
     resetFiltersBtn.onclick = () => {
+      MAPS_STATE.ui.hiddenLayers = [];
       MAPS_STATE.ui.activeFilter = "all";
       MAPS_STATE.ui.searchQuery = "";
       MAPS_STATE.ui.selectedMarkerId = null;
@@ -2089,12 +2165,11 @@ function bindMapActions() {
     };
   });
 
-  const showSelectedLocation = () => {
-    if (!window.matchMedia("(max-width: 760px)").matches || document.fullscreenElement ||
-        getEl("cabinet-map")?.classList.contains("map-fullscreen-mode")) return;
-    const detail = document.querySelector("#cabinet-map .map-location-card-main");
-    detail?.focus({ preventScroll: true });
-    detail?.scrollIntoView({ block: "nearest" });
+  const returnButton = document.querySelector("#cabinet-map .map-return");
+  if (returnButton) returnButton.onclick = () => {
+    const stage = getEl("mapStageViewport");
+    stage?.querySelector(".map-world-marker-active")?.focus({ preventScroll: true });
+    stage?.scrollIntoView({ block: "center" });
   };
   document.querySelectorAll("[data-marker-select]").forEach((btn) => {
     btn.onclick = () => {
@@ -2317,8 +2392,10 @@ function bindMapActions() {
         }
       } catch (_) {}
 
+      const cancelMarker = MAPS_STATE.view.dragMode === "marker";
       resetInteractionState();
-      applyMapTransform();
+      if (cancelMarker) renderMaps();
+      else applyMapTransform();
     };
   }
 

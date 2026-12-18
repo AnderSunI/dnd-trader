@@ -67,13 +67,50 @@ export function bindToolbarButtons({
 }
 
 export function bindAuthButtons({ getEl, handleLogout, handleLogin, handleRegister }) {
-  getEl("showAuthBtn")?.addEventListener("click", () => {
-    getEl("authContainer")?.classList.toggle("hidden");
-  });
-
+  const dialog = getEl("authContainer");
+  const password = getEl("loginPassword"), repeat = getEl("repeatPassword");
+  const message = getEl("authMessage");
+  let register = false;
+  function setMode(next) {
+    register = next;
+    password.value = repeat.value = message.textContent = "";
+    password.type = repeat.type = "password";
+    getEl("authReveal").checked = false;
+    password.autocomplete = next ? "new-password" : "current-password";
+    repeat.required = next;
+    repeat.disabled = !next;
+    getEl("authRepeat").hidden = !next;
+    getEl("doLogin").hidden = next;
+    getEl("doRegister").hidden = !next;
+    getEl("authTitle").textContent = next ? "Создание аккаунта" : "Вход в аккаунт";
+    getEl("authSwitch").textContent = next ? "Уже есть аккаунт? Войти" : "Зарегистрироваться";
+  }
+  getEl("showAuthBtn")?.addEventListener("click", () => { setMode(false); dialog.showModal(); });
   getEl("logoutBtn")?.addEventListener("click", handleLogout);
-  getEl("doLogin")?.addEventListener("click", handleLogin);
-  getEl("doRegister")?.addEventListener("click", handleRegister);
+  getEl("authClose").onclick = () => dialog.close();
+  dialog.onclose = () => setMode(false);
+  getEl("authSwitch").onclick = () => setMode(!register);
+  getEl("authReveal").onchange = e => password.type = repeat.type = e.target.checked ? "text" : "password";
+  getEl("accountAccess").onsubmit = async event => {
+    event.preventDefault();
+    message.textContent = "";
+    if (getEl("doLogin").disabled || getEl("doRegister").disabled) return;
+    if (register && ([...password.value].length < 12 || new TextEncoder().encode(password.value).length > 72)) {
+      message.textContent = "Нужно от 12 символов и не больше 72 байт.";
+      return;
+    }
+    if (register && password.value !== repeat.value) {
+      message.textContent = "Пароли не совпадают";
+      return;
+    }
+    if (register) {
+      if (await handleRegister()) {
+        setMode(false);
+        message.textContent = "Аккаунт создан. Введите пароль для входа.";
+        password.focus();
+      }
+    } else await handleLogin();
+  };
 }
 
 export function bindModalButtons(closeModal) {

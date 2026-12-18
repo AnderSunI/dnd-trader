@@ -7,16 +7,35 @@
 // - подробные карточки, кнопка полного описания и полного статблока
 // ============================================================
 
+import { realmHistory } from "./realm-history.js";
+
 const BESTIARI_STATE = {
+  historyOrder: "early",
+  detailOpen: false,
   loaded: false,
   source: "empty",
   role: "player",
   query: "",
   category: "all",
+  loreTopic: "",
+  itemGroup: "",
+  itemRarity: "",
+  itemList: false,
+  monsterList: false,
+  spellList: false,
+  catalogOrder: "mixed",
+  placeWorld: "", placeRegion: "", placeType: "",
+  conditionTopic: "", ruleGroup: "",
+  featTopic: "", featSource: "", featRequirement: "",
+  factionList: false, factionGroup: "", factionScope: "",
+  godList: false, godPantheon: "", godDomain: "", godAlignment: "", godSphere: "",
+  spellFiltersOpen: false,
+  spellLevelFilter: "", spellSchool: "", spellClass: "", spellSource: "",
+  spellFocus: false, spellRitual: false,
+  monsterType: "", monsterSize: "", monsterCr: "",
   selectedId: "",
   entries: [],
   showFullDescription: false,
-  showFullStats: false,
   editorOpen: false,
   importOpen: false,
   editorMode: "create",
@@ -36,7 +55,7 @@ const BESTIARI_STATE = {
 
 // Быстрые настройки производительности энциклопедии.
 // Не рендерим тысячи строк списка за один ввод: это убирает лаг и потерю фокуса поиска.
-const BESTIARI_LIST_RENDER_LIMIT = 120;
+const BESTIARI_PAGE_SIZE = 30;
 const BESTIARI_SEARCH_RENDER_DELAY_MS = 220;
 // На холодном старте подтягиваем только лёгкие и часто нужные разделы.
 // Тяжёлые монстры/предметы/заклинания грузятся при открытии раздела или поиске.
@@ -172,7 +191,7 @@ const BESTIARI_DEFAULT_ENTRIES = [
       "Гоблины редко действуют честно. Они ценят выживание выше славы и предпочитают удары из тени, ловушки, натравливание зверья и отступление туда, где их трудно преследовать.",
       "В лоре они полезны не только как 'мелкие враги', но и как индикатор того, насколько территория стала небезопасной: где появляются гоблины, там часто слабая власть, раздробленное пограничье или более страшная сила за спиной.",
     ],
-    related: ["faction-tribes", "mechanic-advantage"],
+    related: ["faction-tribes", "mechanic-advantage-disadvantage"],
     player_visible: true,
     gm_only: false,
     statblock: {
@@ -240,7 +259,7 @@ const BESTIARI_DEFAULT_ENTRIES = [
     ],
   },
   {
-    id: "mechanic-advantage",
+    id: "mechanic-advantage-disadvantage",
     category: "mechanics",
     title: "Преимущество и помеха",
     subtitle: "Базовая механика модификации броска d20",
@@ -317,7 +336,7 @@ const BESTIARI_DEFAULT_ENTRIES = [
     full_description: [
       "Такой предмет в bestiari — это уже не просто лорный текст, а карточка предмета со свойствами, условиями использования, возможными рисками и ссылками на смежные правила. Именно под это потом удобно подтягивать базу предметов из JSON и каноничных источников.",
     ],
-    related: ["mechanic-advantage"],
+    related: ["mechanic-advantage-disadvantage"],
     player_visible: true,
     gm_only: false,
     item_data: {
@@ -691,6 +710,16 @@ function splitMonsterEntriesAtSupplementalBreak(entries = []) {
   return { main, supplemental };
 }
 
+function monsterTextList(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const raw = normalizeTextBlock(value.raw);
+    if (raw.length) return raw;
+    const items = normalizeTextBlock(value.items);
+    if (items.length) return items;
+  }
+  return normalizeTextBlock(value);
+}
+
 function normalizeStatblock(raw = null) {
   if (!raw || typeof raw !== "object") return null;
 
@@ -734,14 +763,14 @@ function normalizeStatblock(raw = null) {
     initiative: safeText(raw.initiative),
     proficiency_bonus: safeText(raw.proficiency_bonus || raw.pb),
     abilities,
-    saves: normalizeTextBlock(raw.saves || raw.saving_throws),
-    skills: normalizeTextBlock(raw.skills),
-    senses: normalizeTextBlock(raw.senses),
-    languages: normalizeTextBlock(raw.languages),
-    vulnerabilities: normalizeTextBlock(raw.vulnerabilities || raw.damage_vulnerabilities),
-    resistances: normalizeTextBlock(raw.resistances || raw.damage_resistances),
-    immunities: normalizeTextBlock(raw.immunities || raw.damage_immunities),
-    conditions_immunity: normalizeTextBlock(raw.conditions_immunity || raw.condition_immunities),
+    saves: monsterTextList(raw.saves || raw.saving_throws),
+    skills: monsterTextList(raw.skills),
+    senses: monsterTextList(raw.senses),
+    languages: monsterTextList(raw.languages),
+    vulnerabilities: monsterTextList(raw.vulnerabilities || raw.damage_vulnerabilities),
+    resistances: monsterTextList(raw.resistances || raw.damage_resistances),
+    immunities: monsterTextList(raw.immunities || raw.damage_immunities),
+    conditions_immunity: monsterTextList(raw.conditions_immunity || raw.condition_immunities),
     traits: normalizeMonsterNamedEntries(raw.traits, "Особенность"),
     actions: normalizeMonsterNamedEntries(raw.actions, "Действие"),
     bonus_actions: normalizeMonsterNamedEntries(raw.bonus_actions, "Бонусное действие"),
@@ -763,7 +792,7 @@ function normalizeEntry(raw = {}) {
     id: safeText(raw.id, makeId(category)),
     category,
     title: safeText(raw.title, "Без названия"),
-    subtitle: safeText(raw.subtitle),
+    subtitle: raw.background_data && raw.subtitle === "Предыстория / background D&D 5e" ? "Предыстория D&D 5e" : safeText(raw.subtitle),
     tags: Array.isArray(raw.tags) ? raw.tags.map(String).filter(Boolean) : splitCsv(raw.tags),
     source: safeText(raw.source),
     source_url: safeText(raw.source_url || raw.sourceUrl || raw.url),
@@ -775,6 +804,12 @@ function normalizeEntry(raw = {}) {
     gm_only: raw.gm_only === true,
     info_panels: Array.isArray(raw.info_panels) ? raw.info_panels : [],
     statblock: normalizeStatblock(raw.statblock),
+    lore_data: raw.lore_data || null,
+    location_data: raw.location_data || null,
+    faction_data: raw.faction_data || null,
+    condition_data: raw.condition_data || null,
+    mechanic_data: raw.mechanic_data || null,
+    feat_data: raw.feat_data && typeof raw.feat_data === "object" ? raw.feat_data : null,
     spell_data: raw.spell_data && typeof raw.spell_data === "object" ? raw.spell_data : null,
     item_data: raw.item_data && typeof raw.item_data === "object" ? raw.item_data : null,
     class_data: raw.class_data && typeof raw.class_data === "object" ? raw.class_data : null,
@@ -1011,7 +1046,7 @@ function convertDeityToBestiariEntry(raw = {}) {
   const title = safeText(raw.ru_name || raw.title, "Безымянное божество");
   const titles = compactList(raw.titles, 3);
   const portfolio = compactList(raw.portfolio, 5);
-  const subtitle = [titles, portfolio, localizeCodexValue(raw.alignment_clean)].filter(Boolean).join(" • ") || "Божество Forgotten Realms";
+  const subtitle = titles || portfolio || raw.en_name || "Божество";
   const fallback = portfolio
     ? `Божество Forgotten Realms. Сферы влияния: ${portfolio}.`
     : "Божество Forgotten Realms. Карточка создана из чернового lore-слоя и требует ручной выжимки.";
@@ -1053,6 +1088,7 @@ function convertDeityToBestiariEntry(raw = {}) {
     statblock: null,
     deity_data: {
       ru_name: title,
+      pantheon: raw.pantheon || "",
       en_name: raw.en_name || "",
       titles: Array.isArray(raw.titles) ? raw.titles : [],
       portfolio: Array.isArray(raw.portfolio) ? raw.portfolio : [],
@@ -1152,7 +1188,6 @@ function buildRaceInfoPanels(raw = {}, isOrigin = false) {
   push("EN", raw.en_name);
   push("Источник", normalizeSourceToString(raw.source) || compactList(raw.source_tags));
   push("Тип", isOrigin ? "Происхождение" : "Раса");
-  push("Статус", raw.review_status || "needs_cleaning");
   push("Секций", quality.section_count);
   push("Особенностей", quality.trait_count);
 
@@ -1311,8 +1346,7 @@ function convertRaceToBestiariEntry(raw = {}) {
     }
   }
 
-  const fallback = `${title} — карточка ${isOrigin ? "происхождения" : "расы"} D&D 5e из round2.`;
-  const summary = shortenForSummary(raw.summary || intro[0] || fallback);
+  const summary = shortenForSummary(raw.summary || intro[0] || "");
   const fullDescription = normalizeTextBlock(raw.full_description).length
     ? normalizeTextBlock(raw.full_description)
     : sections
@@ -1337,12 +1371,12 @@ function convertRaceToBestiariEntry(raw = {}) {
     id: raw.id || `race-${slug}`,
     category: "races",
     title,
-    subtitle: raw.subtitle || (isOrigin ? "Происхождение / lineage" : "Раса / происхождение D&D 5e"),
+    subtitle: raw.subtitle || (isOrigin ? "Происхождение" : "Раса / происхождение D&D 5e"),
     tags: [isOrigin ? "происхождение" : "раса", "dnd.su", ...sourceTags, ...(roundData.is_variant ? ["вариант"] : [])].filter(Boolean),
     source,
     source_url: sourceUrl,
     summary,
-    body: intro.length ? intro.slice(0, 3) : [fallback],
+    body: intro.slice(0, 3),
     full_description: fullDescription.length ? fullDescription : intro.slice(1),
     related: [
       ...variants.map((ref) => ref.title || ref.name || "").filter(Boolean),
@@ -1412,7 +1446,6 @@ function buildClassInfoPanels(raw = {}, classData = {}) {
     { label: "Тип", value: "Класс" },
     { label: "Кость хитов", value: classData.hit_die || "—" },
     { label: "Подклассов", value: String(subclasses.length || quality.subclass_count || "—") },
-    { label: "Статус", value: raw.review_status || "needs_cleaning" },
   ];
 }
 
@@ -1435,8 +1468,7 @@ function convertClassToBestiariEntry(raw = {}) {
     ? raw.intro_paragraphs.map((item) => String(item || "").replace(/\s+/g, " ").trim()).filter(Boolean)
     : [];
 
-  const fallback = `${title} — черновая карточка класса из round1. Нужен clean-pass.`;
-  const summary = shortenForSummary(intro[0] || fallback, 420);
+  const summary = shortenForSummary(intro[0] || "", 420);
   const fullDescription = sections
     .map((section) => classSectionToLine(section, 4))
     .filter(Boolean)
@@ -1476,7 +1508,7 @@ function convertClassToBestiariEntry(raw = {}) {
     source,
     source_url: sourceUrl,
     summary,
-    body: intro.length ? intro.slice(0, 3) : [fallback],
+    body: intro.slice(0, 3),
     full_description: fullDescription.length ? fullDescription : intro.slice(1),
     related: spellRefs.map((ref) => ref.title).filter(Boolean),
     player_visible: raw.visibility?.player_summary !== false,
@@ -1555,7 +1587,7 @@ function convertMonsterToBestiariEntry(raw = {}) {
   const crText = challenge.value ? `CR ${challenge.value}` : safeText(raw.cr || rawStatblock.cr || "CR ?");
   const typeBits = sta.raw || [sta.size, sta.type, sta.alignment].filter(Boolean).join(" ");
   const description = normalizeTextBlock(raw.description_paragraphs || raw.full_description || raw.body);
-  const summary = safeText(raw.summary || description[0] || "Монстр из бестиария DnD.su. Сырой текст сохранён в raw/review слое.");
+  const summary = safeText(raw.summary || description[0] || "");
   const traits = normalizeMonsterEntryList(raw.traits || rawStatblock.traits || []);
   const actions = normalizeMonsterEntryList(raw.actions || rawStatblock.actions || []);
   const bonusActions = normalizeMonsterEntryList(raw.bonus_actions || rawStatblock.bonus_actions || []);
@@ -1894,11 +1926,13 @@ function getBestiariSeedGroupsForCategory(category) {
 }
 
 function isBestiariSeedCategoryLoaded(category) {
+  if (category === "events") category = "lore";
   if (!category || category === "all") return BESTIARI_STATE.allSeedCategoriesLoaded === true;
   return BESTIARI_STATE.loadedSeedCategories instanceof Set && BESTIARI_STATE.loadedSeedCategories.has(category);
 }
 
 function isBestiariSeedCategoryLoading(category) {
+  if (category === "events") category = "lore";
   if (!category || category === "all") {
     return BESTIARI_STATE.loadingSeedCategories instanceof Set && BESTIARI_STATE.loadingSeedCategories.size > 0;
   }
@@ -1918,6 +1952,7 @@ function mergeEntriesIntoBestiariState(entries = []) {
 }
 
 async function loadBestiariSeedCategory(category, options = {}) {
+  if (category === "events") category = "lore";
   if (!category || category === "all") return [];
   if (isBestiariSeedCategoryLoaded(category)) return [];
 
@@ -1978,10 +2013,14 @@ async function loadBestiariSeedCategories(categories = [], options = {}) {
 async function loadAllBestiariSeedCategories(options = {}) {
   if (BESTIARI_STATE.allSeedCategoriesLoaded) return [];
   const categories = getBestiariSeedCategories();
-  const loaded = await loadBestiariSeedCategories(categories, options);
+  const loaded = await loadBestiariSeedCategories(categories, {...options, renderWhenDone:false});
   const stillLoading = categories.some((category) => isBestiariSeedCategoryLoading(category));
   const allLoaded = categories.every((category) => isBestiariSeedCategoryLoaded(category));
   BESTIARI_STATE.allSeedCategoriesLoaded = allLoaded && !stillLoading;
+  if (options.renderWhenDone && BESTIARI_STATE.category === "all" && !BESTIARI_STATE.detailOpen) {
+    if (BESTIARI_STATE.query && !BESTIARI_STATE.explicitCatalogChoice) BESTIARI_STATE.selectedId = "";
+    renderCodex({preserveFocus:true, preserveScroll:true});
+  }
   return loaded;
 }
 
@@ -1989,6 +2028,10 @@ async function ensureBestiariSeedsForCurrentView(options = {}) {
   const category = BESTIARI_STATE.category || "all";
   const query = String(BESTIARI_STATE.query || "").trim();
 
+  if (category === "events") return loadBestiariSeedCategories(["lore","gods"], options);
+  if (["locations","factions"].includes(category)) {
+    return loadBestiariSeedCategories(["locations", "factions"], options);
+  }
   if (category && category !== "all") {
     return loadBestiariSeedCategory(category, options);
   }
@@ -2005,7 +2048,9 @@ async function ensureBestiariSeedsForCurrentView(options = {}) {
 
 function queueInitialBestiariSeedWarmup() {
   window.setTimeout(() => {
-    loadBestiariSeedCategories(BESTIARI_INITIAL_LAZY_CATEGORIES, { renderWhenDone: true });
+    loadBestiariSeedCategories(BESTIARI_INITIAL_LAZY_CATEGORIES).then(() => {
+      if (!BESTIARI_STATE.detailOpen) renderCodex({ preserveScroll: true, preserveFocus: true });
+    });
   }, 0);
 }
 
@@ -2048,15 +2093,50 @@ function ensureEntries() {
   if (!Array.isArray(BESTIARI_STATE.entries)) BESTIARI_STATE.entries = [];
 }
 
+const LORE_TOPICS = [
+  ["Миры и география", ["setting","world","world_lore","continent","region_context","region_lore"]],
+  ["Планы существования", ["cosmology","cosmology_lore"]],
+  ["Магия", ["magic_lore","character_lore"]],
+  ["Народы и культура", ["people_lore","culture_lore","data_model_lore"]],
+  ["Общество", ["social_lore"]],
+  ["Существа и проклятия", ["creature_lore","curse_lore"]],
+  ["История и руины", ["history_lore","adventure_lore"]],
+  ["Религия", ["religion_lore"]]
+];
+function loreTopic(entry) {
+  return LORE_TOPICS.find(([,kinds]) => kinds.includes(entry.lore_data?.kind))?.[0] || "Другие статьи";
+}
+function renderLoreTopics() {
+  const counts = new Map();
+  for (const entry of BESTIARI_STATE.entries) {
+    if (entry.category !== "lore" || !canViewCodexEntry(entry)) continue;
+    const topic = loreTopic(entry);
+    counts.set(topic, (counts.get(topic) || 0) + 1);
+  }
+  return `<select id="loreTopic" aria-label="Тема статьи"><option value="">Все темы</option>
+    ${[...counts].sort(([a],[b]) => a.localeCompare(b,"ru")).map(([topic,count]) =>
+      `<option value="${escapeHtml(topic)}" ${BESTIARI_STATE.loreTopic === topic ? "selected" : ""}>${escapeHtml(topic)} · ${count}</option>`).join("")}</select>`;
+}
+
 function getBestiariSearchText(entry = {}) {
-  if (typeof entry._searchText === "string") return entry._searchText;
+  const cacheKey = entry.lore_data && BESTIARI_STATE.role === "gm" ? "_gmSearchText" : "_searchText";
+  if (typeof entry[cacheKey] === "string") return entry[cacheKey];
 
   const haystack = [
     entry.title,
     entry.subtitle,
     entry.summary,
+    entry.location_data?.en_name,
+    entry.condition_data?.en_name,
+    entry.mechanic_data?.en_name,
+    entry.feat_data?.en_name,
+    entry.faction_data?.en_name,
+    ...historySearchTerms(entry),
     ...(entry.body || []),
-    ...(entry.full_description || []),
+    ...(entry.lore_data ? [loreTopic(entry), entry.lore_data.en_name,
+      ...entry.full_description.filter(text => text.startsWith("Что это:")),
+      ...(entry.lore_data.player_takeaways || []),
+      ...(BESTIARI_STATE.role === "gm" ? entry.lore_data.gm_hooks || [] : [])] : entry.full_description || []),
     ...(entry.tags || []),
     ...(entry.related || []),
     ...(entry.deity_data?.portfolio || []),
@@ -2070,28 +2150,224 @@ function getBestiariSearchText(entry = {}) {
     .toLowerCase();
 
   // Кэшируем поисковую строку, чтобы ввод в поиске не пересобирал большой текст заново.
-  entry._searchText = haystack;
+  entry[cacheKey] = haystack;
   return haystack;
+}
+
+function canViewCodexEntry(entry) {
+  return BESTIARI_STATE.role === "gm" || (!entry.gm_only && entry.player_visible !== false);
+}
+
+const ITEM_SYMBOLS = {
+  "Броня": "M12 2 3 6v6q1 7 9 10 8-3 9-10V6ZM12 3v18M4 10h16",
+  "Оружие": "M7 14 17 4l5-2-2 5L10 17M4 12l8 8M3 21l5-5",
+  "Украшения": "M7 8 4 5l3-3h10l3 3-3 3ZM9 3l3 5 3-5M7 9a7 7 0 1 0 10 0",
+  "Одежда": "M8 3 2 7l3 5 3-2-1 11h10l-1-11 3 2 3-5-6-4q-4 6-8 0Z",
+  "Зелья-Яды": "M8 3h8M10 3v6L4 18q-1 3 2 3h12q3 0 2-3l-6-9V3M7 14q4-2 10 0",
+  "Инструменты": "M14 4q-5 2-3 7l-8 8 2 2 8-8q7 2 8-6l-4 3-3-3 2-4Z",
+  "Свитки": "M5 18V5q0-2 2-2h12q3 0 2 4h-4V5q0-2 2-2M17 7v12q0 2-2 2H5q-3 0-3-4h11q0 4 2 4M8 8h6M8 12h5",
+  "Книги-Записки": "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1Zm0 0v14",
+  "Стрелы-Гранаты": "M2 22 21 3M14 5l7-2-2 7M3 16v5h5M7 12v5h5",
+  "Припасы": "M5 20V9q0-5 7-5t7 5v11ZM9 4V2h6v2M5 10h14M9 14h6v6H9Z",
+  "Остальное": "M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10"
+};
+const ITEM_TONES = new Map([
+  ["Обычный", "#b6c4ca"], ["Необычный", "#8ad699"], ["Редкий", "#85bfff"],
+  ["Очень редкий", "#d0a2ff"], ["Легендарный", "#ffcb68"], ["Артефакт", "#ff927e"]
+]);
+function itemGroup(entry) {
+  return entry.item_data?.ui_category || "Остальное";
+}
+function itemSymbol(entry) {
+  const path = ITEM_SYMBOLS[itemGroup(entry)] || ITEM_SYMBOLS["Остальное"];
+  return `<svg class="catalog-symbol" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="${path}"/></svg>`;
+}
+function renderItemFilters() {
+  const items = BESTIARI_STATE.entries.filter(e => e.category === "items" && canViewCodexEntry(e));
+  function options(values, selected) {
+    return [...new Set(values.filter(Boolean))].sort((a,b) => a.localeCompare(b,"ru")).map(value =>
+      `<option value="${escapeHtml(value)}" ${selected === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("");
+  }
+  return `<div class="catalog-item-filters">
+    <select id="itemGroupFilter" aria-label="Категория предметов"><option value="">Все категории</option>${options(items.map(itemGroup), BESTIARI_STATE.itemGroup)}</select>
+    <select id="itemRarityFilter" aria-label="Редкость"><option value="">Любая редкость</option>${options(items.map(e => e.item_data?.rarity), BESTIARI_STATE.itemRarity)}</select>
+    <button class="btn" type="button" id="itemLayout">${BESTIARI_STATE.itemList ? "Сетка" : "Список"}</button>
+  </div>`;
+}
+
+function monsterCr(entry) {
+  return String(entry.statblock?.cr || entry.statblock?.level_like || entry.cr || "").replace(/^(?:CR\s*)+/i, "").trim();
+}
+function dangerOrder(value) {
+  const [n,d = 1] = value.split("/").map(Number);
+  return Number.isFinite(n/d) ? n/d : Infinity;
+}
+const monsterFields = {
+  monsterType: ["Тип", entry => (entry.statblock?.type || "").split(" (")[0].trim()],
+  monsterSize: ["Размер", entry => entry.statblock?.size === "Огромная" ? "Огромный" : entry.statblock?.size],
+  monsterCr: ["Опасность", monsterCr]
+};
+function renderMonsterFilters() {
+  const entries = BESTIARI_STATE.entries.filter(e => e.category === "monsters" && canViewCodexEntry(e));
+  return `<div class="catalog-item-filters monster-filters">
+    ${Object.entries(monsterFields).map(([key,[label,read]]) => {
+      const values = [...new Set(entries.map(read).filter(Boolean))];
+      values.sort(key === "monsterCr" ? (a,b) => dangerOrder(a)-dangerOrder(b) : (a,b) => a.localeCompare(b,"ru"));
+      return `<select id="${key}" aria-label="${label}"><option value="">${label}</option>
+        ${values.map(v => `<option value="${escapeHtml(v)}" ${BESTIARI_STATE[key] === v ? "selected" : ""}>${key === "monsterCr" ? "CR " : ""}${escapeHtml(v)}</option>`).join("")}</select>`;
+    }).join("")}
+    <button type="button" class="btn" id="monsterLayout">${BESTIARI_STATE.monsterList ? "Сетка" : "Список"}</button>
+    <button type="button" class="btn" id="monsterReset">Сбросить фильтры</button>
+  </div>`;
+}
+const SCHOOL_MARKS = {
+  "Воплощение": ["✹","#ffac73"], "Преобразование": ["✧","#a4d986"],
+  "Ограждение": ["⬡","#83cfff"], "Прорицание": ["◎","#f4d28c"],
+  "Вызов": ["✦","#81ded1"], "Иллюзия": ["◈","#cc9bf8"],
+  "Некромантия": ["☠","#b4c989"], "Очарование": ["❃","#ef9bc4"]
+};
+function spellMark(data) {
+  const [icon,color] = SCHOOL_MARKS[data?.school] || ["✧","#e3c88a"];
+  return `<span class="school-mark" aria-hidden="true" style="--school:${color}">${icon}</span>`;
+}
+function spellClasses(entry) {
+  const values = entry.spell_data?.classes?.length ? entry.spell_data.classes : entry.mechanics?.classes;
+  return Array.isArray(values) ? values : splitCsv(values || "");
+}
+const spellFields = {
+  spellLevelFilter: ["Уровень", e => String(e.spell_data?.level ?? "").replace(/\s+(круг|уровень)$/i, "")],
+  spellSchool: ["Школа", e => e.spell_data?.school],
+  spellClass: ["Класс", spellClasses],
+  spellSource: ["Источник", e => e.spell_data?.source || e.spell_data?.source_code],
+};
+const spellFlags = {spellFocus:["Концентрация","concentration"], spellRitual:["Ритуал","ritual"]};
+function deityAlignment(data) {
+  const value = localizeCodexValue(data?.alignment_clean || data?.alignment_raw);
+  return value === "LG NG CG LN N CN LE NE CE" ? "Требует сверки" : value;
+}
+const factionRegions = {"Forgotten Realms":"Забытые Королевства", "Baldur's Gate":"Врата Балдура", Waterdeep:"Уотердип", Underdark:"Подземье"};
+const factionFields = {
+  factionGroup: ["Группа", e => e.subtitle],
+  factionScope: ["Мир и регион", e => (e.faction_data?.scope || []).map(x => factionRegions[x] || x)],
+};
+const godFields = {
+  godPantheon: ["Пантеон", e => e.deity_data?.pantheon],
+  godSphere: ["Сфера влияния", e => (e.deity_data?.portfolio || []).map(v => String(v).trim().toLowerCase())],
+  godDomain: ["Возможный домен", e => (e.deity_data?.domains_5e_candidate || []).map(localizeCodexValue)],
+  godAlignment: ["Мировоззрение", e => deityAlignment(e.deity_data)]
+};
+function matchesFields(entry, fields) {
+  for (const [key,[,read]] of Object.entries(fields)) {
+    const wanted = BESTIARI_STATE[key];
+    if (!wanted) continue;
+    const value = read(entry);
+    if (Array.isArray(value) ? !value.includes(wanted) : value !== wanted) return false;
+  }
+  return true;
+}
+function matchesSpell(entry) {
+  return matchesFields(entry, spellFields) && Object.entries(spellFlags).every(([key,[,field]]) => !BESTIARI_STATE[key] || entry.spell_data?.[field] === true);
+}
+function renderFieldOptions(entries, fields) {
+  return Object.entries(fields).map(([key,[label,read]]) => {
+      const values = [...new Set(entries.flatMap(read).filter(Boolean))].sort((a,b) => a.localeCompare(b,"ru",{numeric:true}));
+      if (!values.length) return "";
+      return `<select id="${key}" aria-label="${label}"><option value="">${label}</option>
+        ${values.map(v => `<option value="${escapeHtml(v)}" ${BESTIARI_STATE[key] === v ? "selected" : ""}>${escapeHtml(key === "spellLevelFilter" ? spellLevel(v) : v)}</option>`).join("")}</select>`;
+    }).join("");
+}
+function renderGroupFilters(category, prefix, fields) {
+  const entries = BESTIARI_STATE.entries.filter(e => e.category === category && canViewCodexEntry(e));
+  return `<div class="deity-filters">
+    ${renderFieldOptions(entries, fields)}
+    <button type="button" id="${prefix}Layout">${BESTIARI_STATE[prefix+"List"] ? "Сетка" : "Список"}</button>
+    <button type="button" id="${prefix}Reset">Сбросить</button>
+  </div>`;
+}
+function renderSpellFilters() {
+  const entries = BESTIARI_STATE.entries.filter(e => e.category === "spells" && canViewCodexEntry(e));
+  const count = [...Object.keys(spellFields), ...Object.keys(spellFlags)].filter(key => BESTIARI_STATE[key]).length;
+  return `<button id="spellFilterToggle" type="button" aria-controls="spellFilters" aria-expanded="${BESTIARI_STATE.spellFiltersOpen}">Фильтры заклинаний${count ? " · " + count : ""}<span aria-hidden="true">${BESTIARI_STATE.spellFiltersOpen ? "▴" : "▾"}</span></button>
+  <div class="spell-filters" id="spellFilters">
+    ${renderFieldOptions(entries, spellFields)}
+    ${Object.entries(spellFlags).map(([key,[label]]) => `<label><input id="${key}" type="checkbox" ${BESTIARI_STATE[key] ? "checked" : ""}>${label}</label>`).join("")}
+    <button type="button" id="spellLayout">${BESTIARI_STATE.spellList ? "Сетка" : "Список"}</button>
+    <button type="button" id="spellReset">Сбросить</button>
+  </div>`;
+}
+function clearCatalogFilters() {
+  BESTIARI_STATE.loreTopic = "";
+  BESTIARI_STATE.itemGroup = BESTIARI_STATE.itemRarity = "";
+  for (const key of [...Object.keys(monsterFields), ...Object.keys(placeFields), ...Object.keys(conditionFields), ...Object.keys(ruleFields), ...Object.keys(featFields), ...Object.keys(factionFields), ...Object.keys(godFields), ...Object.keys(spellFields)]) BESTIARI_STATE[key] = "";
+  for (const key of Object.keys(spellFlags)) BESTIARI_STATE[key] = false;
+}
+
+function historicalEvent(entry) {
+  return entry.lore_data ? realmHistory.get(entry.id) : null;
+}
+function historySearchTerms(entry) {
+  const event = historicalEvent(entry);
+  return event ? [event.year, historyDate(event), event.kind, event.cause, event.result, ...event.participants] : [];
+}
+function historyDate(event) {
+  return event ? (event.start ? "С " : "") + String(event.year).replace("-", "−") + " ДР" : "Без даты";
+}
+function compareEvents(a,b) {
+  const x = historicalEvent(a), y = historicalEvent(b);
+  if (!x || !y) return Number(Boolean(y)) - Number(Boolean(x)) || a.title.localeCompare(b.title,"ru");
+  return (x.year - y.year) * (BESTIARI_STATE.historyOrder === "early" ? 1 : -1);
+}
+function renderHistoryOrder() {
+  return `<select id="historyOrder" aria-label="Порядок событий">
+    <option value="early">Сначала древние</option>
+    <option value="late" ${BESTIARI_STATE.historyOrder === "late" ? "selected" : ""}>Сначала недавние</option>
+  </select>`;
 }
 
 function getVisibleEntries() {
   ensureEntries();
-  const role = BESTIARI_STATE.role;
   const query = BESTIARI_STATE.query.trim().toLowerCase();
   const category = BESTIARI_STATE.category;
 
-  return BESTIARI_STATE.entries
+  const entries = BESTIARI_STATE.entries
     .filter((entry) => {
-      if (role !== "gm") {
-        if (entry.gm_only) return false;
-        if (entry.player_visible === false) return false;
+      if (!canViewCodexEntry(entry)) return false;
+      if (category !== "all" && entry.category !== category && !(category === "events" && historicalEvent(entry))) return false;
+      if (category === "lore" && BESTIARI_STATE.loreTopic && loreTopic(entry) !== BESTIARI_STATE.loreTopic) return false;
+      if (category === "locations" && !matchesFields(entry, placeFields)) return false;
+      if (category === "conditions" && !matchesFields(entry, conditionFields)) return false;
+      if (category === "mechanics" && !matchesFields(entry, ruleFields)) return false;
+      if (category === "feats" && !matchesFields(entry, featFields)) return false;
+      if (category === "factions" && !matchesFields(entry, factionFields)) return false;
+      if (category === "gods" && !matchesFields(entry, godFields)) return false;
+      if (category === "spells" && !matchesSpell(entry)) return false;
+      if (category === "monsters" && Object.entries(monsterFields).some(([key,[,read]]) =>
+        BESTIARI_STATE[key] && read(entry) !== BESTIARI_STATE[key])) return false;
+      if (category === "items") {
+        if (BESTIARI_STATE.itemGroup && itemGroup(entry) !== BESTIARI_STATE.itemGroup) return false;
+        if (BESTIARI_STATE.itemRarity && entry.item_data?.rarity !== BESTIARI_STATE.itemRarity) return false;
       }
-      if (category !== "all" && entry.category !== category) return false;
       if (!query) return true;
 
       return getBestiariSearchText(entry).includes(query);
     })
-    .sort((a, b) => a.title.localeCompare(b.title, "ru"));
+    .sort(category === "events" ? compareEvents : (a, b) => a.title.localeCompare(b.title, "ru"));
+  if (category !== "all" || BESTIARI_STATE.catalogOrder === "alpha") return entries;
+  if (query) {
+    const ranks = [[],[],[],[]];
+    for (const entry of entries) {
+      const title = entry.title.toLowerCase();
+      ranks[title === query ? 0 : title.startsWith(query) ? 1 : title.includes(query) ? 2 : 3].push(entry);
+    }
+    return ranks.flat();
+  }
+  const positions = new Map(), rounds = [];
+  for (const entry of entries) {
+    const index = positions.get(entry.category) || 0;
+    (rounds[index] ||= []).push(entry);
+    positions.set(entry.category,index+1);
+  }
+  return rounds.flat();
 }
 
 function getSelectedEntry(entries = null) {
@@ -2104,6 +2380,7 @@ function countByCategory(entries) {
   const stats = {};
   for (const entry of entries) {
     stats[entry.category] = (stats[entry.category] || 0) + 1;
+    if (entry.category === "lore" && historicalEvent(entry)) stats.events = (stats.events || 0) + 1;
   }
   return stats;
 }
@@ -2306,12 +2583,13 @@ function getEntryPrimaryImage(entry) {
 }
 
 function getEntryCrLabel(entry) {
+  if (entry.category === "monsters") return monsterCr(entry) ? `CR ${monsterCr(entry)}` : "—";
   return String(
     entry?.statblock?.level_like ||
       (entry?.statblock?.cr ? `CR ${entry.statblock.cr}` : "") ||
       entry?.statblock?.cr ||
       entry?.cr ||
-      entry?.spell_data?.level ||
+      spellLevel(entry?.spell_data?.level) ||
       entry?.item_data?.rarity ||
       entry?.feat_data?.source_code ||
       entry?.class_data?.hit_die ||
@@ -2322,6 +2600,7 @@ function getEntryCrLabel(entry) {
 function getEntryTypeLabel(entry) {
   return String(
     entry?.statblock?.type ||
+      entry?.item_data?.display_group ||
       entry?.item_data?.type ||
       entry?.spell_data?.school ||
       entry?.feat_data?.source ||
@@ -2373,7 +2652,7 @@ function renderBestiariDrawer(title, content, options = {}) {
   return `
     <details class="bestiari-ref-drawer ${options.className || ""}"${openAttr}>
       <summary>
-        <span class="bestiari-ref-drawer-icon">${escapeHtml(icon)}</span>
+        <span aria-hidden="true" class="bestiari-ref-drawer-icon">${escapeHtml(icon)}</span>
         <span class="bestiari-ref-drawer-title">${escapeHtml(title)}</span>
         ${meta}
       </summary>
@@ -2408,6 +2687,8 @@ function renderBestiariTags(entry, limit = 8) {
 function renderEntryImage(entry) {
   const imageUrl = getEntryPrimaryImage(entry);
   const icon = getCategoryIcon(entry?.category);
+  if (!imageUrl && entry.spell_data) return spellMark(entry.spell_data);
+  if (!imageUrl && entry.category === "items") return `<div class="item-symbol-large" style="--tone:${ITEM_TONES.get(entry.item_data?.rarity) || "#ccb88b"}">${itemSymbol(entry)}</div>`;
   if (imageUrl) {
     return `
       <div class="bestiari-ref-portrait bestiari-ref-portrait-image">
@@ -2424,50 +2705,11 @@ function renderEntryImage(entry) {
   `;
 }
 
-function renderSideStatPanel(entry) {
-  if (!entry) return "";
-
-  if (entry.deity_data) {
-    const data = entry.deity_data;
-    const sourceUrl = getDeitySourceLink(entry);
-    const core = [
-      { label: "Сферы", value: compactList(data.portfolio, 5) || "—" },
-      { label: "Мировоззрение", value: localizeCodexValue(data.alignment_clean || data.alignment_raw) || "требует сверки" },
-      { label: "Домены 5e", value: localizeDomainList(data.domains_5e_candidate) || "требуют сверки" },
-      { label: "План", value: data.home_plane || "—" },
-      { label: "Прихожане", value: compactList(data.worshippers, 4) || "—" },
-      { label: "Символ", value: data.symbol || "—" },
-    ];
-    return `
-      <aside class="bestiari-ref-right-rail bestiari-ref-right-rail-deity">
-        <section class="bestiari-ref-rail-card bestiari-ref-deity-rail-card">
-          <div class="bestiari-ref-rail-title">Лор божества</div>
-          ${renderBestiariInfoGrid(core, "bestiari-ref-rail-info")}
-          ${sourceUrl ? `
-            <div class="bestiari-ref-source-action">
-              <a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noreferrer">Открыть полную страницу источника</a>
-            </div>
-          ` : ""}
-        </section>
-        ${renderSideSourcesPanel(entry)}
-      </aside>
-    `;
-  }
-
-  return `
-    <aside class="bestiari-ref-right-rail">
-      ${renderSideLootPanel(entry)}
-      ${renderSideSourcesPanel(entry)}
-    </aside>
-  `;
-}
-
 function renderSideLootPanel(entry) {
   const loot = Array.isArray(entry?.loot) ? entry.loot : [];
   const rewards = Array.isArray(entry?.rewards) ? entry.rewards : [];
-  const itemProps = Array.isArray(entry?.item_data?.properties) ? entry.item_data.properties.slice(0, 4) : [];
-  const combined = [...loot, ...rewards, ...itemProps].slice(0, 6);
-  if (!combined.length && !entry?.item_data) return "";
+  const combined = [...loot, ...rewards].slice(0, 6);
+  if (!combined.length) return "";
   return `
     <section class="bestiari-ref-rail-card">
       <div class="bestiari-ref-rail-title">Добыча / свойства</div>
@@ -2483,64 +2725,42 @@ function renderSideLootPanel(entry) {
 function renderSideSourcesPanel(entry) {
   const isDeity = Boolean(entry?.deity_data);
   const sourceUrl = getDeitySourceLink(entry);
-  const sources = [entry?.source, ...(Array.isArray(entry?.sources) ? entry.sources : [])]
+  const itemSource = { dndsu_magic_items: "D&D.su", dndsu_phb: "Книга игрока" }[entry?.item_data?.source_family];
+  const sourceLabel = itemSource ? [itemSource, entry.item_data.source_code].filter(value => value && value !== "source").join(" · ") : entry?.source;
+  const sources = [sourceLabel, ...(Array.isArray(entry?.sources) ? entry.sources : [])]
     .filter(Boolean)
     .map((source) => String(source || "").trim())
     .filter((source) => source && !/^https?:\/\//i.test(source));
-  const related = Array.isArray(entry?.related) ? entry.related.slice(0, 4) : [];
-
-  return `
-    <section class="bestiari-ref-rail-card">
-      <div class="bestiari-ref-rail-title">${isDeity ? "Источник и связи" : "Источники знаний"}</div>
-      <div class="bestiari-ref-source-list">
-        ${(sources.length ? sources : [isDeity ? "RPG Fandom / Forgotten Realms" : "Локальная база"])
-          .slice(0, 3)
-          .map((source) => `<div><span>◈</span><strong>${escapeHtml(source)}</strong></div>`)
-          .join("")}
-      </div>
-      ${sourceUrl ? `<div class="bestiari-ref-source-action"><a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noreferrer">Открыть источник</a></div>` : ""}
-      ${related.length ? `<div class="bestiari-ref-related-mini">${related.map((item) => `<button type="button" data-bestiari-related="${escapeHtml(item)}">${escapeHtml(item)}</button>`).join("")}</div>` : ""}
-    </section>
-  `;
+  const labels = [...new Set(sources)];
+  if (!labels.length && !sourceUrl) return "";
+  return `<footer class="guide-source">
+    ${labels.length ? `<span>${escapeHtml(labels.join(" · "))}</span>` : ""}
+    ${sourceUrl ? `<a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noreferrer">Открыть источник ↗</a>` : ""}
+  </footer>`;
 }
 
 function renderCategoryButtons(entries) {
   const stats = countByCategory(entries);
   const categoryOrder = ["monsters", "gods", "events", "items", "spells", "feats", "locations", "lore", "mechanics", "classes", "races", "backgrounds", "factions", "conditions"];
-  const allButton = `
-    <button
-      class="bestiari-ref-category ${BESTIARI_STATE.category === "all" ? "active" : ""}"
-      type="button"
-      data-bestiari-category="all"
-    >
-      <span>${escapeHtml(getCategoryIcon("all"))}</span>
-      <strong>Все</strong>
-      <em>${entries.length}</em>
-    </button>
-  `;
-  const buttons = categoryOrder
-    .filter((key) => BESTIARI_CATEGORY_LABELS[key])
-    .map((key) => {
-      const active = BESTIARI_STATE.category === key ? "active" : "";
-      const count = stats[key] || 0;
-      const loading = isBestiariSeedCategoryLoading(key);
-      const loaded = isBestiariSeedCategoryLoaded(key);
-      const countLabel = loading ? "…" : (count || loaded ? String(count) : "—");
-      return `
-        <button
-          class="bestiari-ref-category ${active} ${loading ? "is-loading" : ""} ${loaded ? "is-loaded" : "is-lazy"}"
-          type="button"
-          data-bestiari-category="${escapeHtml(key)}"
-          title="${escapeHtml(loaded ? "Раздел загружен" : loading ? "Раздел загружается" : "Раздел загрузится при открытии")}"
-        >
-          <span>${escapeHtml(getCategoryIcon(key))}</span>
-          <strong>${escapeHtml(BESTIARI_CATEGORY_LABELS[key])}</strong>
-          <em>${escapeHtml(countLabel)}</em>
-        </button>
-      `;
-    })
-    .join("");
-  return `${allButton}${buttons}`;
+  const options = [];
+  const buttons = ["all", ...categoryOrder].map((key) => {
+    const all = key === "all";
+    const label = all ? "Все" : BESTIARI_CATEGORY_LABELS[key];
+    if (!label) return "";
+    const active = BESTIARI_STATE.category === key;
+    const loading = !all && isBestiariSeedCategoryLoading(key);
+    const loaded = isBestiariSeedCategoryLoaded(key);
+    const count = all ? entries.length : stats[key] || 0;
+    const badge = loaded ? String(count) : loading ? "…" : count ? `${count}+` : "—";
+    options.push(`<option value="${key}" ${active ? "selected" : ""}>${escapeHtml(label)} · ${badge}</option>`);
+    return `<button class="bestiari-ref-category ${active ? "active" : ""} ${loading ? "is-loading" : ""} ${loaded ? "is-loaded" : "is-lazy"}"
+        type="button" data-bestiari-category="${key}" aria-pressed="${active}"
+        title="${loading ? "Раздел загружается" : loaded ? "Раздел загружен" : "Количество по загруженным записям"}">
+      <span aria-hidden="true">${escapeHtml(getCategoryIcon(key))}</span>
+      <strong>${escapeHtml(label)}</strong><em>${badge}</em>
+    </button>`;
+  });
+  return `<select id="bestiariCategoryPicker" aria-label="Раздел энциклопедии">${options.join("")}</select>${buttons.join("")}`;
 }
 
 
@@ -2637,7 +2857,7 @@ function renderImportPanel() {
 }
 
 
-function renderEntryList(entries, selected) {
+function renderEntryList(entries, selected, start) {
   const category = BESTIARI_STATE.category || "all";
   const query = String(BESTIARI_STATE.query || "").trim();
   const categoryLoading = isBestiariSeedCategoryLoading(category);
@@ -2674,8 +2894,36 @@ function renderEntryList(entries, selected) {
     `;
   }
 
-  const visibleRows = entries.slice(0, BESTIARI_LIST_RENDER_LIMIT);
-  const hiddenCount = Math.max(0, entries.length - visibleRows.length);
+  const visibleRows = entries.slice(start, start + BESTIARI_PAGE_SIZE);
+  if (BESTIARI_STATE.category === "events") {
+    return `<div class="realm-timeline">${visibleRows.map(entry => {
+      const event = historicalEvent(entry);
+      return `<button type="button" class="bestiari-ref-row realm-event ${entry === selected ? "active" : ""}"
+        aria-pressed="${entry === selected}" data-bestiari-entry="${escapeHtml(entry.id)}">
+        <span>${escapeHtml(historyDate(event))}</span>
+        <span><strong>${escapeHtml(entry.title)}</strong><small>${escapeHtml(event?.kind || entry.subtitle)}</small></span>
+      </button>`;
+    }).join("")}</div>`;
+  }
+  const monsters = BESTIARI_STATE.category === "monsters";
+  const spells = BESTIARI_STATE.category === "spells";
+  const gods = BESTIARI_STATE.category === "gods";
+  const factions = BESTIARI_STATE.category === "factions";
+  if (factions || gods || spells || monsters || BESTIARI_STATE.category === "items") {
+    const list = factions ? BESTIARI_STATE.factionList : gods ? BESTIARI_STATE.godList : spells ? BESTIARI_STATE.spellList : monsters ? BESTIARI_STATE.monsterList : BESTIARI_STATE.itemList;
+    return `<div class="catalog-tiles ${list ? "as-list" : ""}">${visibleRows.map(entry => {
+      const rarity = entry.item_data?.rarity || "";
+      const creature = monsterFields.monsterType[1](entry);
+      const symbol = {"Гуманоид":"♟","Великан":"♜","Зверь":"♞","Конструкт":"⚙","Элементаль":"✧","Дракон":"♛","нежить":"☠"}[creature] || "◆";
+      const image = getEntryPrimaryImage(entry);
+      return `<button type="button" class="bestiari-ref-row catalog-tile ${selected === entry ? "active" : ""}"
+        aria-pressed="${selected === entry}" data-bestiari-entry="${escapeHtml(entry.id)}"
+        style="--tone:${ITEM_TONES.get(rarity) || "#ccb88b"}" title="${escapeHtml(entry.title)}">
+        ${image ? `<img loading="lazy" src="${escapeHtml(image)}" alt="">` : gods || factions ? `<span class="god-initial" aria-hidden="true">${escapeHtml(entry.title.slice(0,1))}</span>` : spells ? spellMark(entry.spell_data) : monsters ? `<span class="monster-sigil" aria-hidden="true">${symbol}</span>` : itemSymbol(entry)}
+        <strong lang="ru">${escapeHtml(entry.title)}</strong><small>${escapeHtml(factions ? entry.faction_data?.alignment_hint || entry.subtitle : gods ? entry.deity_data?.titles?.[0] || entry.deity_data?.portfolio?.slice(0,2).join(", ") || entry.subtitle : spells ? [spellLevel(entry.spell_data?.level),entry.spell_data?.school].filter(Boolean).join(" · ") : monsters ? [getEntryCrLabel(entry),creature].filter(Boolean).join(" · ") : rarity || itemGroup(entry))}</small>
+      </button>`;
+    }).join("")}</div>`;
+  }
 
   return `
     <div class="bestiari-ref-list">
@@ -2683,7 +2931,26 @@ function renderEntryList(entries, selected) {
         .map((entry) => {
           const active = entry.id === selected?.id ? "active" : "";
           const icon = getCategoryIcon(entry.category);
-          const summary = truncateText(entry.summary || entry.body?.[0] || "", 80);
+          const summary = BESTIARI_STATE.query ? truncateText(entry.summary || entry.body?.[0] || "", 80) : "";
+          if (BESTIARI_STATE.category === "all") {
+            const label = BESTIARI_CATEGORY_LABELS[entry.category] || entry.category;
+            return `<button class="bestiari-ref-row catalog-mixed-row ${active}" type="button" data-bestiari-entry="${escapeHtml(entry.id)}" aria-pressed="${!!active}">
+              <span class="bestiari-ref-row-icon" aria-hidden="true">${escapeHtml(icon)}</span>
+              <span class="bestiari-ref-row-copy"><span class="bestiari-ref-row-title">${escapeHtml(entry.title)}</span>
+              <span class="bestiari-ref-row-subtitle">${escapeHtml(label)}</span></span>
+            </button>`;
+          }
+          if (entry.class_data) {
+            const data = entry.class_data;
+            const die = data.hit_die?.match?.(/^\d*[кd]\d+/i)?.[0];
+            const count = data.subclasses_round1?.length || data.subclasses?.length;
+            return `<button type="button" class="bestiari-ref-row class-choice ${active}" data-bestiari-entry="${escapeHtml(entry.id)}">
+              <span class="class-die" title="Кость хитов">${escapeHtml(die || icon)}</span>
+              <span class="bestiari-ref-row-copy"><span class="bestiari-ref-row-title">${escapeHtml(entry.title)}</span>
+                <span class="bestiari-ref-row-subtitle">${count ? "Подклассов: "+Number(count) : entry.class_data.source_path ? escapeHtml(entry.subtitle) : "Без списка подклассов"}</span>
+              </span></button>`;
+          }
+          const rowHint = entry.location_data ? [entry.location_data.location_type,entry.location_data.region].filter(Boolean).join(" · ") : entry.condition_data ? conditionTopics(entry).join(" · ") || entry.condition_data.en_name : entry.mechanic_data ? ruleGroupLabel(entry) : entry.feat_data ? featTopics(entry).slice(0,2).join(" · ") || entry.feat_data.source_code : entry.background_data && backgroundField(entry.background_data.fields || {}, "skill_proficiencies");
           const cr = getEntryCrLabel(entry);
           return `
             <button
@@ -2694,19 +2961,13 @@ function renderEntryList(entries, selected) {
               <span class="bestiari-ref-row-icon">${escapeHtml(icon)}</span>
               <span class="bestiari-ref-row-copy">
                 <span class="bestiari-ref-row-title">${escapeHtml(entry.title)}</span>
-                <span class="bestiari-ref-row-subtitle">${escapeHtml(cr)} • ${escapeHtml(getEntryTypeLabel(entry))}</span>
+                <span class="bestiari-ref-row-subtitle">${escapeHtml(entry.lore_data || rowHint ? "" : cr && cr !== "—" ? cr + " • " : "")}${escapeHtml(rowHint || (entry.lore_data ? (BESTIARI_STATE.loreTopic ? entry.lore_data.en_name : loreTopic(entry)) || "" : getEntryTypeLabel(entry)))}</span>
                 ${summary ? `<span class="bestiari-ref-row-summary">${escapeHtml(summary)}</span>` : ""}
               </span>
             </button>
           `;
         })
         .join("")}
-      ${hiddenCount ? `
-        <div class="bestiari-ref-empty">
-          <strong>Показаны первые ${visibleRows.length}</strong>
-          <span>Ещё ${hiddenCount} записей скрыто ради скорости. Уточни поиск или категорию.</span>
-        </div>
-      ` : ""}
     </div>
   `;
 }
@@ -2716,44 +2977,51 @@ function renderInfoPanels(entry) {
   const panels = Array.isArray(entry.info_panels) ? entry.info_panels : [];
   const extraPanels = [];
 
-  if (entry.spell_data) {
-    extraPanels.push(
-      { label: "Круг", value: entry.spell_data.level || "—" },
-      { label: "Школа", value: entry.spell_data.school || "—" },
-      { label: "Дистанция", value: entry.spell_data.range || "—" },
-      { label: "Время", value: entry.spell_data.casting_time || "—" }
-    );
-  }
-  if (entry.item_data) {
-    extraPanels.push(
-      { label: "Редкость", value: entry.item_data.rarity || "—" },
-      { label: "Тип", value: entry.item_data.type || "—" },
-      { label: "Слот", value: entry.item_data.slot || "—" },
-      { label: "Настройка", value: entry.item_data.attunement || "—" }
-    );
+  if (entry.race_data) {
+    const core = entry.race_data.lss_ready || {};
+    const sizes = { tiny: "Крошечный", small: "Маленький", medium: "Средний", large: "Большой", huge: "Огромный", gargantuan: "Громадный" };
+    const feet = value => Number.isFinite(value) ? `${value} фут.` : "";
+    for (const [key, label, fallback] of [
+      ["size", "Размер", sizes[core.size?.size]],
+      ["speed", "Скорость", feet(core.speed?.walk_ft)],
+      ["darkvision", "Тёмное зрение", feet(core.darkvision?.range_ft)],
+      ["ability_score_increase", "Характеристики", core.ability_score_increase?.raw],
+      ["languages", "Языки", core.languages?.raw],
+    ]) {
+      const field = core[key];
+      extraPanels.push({ label, value: field?.display || field?.text || fallback });
+    }
   }
   if (entry.class_data) {
     extraPanels.push(
+      { label: "EN", value: entry.class_data.en_name },
+      { label: "Источник", value: (entry.class_data.source_tags || []).join(", ") || entry.source },
+      { label: "Подклассов", value: String(entry.class_data.subclasses_round1?.length || "—") },
       { label: "Кость хитов", value: entry.class_data.hit_die || "—" },
       { label: "Осн. хар-ка", value: entry.class_data.primary_ability || "—" },
       { label: "Спасброски", value: (entry.class_data.saves || []).join(", ") || "—" },
       { label: "Ключевые черты", value: (entry.class_data.core_features || []).slice(0, 2).join(", ") || "—" }
     );
   }
-  if (entry.statblock) {
-    extraPanels.push(
-      { label: "КД", value: entry.statblock.ac || "—" },
-      { label: "Хиты", value: entry.statblock.hp || "—" },
-      { label: "Скорость", value: entry.statblock.speed || "—" },
-      { label: "Размер", value: entry.statblock.size || "—" },
-      { label: "Тип", value: entry.statblock.type || "—" },
-      { label: "Чувства", value: (entry.statblock.senses || []).join(", ") || "—" },
-      { label: "Языки", value: (entry.statblock.languages || []).join(", ") || "—" }
-    );
-  }
-
-  const merged = [...panels, ...extraPanels].filter((item) => item && item.value);
-  return renderBestiariInfoGrid(merged.slice(0, 8));
+  const seen = new Set();
+  const displayPanels = entry.race_data
+    ? [...extraPanels, ...panels.filter(item => item && !["Статус", "Секций", "Особенностей", "Вариантов", "Таблиц"].includes(item.label) && item.value !== entry.title && item.value !== entry.subtitle)]
+    : [...panels, ...extraPanels].filter(item => {
+      const sb = entry.statblock;
+      if (!sb || !item) return true;
+      const shown = { "КД": sb.ac, "Хиты": sb.hp, "Скорость": sb.speed, "Опасность": sb.cr,
+        "Размер/тип": sb.size_type_raw, "Языки": sb.languages?.length, "Чувства": sb.senses?.length };
+      return !shown[item.label];
+    });
+  const merged = displayPanels.filter(item => {
+    const value = String(item?.value ?? "").trim();
+    if (!value || value === "—") return false;
+    const key = JSON.stringify([item.label, value]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return renderBestiariInfoGrid(entry.class_data || entry.race_data ? merged : merged.slice(0, 8));
 }
 
 
@@ -2788,7 +3056,7 @@ function renderAbilities(statblock) {
 }
 
 
-function renderNamedList(title, items) {
+function renderNamedList(title, items, open = false) {
   if (!items || !items.length) return "";
   return renderBestiariDrawer(
     title,
@@ -2805,7 +3073,7 @@ function renderNamedList(title, items) {
         `;
       }).join("")}
     </div>`,
-    { icon: "☰", meta: String(items.length) }
+    { icon: "☰", meta: String(items.length), open }
   );
 }
 
@@ -2814,12 +3082,8 @@ function renderStatblock(entry) {
   if (entry?.deity_data) return "";
   const sb = entry.statblock;
   if (!sb) return "";
-  const expanded = BESTIARI_STATE.showFullStats;
-
   const baseMeta = [
-    sb.size && `Размер: ${sb.size}`,
-    sb.type && `Тип: ${sb.type}`,
-    sb.alignment && `Мировоззрение: ${sb.alignment}`,
+    sb.size_type_raw || (!entry.subtitle ? [sb.size, sb.type, sb.alignment].filter(Boolean).join(", ") : ""),
     sb.senses?.length ? `Чувства: ${sb.senses.join(", ")}` : "",
     sb.languages?.length ? `Языки: ${sb.languages.join(", ")}` : "",
   ].filter(Boolean);
@@ -2828,39 +3092,33 @@ function renderStatblock(entry) {
     { label: "КД", value: sb.ac || "—" },
     { label: "Хиты", value: sb.hp || "—" },
     { label: "Скорость", value: sb.speed || "—" },
-    { label: "Опасность", value: sb.cr ? `CR ${sb.cr}` : sb.level_like || "—" },
+    { label: "Опасность", value: getEntryCrLabel(entry) },
     { label: "Бонус мастерства", value: sb.proficiency_bonus || "—" },
     { label: "Опыт", value: sb.xp || "—" },
     ...(sb.initiative ? [{ label: "Инициатива", value: sb.initiative }] : []),
   ], "bestiari-ref-monster-core-grid");
 
-  const content = `
-    ${baseMeta.length ? `<div class="bestiari-ref-meta-line">${baseMeta.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>` : ""}
+  const groups = [
+    ["Действия", [["Действия", sb.actions], ["Бонусные действия", sb.bonus_actions],
+      ["Реакции", sb.reactions], ["Легендарные действия", sb.legendary_actions], ["Мифические действия", sb.mythic_actions]]],
+    ["Защита", [["Сопротивления", sb.resistances], ["Иммунитеты к урону", sb.immunities],
+      ["Уязвимости", sb.vulnerabilities], ["Иммунитеты к состояниям", sb.conditions_immunity], ["Спасброски", sb.saves]]],
+    ["Особенности", [["Особенности", sb.traits], ["Навыки", sb.skills]]],
+    ["Логово", [["Действия логова", sb.lair_actions], ["Эффекты логова", sb.lair_effects],
+      ["Региональные эффекты", sb.regional_effects]]]
+  ].filter(([,sections]) => sections.some(([,items]) => items?.length));
+  return `<section class="bestiari-ref-statblock-drawer" aria-label="Боевые параметры">
     ${coreGrid}
     ${renderAbilities(sb)}
-    ${expanded ? `
-      ${renderNamedList("Спасброски", sb.saves || [])}
-      ${renderNamedList("Навыки", sb.skills || [])}
-      ${renderNamedList("Сопротивления", sb.resistances || [])}
-      ${renderNamedList("Иммунитеты", sb.immunities || [])}
-      ${renderNamedList("Уязвимости", sb.vulnerabilities || [])}
-      ${renderNamedList("Иммунитеты к состояниям", sb.conditions_immunity || [])}
-      ${renderNamedList("Особенности", sb.traits || [])}
-      ${renderNamedList("Действия", sb.actions || [])}
-      ${renderNamedList("Бонусные действия", sb.bonus_actions || [])}
-      ${renderNamedList("Реакции", sb.reactions || [])}
-      ${renderNamedList("Легендарные действия", sb.legendary_actions || [])}
-      ${renderNamedList("Мифические действия", sb.mythic_actions || [])}
-      ${renderNamedList("Действия логова", sb.lair_actions || [])}
-      ${renderNamedList("Эффекты логова", sb.lair_effects || [])}
-      ${renderNamedList("Региональные эффекты", sb.regional_effects || [])}
-    ` : ""}
-    <div class="bestiari-ref-inline-actions">
-      <button class="btn" type="button" id="bestiariToggleStatsBtn">${expanded ? "Скрыть полный статблок" : "Показать полный статблок"}</button>
-    </div>
-  `;
+    ${groups.length > 1 ? `<div class="monster-switch" role="group" aria-label="Разделы существа">
+      ${groups.map(([label],i) => `<button type="button" data-stat-group="${i}" aria-pressed="${!i}">${label}</button>`).join("")}
+    </div>` : ""}
+    ${groups.map(([,sections],i) => `<div class="monster-panel" ${i ? "hidden" : ""}>
+      ${sections.map(([title, items]) => renderNamedList(title, items, true)).join("")}
+    </div>`).join("")}
+    ${baseMeta.length ? `<div class="bestiari-ref-meta-line">${baseMeta.map(item => `<span>${escapeHtml(item)}</span>`).join("")}</div>` : ""}
+  </section>`;
 
-  return renderBestiariDrawer("Статблок", content, { open: true, icon: "☠", meta: getEntryCrLabel(entry), className: "bestiari-ref-statblock-drawer" });
 }
 
 
@@ -2879,110 +3137,23 @@ function renderMechanics(entry) {
 function renderFullDescription(entry) {
   const mainBody = Array.isArray(entry.body) ? entry.body.filter(Boolean) : [];
   const fullBody = Array.isArray(entry.full_description) ? entry.full_description.filter(Boolean) : [];
-  const isDeity = Boolean(entry?.deity_data);
+  const paragraphs = [...mainBody, ...fullBody].filter(text => String(text).trim() && text !== entry.summary);
+  if (!paragraphs.length) return "";
+  const hasLong = paragraphs.length > 1;
+  const expanded = BESTIARI_STATE.showFullDescription;
+  const textToRender = expanded ? paragraphs : paragraphs.slice(0, 1);
+  const textHtml = `<div class="bestiari-ref-description-flow">${textToRender
+    .map(paragraph => `<p>${escapeHtml(paragraph)}</p>`).join("")}</div>`;
 
-  if (isDeity) {
-    const fullLore = entry.deity_data?.full_lore || {};
-    const fullLoreParagraphs = dedupeLoreParagraphs(Array.isArray(fullLore.paragraphs) ? fullLore.paragraphs : []);
-    const fullLoreSections = Array.isArray(fullLore.sections)
-      ? fullLore.sections
-          .map((section) => {
-            const title = String(section?.title || "Раздел").replace(/\s+/g, " ").trim();
-            const paragraphs = dedupeLoreParagraphs(
-              Array.isArray(section?.paragraphs) && section.paragraphs.length
-                ? section.paragraphs
-                : section?.text
-                  ? String(section.text).split(/\n{2,}|\r?\n/)
-                  : []
-            );
-            return { title, paragraphs };
-          })
-          .filter((section) => section.title && section.paragraphs.length)
-      : [];
-    const hasFullLore = Boolean(fullLore.available && (fullLoreParagraphs.length || fullLoreSections.length || fullBody.length));
-    const sourceUrl = getDeitySourceLink(entry);
-
-    const contentParts = [];
-
-    if (fullLoreParagraphs.length) {
-      contentParts.push(`
-        <div class="bestiari-ref-description-flow bestiari-ref-description-flow-deity bestiari-ref-deity-lead-flow">
-          ${fullLoreParagraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join("")}
-        </div>
-      `);
-    }
-
-    if (fullLoreSections.length) {
-      contentParts.push(`
-        <div class="bestiari-ref-deity-full-sections">
-          ${fullLoreSections.map((section) => `
-            <section class="bestiari-ref-deity-full-section">
-              <h4>${escapeHtml(section.title || "Раздел")}</h4>
-              <div class="bestiari-ref-description-flow bestiari-ref-description-flow-deity">
-                ${section.paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join("")}
-              </div>
-            </section>
-          `).join("")}
-        </div>
-      `);
-    }
-
-    if (!contentParts.length) {
-      const allText = dedupeLoreParagraphs(hasFullLore ? fullBody : [...mainBody, ...fullBody]);
-      contentParts.push(allText.length
-        ? `<div class="bestiari-ref-description-flow bestiari-ref-description-flow-deity">${allText
-            .map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`)
-            .join("")}</div>`
-        : `<div class="bestiari-ref-description-flow bestiari-ref-description-flow-deity"><p>Описание пока не заполнено. Для этой карточки нужен отдельный canon-pass.</p></div>`);
-    }
-
-    const dogmaBlock = fullLore.dogma
-      ? renderBestiariDrawer("Догма / учение", `<div class="bestiari-ref-description-flow bestiari-ref-description-flow-deity"><p>${escapeHtml(fullLore.dogma)}</p></div>`, { open: false, icon: "☉", meta: "черновик" })
-      : "";
-
-    const churchBlock = fullLore.church
-      ? renderBestiariDrawer("Церковь и культ", `<div class="bestiari-ref-description-flow bestiari-ref-description-flow-deity"><p>${escapeHtml(fullLore.church)}</p></div>`, { open: false, icon: "⚜", meta: "черновик" })
-      : "";
-
-    const sourceHint = `<div class="bestiari-ref-source-hint bestiari-ref-source-hint-deity">
-      <span>${hasFullLore ? "Полный lore-текст подтянут из источника как черновик. Его ещё нужно вычитать под стиль D&D Trader." : "В локальном JSON пока только краткая выжимка. Для настоящего фулла запусти round2 full-lore enricher."}</span>
-      ${sourceUrl ? `<a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noreferrer">Открыть страницу источника</a>` : ""}
-    </div>`;
-
-    return renderBestiariDrawer("Описание божества", `${contentParts.join("")}${dogmaBlock}${churchBlock}${sourceHint}`, {
-      open: true,
-      icon: "✥",
-      meta: hasFullLore ? "полный черновик" : "краткий черновик",
-      className: "bestiari-ref-deity-description-drawer"
-    });
-  }
-
-  const isItem = Boolean(entry?.item_data);
-  const hasLong = fullBody.length > 0 || mainBody.length > 1;
-  const expanded = isItem ? true : BESTIARI_STATE.showFullDescription;
-  const textToRender = expanded
-    ? [...mainBody, ...fullBody]
-    : mainBody.length
-      ? [mainBody[0]]
-      : fullBody.length
-        ? [fullBody[0]]
-        : [];
-
-  const textHtml = textToRender.length
-    ? `<div class="bestiari-ref-description-flow ${isItem ? "bestiari-ref-description-flow-item" : ""}">${textToRender
-        .map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`)
-        .join("")}</div>`
-    : `<div class="bestiari-ref-description-flow"><p>Описание пока не заполнено.</p></div>`;
-
-  const action = hasLong && !isItem
+  const action = hasLong
     ? `<div class="bestiari-ref-inline-actions"><button class="btn" type="button" id="bestiariToggleDescriptionBtn">${expanded ? "Свернуть описание" : "Полное описание"}</button></div>`
     : "";
 
-  return renderBestiariDrawer(isItem ? "Описание предмета" : "Описание", `${textHtml}${action}`, {
+  return renderBestiariDrawer("Описание", `${textHtml}${action}`, {
     open: true,
     icon: "✥",
-    meta: isItem ? (hasLong ? "полный текст" : "кратко") : (hasLong ? "есть полный текст" : "кратко"),
-    className: isItem ? "bestiari-ref-item-description-drawer" : ""
+    meta: hasLong ? "есть полный текст" : "кратко",
+    className: ""
   });
 }
 
@@ -3019,47 +3190,178 @@ function getSpellHigherLevelLines(data = {}) {
     .filter((line) => !/^на больших уровнях\.?$/i.test(line) && !/^на более высоких уровнях\.?$/i.test(line));
 }
 
-function renderSpellTagGroup(values = [], className = "") {
+function renderTagGroup(values = [], className = "") {
   const list = Array.isArray(values) ? values : splitCsv(values);
   const cleaned = list.map((item) => String(item || "").trim()).filter(Boolean);
   if (!cleaned.length) return "";
   return `<div class="bestiari-ref-tags ${className}">${cleaned.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>`;
 }
 
+function spellLevel(level) {
+  if (String(level) === "0") return "Заговор";
+  return /^\d+$/.test(String(level)) ? `${level} круг` : level;
+}
+
+const SPELL_LABELS = {
+  str: "Сила", dex: "Ловкость", con: "Телосложение", int: "Интеллект", wis: "Мудрость", cha: "Харизма",
+  fire: "Огонь", cold: "Холод", acid: "Кислота", lightning: "Электричество", thunder: "Звук",
+  necrotic: "Некротический", psychic: "Психический", force: "Силовое поле", radiant: "Излучение",
+  poison: "Яд", slashing: "Рубящий", piercing: "Колющий", bludgeoning: "Дробящий",
+};
+
+function spellTerms(...sources) {
+  const values = sources.map(normalizeTextBlock).find(list => list.length) || [];
+  return values.map(value => SPELL_LABELS[value] || value).join(", ");
+}
+
+const FEAT_TOPICS = {
+  abilities: "Характеристики", combat: "Бой", defense: "Защита", movement: "Перемещение",
+  spellcasting: "Заклинания", skills: "Навыки", initiative: "Инициатива", surprise: "Внезапность",
+  visibility: "Видимость", social: "Общение", language: "Языки", tools: "Инструменты",
+  race_specific: "Расовая черта",
+};
+
+function featRequirements(entry) {
+  return [...new Set([entry.feat_data?.requirements, entry.mechanics?.requirements].flatMap(v => normalizeTextBlock(v)))];
+}
+function featTopics(entry) {
+  return [...new Set([entry.feat_data?.affects_round1, entry.mechanics?.affects].flatMap(v => normalizeTextBlock(v)).map(key => FEAT_TOPICS[key] || key))];
+}
+const featFields = {
+  featTopic: ["Эффект", featTopics],
+  featSource: ["Источник", e => e.feat_data?.source || e.feat_data?.source_code],
+  featRequirement: ["Требования", e => featRequirements(e).length ? "Указаны" : "Не указаны"],
+};
+const ruleGroups = {
+  core_rolls:"Броски и проверки", character_math:"Броски и проверки",
+  core_combat:"Бой", combat_flow:"Бой", combat_special_attacks:"Бой", combat_modifiers:"Бой",
+  actions:"Действия и реакции", action_economy:"Действия и реакции", combat_reactions:"Действия и реакции",
+  movement:"Передвижение", spellcasting:"Магия", damage:"Урон и лечение",
+  rest_resources:"Отдых и ресурсы", meta_resources:"Отдых и ресурсы",
+  inventory:"Инвентарь", hazards:"Опасности", exploration_social:"Исследование и общение",
+};
+const ruleGroupLabel = e => ruleGroups[e.mechanic_data?.group] || "Прочее";
+const ruleFields = {ruleGroup:["Все разделы", ruleGroupLabel]};
+const conditionGroups = {
+  "Атаки": ["offense_down","offense_up","offense_down_vs_source","hostile_to_source_blocked"],
+  "Проверки": ["checks_down","stealth_up","social_influence_up"],
+  "Движение": ["speed_zero","movement_blocked","movement_restricted","falls_prone","movement_toward_source_blocked"],
+  "Восприятие": ["vision_blocked","hearing_blocked","awareness_blocked"],
+  "Действия и реакции": ["actions_blocked","reactions_blocked"],
+  "Спасброски": ["auto_fail_str_dex_saves","dex_saves_down"],
+  "Защита": ["defense_down","resistance_all","ranged_harder_to_hit","hard_to_target","melee_vulnerable","melee_crit_vulnerability"],
+  "Накопление": ["stacking"],
+};
+function conditionTopics(entry) {
+  const flags = entry.condition_data?.lss_flags || {};
+  return Object.keys(conditionGroups).filter(topic => conditionGroups[topic].some(flag => flags[flag]));
+}
+const conditionFields = {conditionTopic:["На что влияет", conditionTopics]};
+function placeWorldName(setting) {
+  return ({"Forgotten Realms":"Забытые Королевства", Ravenloft:"Равенлофт", Planar:"Планы бытия"})[setting] || setting;
+}
+const placeFields = {
+  placeWorld: ["Мир", e => placeWorldName(e.location_data?.setting)],
+  placeRegion: ["Регион", e => e.location_data?.region],
+  placeType: ["Тип места", e => e.location_data?.location_type],
+};
+function renderPlaceFilters() {
+  const entries = BESTIARI_STATE.entries.filter(e => e.category === "locations" && canViewCodexEntry(e));
+  return `<div class="deity-filters feat-filters">${renderFieldOptions(entries,placeFields)}
+    <button type="button" id="placeReset">Сбросить</button></div>`;
+}
+function renderRuleFilters(category) {
+  const entries = BESTIARI_STATE.entries.filter(e => e.category === category && canViewCodexEntry(e));
+  const conditions = category === "conditions";
+  return `<div class="deity-filters rule-filters">${renderFieldOptions(entries,conditions ? conditionFields : ruleFields)}
+    <button type="button" id="${conditions ? "condition" : "rule"}Reset">Сбросить</button></div>`;
+}
+function renderFeatFilters() {
+  const entries = BESTIARI_STATE.entries.filter(e => e.category === "feats" && canViewCodexEntry(e));
+  return `<div class="deity-filters feat-filters">${renderFieldOptions(entries,featFields)}
+    <button type="button" id="featReset">Сбросить</button></div>`;
+}
+
+function renderFeatSection(entry) {
+  const data = entry.feat_data;
+  const rules = entry.mechanics || {};
+  const unique = (...values) => [...new Set(values.flatMap(value => normalizeTextBlock(value)))];
+  const requirements = featRequirements(entry);
+  const benefits = unique(rules.short_rules);
+  const topics = featTopics(entry);
+  const shown = new Set([...requirements, ...benefits]);
+  for (const [label, lines] of [["Требования", requirements], ["Эффекты", benefits]]) {
+    for (const separator of [" ", ", ", "; "]) shown.add(`${label}: ${lines.join(separator)}`);
+  }
+  let intro = entry.summary && !shown.has(entry.summary) ? entry.summary : "";
+  shown.add(intro);
+  const more = unique(entry.body, entry.full_description).filter(line => !shown.has(line));
+  const panels = (entry.info_panels || []).filter(panel => panel?.value && panel.value !== "—" &&
+    !(panel.label === "Требования" && requirements.length) && !(panel.label === "Влияет" && topics.length));
+  // Some imports split a quoted prerequisite across three display fields.
+  const closing = benefits[0]?.match(/^([^«»]{0,60})»\s*/);
+  if (requirements.length === 1 && requirements[0].endsWith("«") && intro && closing) {
+    requirements[0] += intro + (closing[1].trim() ? " " + closing[1].trim() : "") + "»";
+    intro = benefits.shift().slice(closing[0].length);
+  }
+  const paragraphs = lines => lines.map(line => `<p>${escapeHtml(line)}</p>`).join("");
+  return `<section class="feat-sheet">
+    ${requirements.length ? `<div class="feat-requirements"><strong>Требования</strong>${paragraphs(requirements)}</div>` : ""}
+    ${intro ? `<p>${escapeHtml(intro)}</p>` : ""}
+    ${benefits.length ? `<ul>${benefits.map(line => `<li>${escapeHtml(line)}</li>`).join("")}</ul>` : ""}
+    ${renderTagGroup(topics)}
+    ${renderBestiariDrawer("Дополнительное описание", paragraphs(more))}
+    ${renderNamedList("Примеры", rules.examples)}
+    ${renderBestiariDrawer("Сведения о черте", renderBestiariInfoGrid(panels))}
+  </section>`;
+}
+
 function renderSpellSection(entry) {
   const data = entry.spell_data;
-  if (!data) return "";
-
-  const higherLevels = getSpellHigherLevelLines(data);
-  const componentsText = getSpellComponentsText(data);
-  const classes = Array.isArray(data.classes) ? data.classes : splitCsv(data.classes);
-  const subclasses = Array.isArray(data.subclasses) ? data.subclasses : splitCsv(data.subclasses);
-
-  const content = `
-    ${renderBestiariInfoGrid([
-      { label: "Круг", value: data.level || "—" },
-      { label: "Школа", value: data.school || "—" },
-      { label: "Время", value: data.casting_time || "—" },
-      { label: "Дистанция", value: data.range || "—" },
-      { label: "Компоненты", value: componentsText || "—" },
-      { label: "Длительность", value: data.duration || "—" },
-      { label: "Концентрация", value: data.concentration ? "Да" : "Нет" },
-      { label: "Ритуал", value: data.ritual ? "Да" : "Нет" },
-      { label: "Урон / эффект", value: data.damage || (Array.isArray(data.damage_types_round1) ? data.damage_types_round1.join(", ") : "—") || "—" },
-      { label: "Спасбросок", value: data.save || (Array.isArray(data.saving_throws_round1) ? data.saving_throws_round1.join(", ") : "—") || "—" },
-    ])}
-    ${renderSpellTagGroup(classes, "bestiari-ref-spell-class-tags")}
-    ${renderSpellTagGroup(subclasses, "bestiari-ref-spell-subclass-tags")}
-    ${higherLevels.length ? `
-      <div class="bestiari-ref-spell-upcast">
-        <div class="bestiari-ref-kicker">На больших уровнях</div>
-        <div class="bestiari-ref-description-flow">
-          ${higherLevels.map((line) => `<p>${escapeHtml(line)}</p>`).join("")}
-        </div>
-      </div>
-    ` : ""}
-  `;
-  return renderBestiariDrawer("Параметры заклинания", content, { icon: "✧", meta: data.level || "spell" });
+  const rules = entry.mechanics || {};
+  const higher = [...new Set([...getSpellHigherLevelLines(data), ...getSpellHigherLevelLines(rules)])];
+  const paragraphs = [...new Set([entry.summary, ...entry.body, ...entry.full_description, ...normalizeTextBlock(rules.short_rules)])]
+    .filter(text => text && !higher.includes(text));
+  const fields = new Map([
+    ["Круг", spellLevel(data.level)], ["Школа", data.school], ["Время", data.casting_time],
+    ["Дистанция", data.range], ["Длительность", data.duration], ["Компоненты", getSpellComponentsText(data)],
+    ["Спасбросок", spellTerms(data.save, data.saving_throws_round1, rules.saving_throws)],
+    ["Урон", spellTerms(data.damage, data.damage_types_round1, rules.damage_types)],
+  ]);
+  if (data.concentration && !/концентрац/i.test(data.duration || "")) fields.set("Концентрация", "Да");
+  if (data.ritual) fields.set("Ритуал", "Да");
+  const extra = [];
+  for (const panel of entry.info_panels || []) {
+    if (!panel?.value || panel.value === "—") continue;
+    const label = ({ "Уровень": "Круг", "К": "Концентрация" })[panel.label] || panel.label;
+    if (label === "Концентрация" && /концентрац/i.test(data.duration || "")) continue;
+    if (label === "Классы" && data.classes?.length) continue;
+    if (fields.has(label)) {
+      if (!fields.get(label) || fields.get(label) === "—") fields.set(label, panel.value);
+    } else extra.push(panel);
+  }
+  const components = fields.get("Компоненты");
+  fields.delete("Компоненты");
+  if (entry.subtitle) {
+    if (data.level != null) fields.delete("Круг");
+    if (data.school) fields.delete("Школа");
+    if (data.concentration) fields.delete("Концентрация");
+    if (data.ritual) fields.delete("Ритуал");
+  }
+  const tiles = [...fields].filter(([, value]) => value && value !== "—").map(([label, value]) => ({label, value}));
+  const classes = renderTagGroup(data.classes?.length ? data.classes : rules.classes, "bestiari-ref-spell-class-tags");
+  const subclasses = renderTagGroup(data.subclasses, "bestiari-ref-spell-subclass-tags");
+  const flow = lines => lines.map(text => `<p>${escapeHtml(text)}</p>`).join("");
+  return `<section class="spell-sheet">
+    ${renderBestiariInfoGrid(tiles, "spell-facts")}
+    ${components && components !== "—" ? `<div class="spell-material"><strong>Компоненты</strong> ${escapeHtml(components)}</div>` : ""}
+    ${paragraphs.length ? `<div class="spell-effect"><strong>Эффект</strong>${flow(paragraphs)}</div>` : ""}
+    ${higher.length ? `<div class="spell-scaling"><strong>На более высоких уровнях</strong>${flow(higher)}</div>` : ""}
+    ${classes ? renderBestiariDrawer("Классы", classes) : ""}
+    ${subclasses ? renderBestiariDrawer("Подклассы", subclasses) : ""}
+    ${renderNamedList("Примеры", rules.examples)}
+    ${extra.length ? renderBestiariDrawer("Сведения о заклинании", renderBestiariInfoGrid(extra)) : ""}
+  </section>`;
 }
 
 function renderItemSection(entry) {
@@ -3087,58 +3389,62 @@ function renderItemSection(entry) {
     return "";
   };
 
-  const rarity = formatItemValue(data.rarity || data.rarity_visual || data.rarity_raw) || "—";
-  const type = formatItemValue(data.type || data.item_type || data.category) || "—";
-  const slot = formatItemValue(data.slot || data.equipment_slot) || "—";
-  const attunement = formatItemValue(data.attunement || data.requires_attunement) || "—";
-  const weight = formatItemValue(data.weight_lb || data.weight || data.weight_raw) || "—";
-  const price = formatItemValue(data.price || data.price_raw || data.cost || data.value_gp) || "—";
-  const source = formatItemValue(data.source || entry.source) || "—";
-
-  const properties = Array.isArray(data.properties)
-    ? data.properties.filter(Boolean)
-    : [];
-
-  const propertyText = (item) => {
-    if (typeof item === "string") return item;
-    if (item && typeof item === "object") return item.text || item.name || item.title || item.label || "";
-    return "";
+  const armor = data.armor || {};
+  const slot = formatItemValue(data.slot || data.equipment_slot);
+  const slotNames = {
+    body: "Тело", body_clothing: "Одежда", ring: "Кольцо", neck: "Шея",
+    main_hand: "Основная рука", off_hand: "Вторая рука", ranged_weapon: "Дальний бой",
   };
-
-  const propertiesHtml = properties.length
-    ? `
-      <div class="bestiari-ref-item-properties-title">Свойства / механика</div>
-      <div class="bestiari-ref-named-list bestiari-ref-item-properties">
-        ${properties
-          .map((item) => propertyText(item))
-          .filter(Boolean)
-          .map((item) => `<div><span>•</span><p>${escapeHtml(item)}</p></div>`)
-          .join("")}
-      </div>
-    `
-    : `<div class="bestiari-ref-item-empty-note">Свойства предмета пока не вынесены отдельно. Проверь описание и raw/source при необходимости.</div>`;
-
-  const content = `
-    <div class="bestiari-ref-item-sheet">
-      ${renderBestiariInfoGrid([
-        { label: "Тип", value: type },
-        { label: "Редкость", value: rarity },
-        { label: "Слот", value: slot },
-        { label: "Настройка", value: attunement },
-        { label: "Вес", value: weight },
-        { label: "Стоимость", value: price },
-        { label: "Источник", value: source },
-      ], "bestiari-ref-item-info-grid")}
-      ${propertiesHtml}
-    </div>
-  `;
-
-  return renderBestiariDrawer("Параметры предмета", content, {
-    icon: "◈",
-    meta: rarity || "item",
-    open: true,
-    className: "bestiari-ref-item-drawer"
-  });
+  const attunement = data.attunement ?? data.requires_attunement;
+  const required = attunement?.required ?? attunement;
+  const price = data.price_raw || formatItemPrice(data) || formatItemValue(data.price ?? data.cost);
+  const weight = data.weight_raw || formatItemWeight(data) || formatItemValue(data.weight);
+  const facts = [
+    { label: "Редкость", value: formatItemValue(data.rarity || data.rarity_visual || data.rarity_raw) },
+    { label: "Тип", value: formatItemValue(data.ui_category || data.type || data.item_type || data.category) },
+    { label: "КД", value: armor.armor_class_text || armor.armor_class },
+    { label: "Бонус КД", value: armor.ac_bonus > 0 ? "+" + armor.ac_bonus : armor.ac_bonus },
+    { label: "Требование", value: armor.strength_required },
+    { label: "Скрытность", value: armor.stealth_disadvantage ? "Помеха" : "" },
+    { label: "Слот", value: slotNames[slot] || slot },
+    { label: "Настройка", value: attunement?.source_text || attunement?.raw ||
+      (typeof required === "boolean" ? (required ? "Да" : "Нет") : formatItemValue(attunement)) },
+    { label: "Вес", value: weight },
+    { label: "Стоимость", value: price },
+  ].filter(item => item.value != null && item.value !== "" && item.value !== "—");
+  const extra = (entry.info_panels || []).filter(panel => panel?.value && !facts.some(item =>
+    item.label === panel.label && String(item.value) === String(panel.value)));
+  const properties = (Array.isArray(data.properties) ? data.properties : []).filter(item =>
+    item && item !== `Цена источника: ${price}` && item !== `Настройка: ${data.attunement}`);
+  const meta = [data.ui_category, data.display_group, price, weight].filter(Boolean).join(" • ");
+  const paragraphs = [];
+  // Join inline links and punctuation before deduplication: repeated punctuation is meaningful.
+  for (const parts of [[entry.summary], entry.body, entry.full_description]) {
+    const lines = [];
+    let afterHeading = false;
+    for (const value of parts) {
+      const text = String(value || "").trim();
+      if (!text || text === meta || text === entry.subtitle) continue;
+      const previous = lines.at(-1);
+      const tight = /^[.,;:!?%)»]/.test(text) || /[(«]$/.test(previous || "");
+      const continues = previous && !/[.!?:;…]$/.test(previous) && /^[а-яёa-z(]/.test(text);
+      if (previous && (tight || continues || afterHeading)) {
+        lines[lines.length - 1] += (tight ? "" : " ") + text;
+      } else {
+        lines.push(text);
+      }
+      afterHeading = text === "." && previous && previous.length < 60;
+    }
+    for (const line of lines) {
+      if (!paragraphs.includes(line)) paragraphs.push(line);
+    }
+  }
+  if (paragraphs.length > 1 && paragraphs[0] === entry.summary && paragraphs[1].startsWith(entry.summary)) paragraphs.shift();
+  return `<section class="bestiari-ref-item-sheet">
+    ${renderBestiariInfoGrid([...facts, ...extra], "bestiari-ref-item-info-grid")}
+    ${paragraphs.length ? `<div class="bestiari-ref-description-flow">${paragraphs.map(text => `<p>${escapeHtml(text)}</p>`).join("")}</div>` : ""}
+    ${renderNamedList("Свойства", properties.map(item => typeof item === "string" ? item : { name: item.name || item.title || item.label || "Свойство", text: item.text }))}
+  </section>`;
 }
 
 function getClassArray(value) {
@@ -3168,10 +3474,6 @@ function getClassStableKey(value, fallback = "class-section") {
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
   return key || fallback;
-}
-
-function renderClassFallbackNote(text) {
-  return `<div class="bestiari-ref-class-subclass-warning">${escapeHtml(text)}</div>`;
 }
 
 function normalizeClassTable(table = {}, index = 0) {
@@ -3285,7 +3587,9 @@ function splitClassProgressionTables(data = {}) {
 function renderClassTableCard(table, index = 0, options = {}) {
   const label = options.label || "таблица";
   const primaryClass = options.primary || index === 0 ? "is-primary" : "";
-  const meta = [table.meta, options.note].filter(Boolean).join(" · ");
+  const meta = [table.meta, options.note]
+    .filter(value => value && !/^[a-z]+(?:_[a-z]+)+$/.test(value))
+    .join(" · ");
 
   return `
     <article class="bestiari-ref-class-table-card ${primaryClass}" data-class-table-card="${escapeHtml(table.key || String(index))}">
@@ -3299,7 +3603,7 @@ function renderClassTableCard(table, index = 0, options = {}) {
           <button class="bestiari-ref-class-table-fullscreen-btn" type="button" data-class-table-fullscreen="1" aria-label="Открыть таблицу во весь экран">⛶</button>
         </div>
       </div>
-      <div class="bestiari-ref-class-table-scroll">
+      <div class="bestiari-ref-class-table-scroll" tabindex="0" role="region" aria-label="${escapeHtml(table.title || label)}">
         <table class="bestiari-ref-class-table">
           <thead>
             <tr>${table.headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr>
@@ -3347,50 +3651,24 @@ function renderClassTableTabbedBlock(tables = [], options = {}) {
   `;
 }
 
-function renderClassProgression(data = {}) {
-  const { main, additional, all } = splitClassProgressionTables(data);
+function renderClassProgression({ main, all }) {
 
-  if (!all.length) {
-    return renderBestiariDrawer(
-      "Прогрессия класса",
-      renderClassFallbackNote("Таблицы прогрессии пока не найдены в class_data. Raw сохранён, нужен отдельный clean-pass по классам."),
-      {
-        icon: "▦",
-        meta: "нет таблиц",
-        open: false,
-        className: "bestiari-ref-class-progression-drawer",
-      }
-    );
-  }
-
+  if (!all.length) return "";
   const content = `
-    ${additional.length ? `<div class="bestiari-ref-class-table-hint">Показана основная таблица прогрессии класса. Ещё ${escapeHtml(String(additional.length))} вспомогательных таблиц вынесено ниже в отдельный свернутый блок, чтобы не превращать класс в простыню.</div>` : ""}
     ${renderClassTableTabbedBlock(main, { label: "прогрессия", primary: true, rootClass: "bestiari-ref-class-main-progression" })}
   `;
 
-  return renderBestiariDrawer("Прогрессия класса", content, {
-    icon: "▦",
-    meta: additional.length ? `1 + ${additional.length}` : "1",
-    open: true,
-    className: "bestiari-ref-class-progression-drawer",
-  });
+  return content;
 }
 
-function renderClassAdditionalTables(data = {}) {
-  const { additional } = splitClassProgressionTables(data);
+function renderClassAdditionalTables({ additional }) {
   if (!additional.length) return "";
 
   const content = `
-    <div class="bestiari-ref-class-table-hint">Это не основная прогрессия класса, а таблицы из особенностей, опциональных правил, подклассов, случайных эффектов или списков заклинаний. Они сохранены, но по умолчанию свернуты.</div>
     ${renderClassTableTabbedBlock(additional, { label: "доп. таблица", rootClass: "bestiari-ref-class-extra-tables" })}
   `;
 
-  return renderBestiariDrawer("Дополнительные таблицы класса", content, {
-    icon: "▥",
-    meta: String(additional.length),
-    open: false,
-    className: "bestiari-ref-class-extra-tables-drawer",
-  });
+  return content;
 }
 
 function normalizeClassFeature(feature = {}, fallbackIndex = 0) {
@@ -3409,13 +3687,40 @@ function normalizeClassFeature(feature = {}, fallbackIndex = 0) {
     ""
   );
 
-  return { name, level, text };
+  const lines = Array.isArray(feature.paragraphs) ? feature.paragraphs.filter(p => typeof p === "string" && p.trim()) : [];
+  const compact = value => value.replace(/\s+/g," ").trim();
+  const paragraphs = !text || compact(lines.join(" ")) === compact(text) ? lines : [];
+  return { name, level, text, paragraphs };
+}
+
+function renderAbilityBody(feature) {
+  const lines = feature.paragraphs?.length ? feature.paragraphs : [feature.text || "Описание отсутствует в справочнике."];
+  const cells = line => line.split("|").map(value => value.trim());
+  const html = [];
+  for (let i = 0; i < lines.length;) {
+    const header = cells(lines[i]);
+    let end = i + 1;
+    if (header.length > 1 && header.every(Boolean) && !/^\d/.test(header[0])) {
+      while (end < lines.length && cells(lines[end]).length === header.length) end++;
+    }
+    if (end === i + 1) {
+      html.push(`<p>${escapeHtml(lines[i++])}</p>`);
+      continue;
+    }
+    const rows = lines.slice(i+1,end).map(cells);
+    html.push(`<div class="ability-table" tabindex="0"><table>
+      <thead><tr>${header.map(h => `<th scope="col">${escapeHtml(h)}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map(row => `<tr>${row.map(value => `<td>${escapeHtml(value)}</td>`).join("")}</tr>`).join("")}</tbody>
+    </table></div>`);
+    i = end;
+  }
+  return html.join("");
 }
 
 function renderClassFeatureCards(features = [], limit = null) {
   const safeFeatures = getClassArray(features)
     .map((feature, index) => normalizeClassFeature(feature, index))
-    .filter((feature) => feature.name || feature.text);
+    .filter((feature) => feature.name || feature.text || feature.paragraphs?.length);
 
   const sliced = limit ? safeFeatures.slice(0, limit) : safeFeatures;
   if (!sliced.length) return "";
@@ -3423,13 +3728,10 @@ function renderClassFeatureCards(features = [], limit = null) {
   return `
     <div class="bestiari-ref-class-feature-grid">
       ${sliced.map((feature) => `
-        <article class="bestiari-ref-class-feature-card">
-          <div class="bestiari-ref-class-feature-head">
-            <strong>${escapeHtml(feature.name || "Особенность")}</strong>
-            <span>${escapeHtml(feature.level || "—")}</span>
-          </div>
-          ${feature.text ? `<p>${escapeHtml(feature.text)}</p>` : ""}
-        </article>
+        <details class="class-ability">
+          <summary>${feature.level && feature.level !== "—" ? `<span>${escapeHtml(feature.level)}</span> ` : ""}${escapeHtml(feature.name ? feature.name[0].toLocaleUpperCase("ru") + feature.name.slice(1) : "Особенность")}</summary>
+          ${renderAbilityBody(feature)}
+        </details>
       `).join("")}
     </div>
   `;
@@ -3481,7 +3783,7 @@ function getSubclassGroup(subclass = {}) {
   if (/official|player'?s handbook|player’s handbook|\bphb\b|xanathar|xgte|tasha|tcoe|scag|dmg|mordenkainen|fizban|van richten|strixhaven|spelljammer|planescape|eberron|ravnica|theros|dragonlance|официальн/.test(haystack)) return "Официальные";
 
   const explicit = rawLabels.find((label) => !/^(class|subclass|подкласс|подклассы|dnd\.su|dndsu|d&d|5e|класс)$/i.test(label));
-  return explicit || "Без группы / clean-pass";
+  return explicit || "Без группы";
 }
 
 function getSubclassSummary(subclass = {}) {
@@ -3504,18 +3806,7 @@ function renderClassSubclasses(entry = {}) {
   const data = entry.class_data || {};
   const subclasses = getClassArray(data.subclasses_round1 || data.subclasses || entry.subclasses);
 
-  if (!subclasses.length) {
-    return renderBestiariDrawer(
-      "Подклассы",
-      renderClassFallbackNote("Подклассы пока не вынесены в class_data. Если в raw они есть — нужен следующий enrichment/cleanup-pass."),
-      {
-        icon: "◇",
-        meta: "0",
-        open: false,
-        className: "bestiari-ref-class-subclasses-drawer",
-      }
-    );
-  }
+  if (!subclasses.length) return "";
 
   const grouped = new Map();
   subclasses.forEach((subclass, index) => {
@@ -3528,41 +3819,23 @@ function renderClassSubclasses(entry = {}) {
   const groups = Array.from(grouped.values());
   const content = `
     <div class="bestiari-ref-class-subclasses" data-class-subclasses-root="1">
-      <div class="bestiari-ref-class-subclass-group-tabs">
-        ${groups.map((group, index) => `
-          <button class="${index === 0 ? "is-active" : ""}" type="button" data-class-subclass-group="${escapeHtml(group.key)}">
-            ${escapeHtml(group.title)} <span>${escapeHtml(String(group.items.length))}</span>
-          </button>
-        `).join("")}
-      </div>
-
+      <select aria-label="Выбрать подкласс" data-subclass-picker>
+        ${groups.map(group => `<optgroup label="${escapeHtml(group.title)}">
+          ${group.items.map(({subclass,index}) => `<option value="${index}">${escapeHtml(getSubclassName(subclass,index))}</option>`).join("")}
+        </optgroup>`).join("")}
+      </select>
       ${groups.map((group, groupIndex) => `
-        <section class="bestiari-ref-class-subclass-panel ${groupIndex === 0 ? "is-active" : ""}" data-class-subclass-panel="${escapeHtml(group.key)}">
-          <div class="bestiari-ref-class-subclass-rail">
-            ${group.items.map(({ subclass, index }, itemIndex) => `
-              <button class="${itemIndex === 0 ? "is-active" : ""}" type="button" data-class-subclass-chip="${escapeHtml(group.key)}" data-class-subclass-index="${escapeHtml(String(index))}">
-                ${escapeHtml(getSubclassName(subclass, index))}
-                ${getClassText(subclass.level || subclass.available_at || subclass.required_level) ? `<small>${escapeHtml(getClassText(subclass.level || subclass.available_at || subclass.required_level))}</small>` : ""}
-              </button>
-            `).join("")}
-          </div>
-
+        <section>
           ${group.items.map(({ subclass, index }, itemIndex) => {
-            const name = getSubclassName(subclass, index);
+
             const summary = getSubclassSummary(subclass);
             const features = getSubclassFeatures(subclass);
             const level = getClassText(subclass.level || subclass.available_at || subclass.required_level || subclass.source || "");
             return `
-              <article class="bestiari-ref-class-subclass-detail ${itemIndex === 0 ? "is-active" : ""}" data-class-subclass-detail="${escapeHtml(group.key)}" data-class-subclass-index="${escapeHtml(String(index))}">
-                <div class="bestiari-ref-class-subclass-hero">
-                  <div>
-                    <span>подкласс</span>
-                    <h4>${escapeHtml(name)}</h4>
-                  </div>
-                  ${level ? `<small>${escapeHtml(level)}</small>` : ""}
-                </div>
+              <article class="subclass-reading" ${groupIndex || itemIndex ? "hidden" : ""} data-class-subclass-detail="${escapeHtml(group.key)}" data-class-subclass-index="${escapeHtml(String(index))}">
+                ${level ? `<small>${escapeHtml(level)}</small>` : ""}
                 ${summary ? `<p class="bestiari-ref-summary-text">${escapeHtml(summary)}</p>` : ""}
-                ${renderClassFeatureCards(features, 12) || renderClassFallbackNote("Для этого подкласса пока нет вынесенных особенностей. Проверь raw/описание источника.")}
+                ${renderClassFeatureCards(features)}
               </article>
             `;
           }).join("")}
@@ -3571,49 +3844,140 @@ function renderClassSubclasses(entry = {}) {
     </div>
   `;
 
-  return renderBestiariDrawer("Подклассы", content, {
-    icon: "◇",
-    meta: String(subclasses.length),
-    open: true,
-    className: "bestiari-ref-class-subclasses-drawer",
-  });
+  return content;
 }
 
 function renderClassFeatures(data = {}) {
   const features = getClassArray(data.features_round1 || data.features || data.class_features);
-  const content = renderClassFeatureCards(features, 18) || renderClassFallbackNote("Особенности класса пока не структурированы. Raw сохранён; нужен clean-pass по features_round1.");
+  if (!features.length) return "";
+  const content = renderClassFeatureCards(features);
 
-  return renderBestiariDrawer("Особенности класса", content, {
-    icon: "✦",
-    meta: String(features.length || 0),
-    open: Boolean(features.length),
-    className: "bestiari-ref-class-features-drawer",
+  return content;
+}
+
+function subclassGains(selected, level) {
+  const gains = [];
+  for (const feature of getSubclassFeatures(selected)) {
+    const lines = feature.paragraphs;
+    if (Array.isArray(lines) && /^уровень[^|]*\|\s*заклинания\s*$/i.test(lines[0])) {
+      const row = lines.slice(1).find(line => Number(String(line).split("|")[0]) === level);
+      if (row) {
+        const previous = gains.at(-1);
+        const intro = previous?.name && feature.name?.toLowerCase().startsWith(previous.name.toLowerCase()+" ") &&
+          /на указанных уровнях/i.test(previous.text) ? gains.pop().text : "";
+        gains.push({ name:feature.name, level, spells:row.slice(row.indexOf("|")+1).trim(), intro });
+      }
+    } else if (Number(feature.level) === level) gains.push(feature);
+  }
+  return gains;
+}
+
+function renderSubclassGains(traits) {
+  return traits.map(trait => {
+    if (!trait.spells) return renderClassFeatureCards([trait]);
+    return `<div class="gain-name"><strong>${escapeHtml(trait.name)}</strong>
+      <p>${escapeHtml(trait.spells)}</p>
+      ${trait.intro ? `<details><summary>Как это работает</summary><p>${escapeHtml(trait.intro)}</p></details>` : ""}
+    </div>`;
+  }).join("");
+}
+
+function renderLevelGuide(data, main) {
+  const table = data.progression_tables_round1?.[main?.sourceIndex] || data.main_progression_table;
+  const headers = table?.headers || [];
+  const skills = headers.indexOf("Умения");
+  if (skills < 0 || !Array.isArray(table.rows)) return "";
+  const rows = table.rows.filter(r => /^\+\d+$/.test(r[1]) && Number(r[0]) > 0);
+  if (!rows.length) return "";
+  const slotStart = headers.indexOf("Ячейки заклинаний");
+  const slots = slotStart >= 0 && table.rows[0][1] === "2" ? table.rows[0] : [];
+  const key = name => String(name).toLowerCase().replace(/ё/g,"е").trim();
+  const features = new Map(getClassArray(data.features_round1).filter(f => f?.name).map(f => [key(f.name),f]));
+  const names = row => {
+    const parts = String(row[skills] || "").split(/,\s*(?![^()]*\))/).map(n => n.trim()).filter(n => n && !/^[-–—]$/.test(n));
+    const result = [];
+    for (let i=0; i<parts.length;) {
+      let end = parts.length;
+      while (end > i+1 && !features.has(key(parts.slice(i,end).join(", ")))) end--;
+      result.push(parts.slice(i,end).join(", "));
+      i = end;
+    }
+    return result;
+  };
+  const blank = value => !value || /^[-–—]$/.test(String(value).trim());
+  const levels = rows.map(row => {
+    const gains = names(row);
+    for (const [label,feature] of features) {
+      if (Number(feature.level) !== Number(row[0]) || !/опциональн/i.test(feature.text?.slice(0,90))) continue;
+      const merged = gains.findIndex(n => key(n).endsWith(" "+label));
+      if (merged >= 0) gains.splice(merged,1,gains[merged].slice(0,-label.length).trim(),feature.name);
+    }
+    return gains;
   });
+  const seen = new Set();
+  const pages = rows.map((row,index) => {
+    const prev = rows[index-1];
+    const gains = levels[index];
+    const rewards = gains.map(name => {
+      const id = key(name).replace(/\s*\(.*\)$/, "");
+      const match = features.get(id);
+      const text = match?.text || "";
+      const option = /опциональн|необязательн/i.test(text.slice(0,90));
+      const choice = /выберите|вы выбираете|вы должны выбрать|можете повысить значение одной|вы даёте клятву/i.test(text.slice(0,320));
+      const subclass = /^умени[ея] /i.test(name) && !match;
+      const repeat = seen.has(id);
+      seen.add(id);
+      const kind = option && /заменяющ/i.test(text.slice(0,130)) ? "Вместо другого умения" : option ? "Опционально" : subclass ? "От подкласса" : choice ? "На выбор" :
+        repeat || /^улучшени/i.test(name) ? "Развитие умения" : "От класса";
+      const title = `<small class="gain-kind">${kind}</small>${escapeHtml(name)}`;
+      if (!text) return `<div class="gain-name" ${subclass ? "data-path-placeholder" : ""}>${title}</div>`;
+      return `<details><summary>${title}</summary>${renderAbilityBody(normalizeClassFeature(match))}</details>`;
+    });
+    const stats = [];
+    row.forEach((value,i) => {
+      if (!i || i === skills || blank(value)) return;
+      const label = slots.length && i >= slotStart ? `Ячейки ${slots[i-slotStart]}-го круга` : headers[i]?.replace(/\s+[а-яА-Я]{2}$/, "");
+      if (!label) return;
+      const old = prev?.[i];
+      const change = !blank(old) && old !== value ? escapeHtml(old)+" → " : "";
+      stats.push(`<div><span>${escapeHtml(label)}</span><b>${change}${escapeHtml(value)}</b></div>`);
+    });
+    return `<section data-level-panel="${index}" data-class-level="${Number(row[0])}" ${index ? "hidden" : ""}>
+      <h4>Умения класса · ${escapeHtml(row[0])} ур.</h4>
+      ${rewards.join("") || "<p>Новые умения в таблице не указаны.</p>"}
+      <div data-path-rewards></div>
+      <h4>Показатели на этом уровне</h4><div class="level-stats">${stats.join("")}</div>
+      ${rows[index+1] ? `<button type="button" class="level-path" data-next-level="${index+1}">Далее · ${escapeHtml(rows[index+1][0])} ур. — ${escapeHtml(levels[index+1].join(", ") || "Показатели класса")} →</button>` : ""}
+    </section>`;
+  });
+  return `<div class="level-guide"><label>Уровень класса
+    <select data-level-choice>${rows.map((r,i) => `<option value="${i}">${escapeHtml(r[0])} уровень</option>`).join("")}</select>
+    </label><div data-path-slot></div>${pages.join("")}</div>`;
 }
 
 function renderClassSection(entry) {
   const data = entry.class_data;
   if (!data) return "";
 
-  const content = `
-    ${renderBestiariInfoGrid([
-      { label: "Кость хитов", value: data.hit_die || "—" },
-      { label: "EN", value: data.en_name || "—" },
-      { label: "Источник", value: (data.source_tags || []).join(", ") || entry.source || "—" },
-      { label: "Подклассов", value: String((data.subclasses_round1 || []).length || "—") },
-    ], "bestiari-ref-class-info-grid")}
-    ${renderClassProgression(data)}
-    ${renderClassAdditionalTables(data)}
-    ${renderClassSubclasses(entry)}
-    ${renderClassFeatures(data)}
-  `;
+  const tables = splitClassProgressionTables(data);
+  return renderGuideTabs("Разделы класса", [
+    ["По уровням", renderLevelGuide(data,tables.main[0])],
+    ["Обзор", renderInfoPanels(entry) + renderFullDescription(entry)],
+    ["Подклассы", renderClassSubclasses(entry)],
+    ["Умения", renderClassFeatures(data)],
+    ["Весь класс", renderClassProgression(tables)],
+    ["Таблицы", renderClassAdditionalTables(tables)],
+  ]);
+}
 
-  return renderBestiariDrawer("Параметры класса", content, {
-    icon: "⚔",
-    meta: data.hit_die || "class",
-    open: true,
-    className: "bestiari-ref-class-section-drawer"
-  });
+function renderGuideTabs(label, pages) {
+  const sections = pages.filter(([,html]) => html?.trim());
+  return `<div class="class-guide">
+    <div class="class-switch" role="group" aria-label="${escapeHtml(label)}">
+      ${sections.map(([label],i) => `<button type="button" aria-pressed="${i===0}" data-class-page="${i}">${label}</button>`).join("")}
+    </div>
+    ${sections.map(([,html],i) => `<div data-class-content="${i}" ${i ? "hidden" : ""}>${html}</div>`).join("")}
+  </div>`;
 }
 
 function renderRaceTraitCards(traits = [], limit = null) {
@@ -3749,7 +4113,7 @@ function getRaceVariantDetail(variant = {}, options = {}) {
 
   return {
     title,
-    text: "Этот вариант найден в источнике как разновидность/подраса, но отдельный текст варианта пока не вынесен в структурированное поле. Полное описание сохранено в общей карточке расы; для финального LSS-pass нужно будет ещё разнести особенности вариантов по отдельным блокам.",
+    text: "Отдельного описания этой разновидности пока нет.",
     source: groupTitle,
     found: false,
   };
@@ -3772,10 +4136,9 @@ function renderRaceVariantCards(variants = [], options = {}) {
               <span class="bestiari-ref-race-variant-mark">${escapeHtml(icon)}</span>
               <span class="bestiari-ref-race-variant-main">
                 <span class="bestiari-ref-race-variant-title">${escapeHtml(variant.title)}</span>
-                ${variant.group_title ? `<small>${escapeHtml(variant.group_title)}</small>` : ""}
-                ${variant.text ? `<p>${escapeHtml(variant.text)}</p>` : ""}
-                <em>${detail.found ? "Нажми, чтобы раскрыть описание" : "Нажми, чтобы показать заметку"}</em>
+                ${variant.group_title && variant.group_title !== "Разновидности" ? `<small>${escapeHtml(variant.group_title)}</small>` : ""}
               </span>
+              <span class="variant-sign" aria-hidden="true"></span>
             </button>
             <div class="bestiari-ref-race-variant-detail" data-race-variant-detail hidden>
               ${detail.title && detail.title !== variant.title ? `<strong>${escapeHtml(detail.title)}</strong>` : ""}
@@ -3832,28 +4195,14 @@ function renderRaceSpellRefs(data = {}) {
 }
 
 
-function renderRaceLoreDrawer(entry = {}) {
+function renderRaceLore(entry = {}) {
   const body = getClassArray(entry.body || []).filter(Boolean);
   const full = getClassArray(entry.full_description || entry.fullDescription || []).filter(Boolean);
-  const paragraphs = [...body.slice(1), ...full]
-    .map((item) => getClassText(item, ""))
-    .filter(Boolean)
-    .slice(0, 32);
-
+  const paragraphs = [...new Set([...body,...full].map(item => getClassText(item,"")).filter(text => text && text !== entry.summary))];
   if (!paragraphs.length) return "";
-
-  return renderBestiariDrawer(
-    "Полный лор / текст источника",
-    `<div class="bestiari-ref-description-flow bestiari-ref-race-lore-flow">
-      ${paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join("")}
-    </div>`,
-    {
-      icon: "✥",
-      meta: `${paragraphs.length} блоков`,
-      open: false,
-      className: "bestiari-ref-race-lore-drawer",
-    }
-  );
+  return `<div class="bestiari-ref-description-flow bestiari-ref-race-lore-flow">
+    ${paragraphs.map(text => `<p>${escapeHtml(text)}</p>`).join("")}
+  </div>`;
 }
 
 function renderRaceVariantTraitReview(data = {}) {
@@ -3863,11 +4212,11 @@ function renderRaceVariantTraitReview(data = {}) {
   if (!traits.length) return "";
 
   const content = `
-    <div class="bestiari-ref-class-table-hint">Эти особенности уже отделены от базовой расы, но ещё не все безопасно привязаны к конкретной разновидности. Для игрока по умолчанию они свернуты, чтобы не смешивать базу и подрасы.</div>
-    ${renderRaceTraitCards(traits, 24)}
+    <p class="muted">Проверьте по источнику, к какой подрасе относится каждая черта.</p>
+    ${renderRaceTraitCards(traits)}
   `;
 
-  return renderBestiariDrawer("Особенности разновидностей / review", content, {
+  return renderBestiariDrawer("Черты для сверки", content, {
     icon: "◇",
     meta: String(traits.length),
     open: false,
@@ -3881,109 +4230,43 @@ function renderRaceSection(entry) {
 
   const allTraits = getClassArray(data.traits_round2 || data.traits_round1 || []);
   const baseTraitsRaw = getClassArray(data.base_traits_round2 || data.base_traits || []);
-  const traits = baseTraitsRaw.length ? baseTraitsRaw : allTraits;
   const variants = getClassArray(data.variants_round2 || data.variant_refs_round2 || []);
   const { mechanical, lore } = splitRaceVariants(variants);
-  const lss = data.lss_ready || {};
-  const spellCount = getClassArray(data.spell_refs_round2 || data.spell_refs_round1 || []).length;
-  const tableCount = getClassArray(data.tables_round2 || data.tables || []).length;
-  const variantTraitCount = getClassArray(data.variant_traits_round2 || []).length + getClassArray(data.variant_traits_unassigned_round2 || []).length;
-
-  const lssCore = [
-    lss.ability_score_increase?.display || lss.ability_score_increase?.text || "",
-    lss.size?.display || lss.size?.text || "",
-    lss.speed?.display || lss.speed?.text || "",
-    lss.darkvision?.display || lss.darkvision?.text || "",
-    lss.languages?.display || lss.languages?.text || "",
-  ].filter(Boolean);
-
-  const content = `
-    <div class="bestiari-ref-race-compact-note">
-      <strong>Короткая карточка</strong>
-      <span>По умолчанию показаны только базовые правила расы. Лор, таблицы, заклинания и спорные особенности разновидностей свернуты ниже.</span>
-    </div>
-
-    ${renderBestiariInfoGrid([
-      { label: "База", value: `${traits.length || 0} особенностей` },
-      { label: "Разновидности", value: String(mechanical.length || 0) },
-      { label: "Лор-варианты", value: String(lore.length || 0) },
-      { label: "Дополнительно", value: [spellCount ? `${spellCount} закл.` : "", tableCount ? `${tableCount} табл.` : ""].filter(Boolean).join(" · ") || "—" },
-    ], "bestiari-ref-race-info-grid bestiari-ref-race-info-grid-compact")}
-
-    ${lssCore.length ? `<div class="bestiari-ref-race-lss-note"><strong>LSS-ready:</strong><span>${escapeHtml(lssCore.join(" · "))}</span></div>` : ""}
-
-    ${traits.length ? renderBestiariDrawer("Базовые особенности расы", renderRaceTraitCards(traits, 12), {
-      icon: "✦",
-      meta: String(traits.length),
-      open: true,
-      className: "bestiari-ref-race-traits-drawer is-base-traits",
-    }) : ""}
-
-    ${mechanical.length ? renderBestiariDrawer("Разновидности / подрасы", renderRaceVariantCards(mechanical, { icon: "◇", entry, data }), {
-      icon: "◇",
-      meta: String(mechanical.length),
-      open: true,
-      className: "bestiari-ref-race-variants-drawer",
-    }) : ""}
-
-    ${lore.length ? renderBestiariDrawer("Этносы / лорные варианты", renderRaceVariantCards(lore, { icon: "◎", lore: true, entry, data }), {
-      icon: "◎",
-      meta: String(lore.length),
-      open: false,
-      className: "bestiari-ref-race-lore-variants-drawer",
-    }) : ""}
-
-    ${variantTraitCount ? renderRaceVariantTraitReview(data) : ""}
-    ${renderRaceLoreDrawer(entry)}
-    ${renderRaceSpellRefs(data)}
-    ${renderRaceTables(data)}
-  `;
-
-  return renderBestiariDrawer("Параметры расы", content, {
-    icon: "◎",
-    meta: variants.length ? `${traits.length} + ${variants.length}` : String(traits.length || "race"),
-    open: true,
-    className: "bestiari-ref-race-section-drawer is-condensed-race-card",
-  });
+  const separated = Array.isArray(data.base_traits_round2) || Array.isArray(data.base_traits);
+  const traits = separated ? baseTraitsRaw : allTraits;
+  const review = renderRaceVariantTraitReview(data);
+  const variantsHtml = renderRaceVariantCards(mechanical, { entry, data });
+  const culture = renderRaceVariantCards(lore, { icon:"◎", lore:true, entry, data });
+  return renderGuideTabs("Разделы расы", [
+    ["Обзор", renderInfoPanels(entry)],
+    ["Подрасы", variantsHtml + review],
+    ["Черты", traits.length ? `<h4>${separated ? "Общие черты расы" : "Черты из источника"}</h4>${renderRaceTraitCards(traits)}` : ""],
+    ["Лор", culture + renderRaceLore(entry)],
+    ["Справка", renderRaceSpellRefs(data) + renderRaceTables(data)],
+  ]);
 }
 
-
-function getBackgroundList(value) {
-  return getClassArray(value).map((item) => getClassText(item, "")).filter(Boolean);
+function backgroundField(fields, key) {
+    const raw = getClassText(fields[`${key}_raw`], "").replace(/\s+([,.;)])/g, "$1");
+    const fallback = getClassArray(fields[`${key}_guess`]).map(item => getClassText(item, "")).filter(Boolean);
+    return raw || fallback.join(", ");
 }
 
-function renderBackgroundValueCard(label, value, options = {}) {
-  const list = Array.isArray(value) ? value.filter(Boolean) : getBackgroundList(value);
-  const raw = !Array.isArray(value) ? getClassText(value, "") : "";
-  if (!list.length && !raw) return "";
-  const content = list.length
-    ? `<div class="bestiari-ref-background-chip-list">${list.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>`
-    : `<p>${escapeHtml(raw)}</p>`;
-  return `
-    <article class="bestiari-ref-background-field-card ${options.wide ? "is-wide" : ""}">
-      <strong>${escapeHtml(label)}</strong>
-      ${content}
-    </article>
-  `;
-}
-
-function renderBackgroundFields(data = {}) {
+function renderBackgroundFields(data = {}, equipment = false) {
   const fields = data.fields || {};
-  const skillGuess = getClassArray(fields.skill_proficiencies_guess || []);
-  const toolGuess = getClassArray(fields.tool_proficiencies_guess || []);
-  const languageGuess = getClassArray(fields.languages_guess || []);
-  const equipmentGuess = getClassArray(fields.equipment_guess || []);
-  const equipmentRaw = getClassText(fields.equipment_raw || "", "");
-
   const cards = [
-    renderBackgroundValueCard("Навыки", skillGuess.length ? skillGuess : fields.skill_proficiencies_raw),
-    renderBackgroundValueCard("Инструменты", toolGuess.length ? toolGuess : fields.tool_proficiencies_raw),
-    renderBackgroundValueCard("Языки", languageGuess.length ? languageGuess : fields.languages_raw),
-    renderBackgroundValueCard("Снаряжение", equipmentGuess.length ? equipmentGuess : equipmentRaw, { wide: true }),
-  ].filter(Boolean);
-
-  if (!cards.length) return "";
-  return `<div class="bestiari-ref-background-field-grid">${cards.join("")}</div>`;
+    ["skill_proficiencies", "Навыки"],
+    ["tool_proficiencies", "Инструменты"],
+    ["languages", "Языки"],
+    ["equipment", "Снаряжение"],
+  ].filter(([key]) => (key === "equipment") === equipment).map(([key, label]) => {
+    const text = backgroundField(fields, key);
+    if (!text) return "";
+    return `<article class="bestiari-ref-background-field-card ${key === "equipment" ? "is-wide" : ""}">
+      <strong>${label}</strong><p>${escapeHtml(text)}</p>
+    </article>`;
+  }).join("");
+  return cards ? `<div class="bestiari-ref-background-field-grid">${cards}</div>` : "";
 }
 
 function renderBackgroundFeature(data = {}) {
@@ -3992,14 +4275,14 @@ function renderBackgroundFeature(data = {}) {
   const text = getClassText(feature.text || "", "");
   if (!name && !text) return "";
 
+  const heading = name === name.toUpperCase() ? name.charAt(0) + name.slice(1).toLowerCase() : name;
   return renderBestiariDrawer(
-    name ? `Умение: ${name}` : "Умение предыстории",
+    heading || "Умение предыстории",
     `<div class="bestiari-ref-background-feature">
       ${text ? `<p>${escapeHtml(text)}</p>` : `<p class="muted">Текст умения сохранён в полном источнике, но не был уверенно выделен.</p>`}
     </div>`,
     {
       icon: "✦",
-      meta: "feature",
       open: true,
       className: "bestiari-ref-background-feature-drawer",
     }
@@ -4019,7 +4302,7 @@ function renderBackgroundVariants(data = {}) {
       `).join("")}
     </div>
   `;
-  return renderBestiariDrawer("Варианты / разновидности", content, {
+  return renderBestiariDrawer("Варианты предыстории", content, {
     icon: "◇",
     meta: String(variants.length),
     open: false,
@@ -4039,7 +4322,7 @@ function renderBackgroundTablesBlock(title, tables, options = {}) {
 
   return renderBestiariDrawer(
     title,
-    `<div class="bestiari-ref-class-table-hint">${escapeHtml(options.hint || "Таблицы сохранены из источника и свернуты, чтобы карточка не превращалась в простыню.")}</div>${renderClassTableTabbedBlock(normalized, { label: "таблица", rootClass: "bestiari-ref-background-tables" })}`,
+    renderClassTableTabbedBlock(normalized, { label: "таблица", rootClass: "bestiari-ref-background-tables" }),
     {
       icon: options.icon || "▥",
       meta: String(normalized.length),
@@ -4049,122 +4332,111 @@ function renderBackgroundTablesBlock(title, tables, options = {}) {
   );
 }
 
-function renderBackgroundFullTextDrawer(entry = {}) {
-  const lines = getClassArray(entry.full_description || entry.fullDescription || [])
-    .map((line) => getClassText(line, ""))
-    .filter(Boolean)
-    .slice(0, 28);
+function renderBackgroundText(entry = {}) {
+  const full = normalizeTextBlock(entry.full_description || entry.fullDescription);
+  const lines = [...new Set([...normalizeTextBlock(entry.summary), ...normalizeTextBlock(entry.body), ...full])]
+    .filter(line => !full.some(paragraph => paragraph.length > line.length && paragraph.startsWith(line)));
   if (!lines.length) return "";
-  return renderBestiariDrawer(
-    "Полный текст источника",
-    `<div class="bestiari-ref-description-flow bestiari-ref-background-full-flow">${lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("")}</div>`,
-    {
-      icon: "✥",
-      meta: `${lines.length} блоков`,
-      open: false,
-      className: "bestiari-ref-background-full-drawer",
-    }
-  );
+  return `<div class="bestiari-ref-description-flow bestiari-ref-background-full-flow">${lines.map(line => `<p>${escapeHtml(line)}</p>`).join("")}</div>`;
 }
 
 function renderBackgroundSection(entry) {
   const data = entry.background_data;
   if (!data) return "";
-
-  const fields = data.fields || {};
-  const feature = data.feature || {};
-  const variants = getClassArray(data.variants_round1 || []);
-  const personalityTables = getClassArray(data.personality_tables_round1 || []);
-  const optionTables = getClassArray(data.option_tables_round1 || []);
-  const otherTables = getClassArray(data.other_tables_round1 || []);
-  const flags = getClassArray(data.lss_ready?.review_flags || entry.quality?.flags || []);
-
-  const skills = getClassArray(fields.skill_proficiencies_guess || []);
-  const tools = getClassArray(fields.tool_proficiencies_guess || []);
-  const languages = getClassArray(fields.languages_guess || []);
-  const equipmentRaw = getClassText(fields.equipment_raw || "", "");
-
-  const content = `
-    <div class="bestiari-ref-background-compact-note">
-      <strong>Короткая карточка</strong>
-      <span>По умолчанию показаны только LSS-важные поля: навыки, инструменты, снаряжение и умение. Таблицы личности и полный текст свернуты ниже.</span>
-    </div>
-
-    ${renderBestiariInfoGrid([
-      { label: "Навыки", value: skills.length ? String(skills.length) : (fields.skill_proficiencies_raw ? "есть" : "—") },
-      { label: "Инструменты", value: tools.length ? String(tools.length) : (fields.tool_proficiencies_raw ? "есть" : "—") },
-      { label: "Языки", value: languages.length ? String(languages.length) : (fields.languages_raw ? "есть" : "—") },
-      { label: "Снаряжение", value: equipmentRaw ? "есть" : "—" },
-      { label: "Умение", value: feature?.name || feature?.title || "—" },
-      { label: "Таблицы", value: String(personalityTables.length + optionTables.length + otherTables.length || 0) },
-    ], "bestiari-ref-background-info-grid")}
-
-    ${renderBackgroundFields(data)}
-    ${renderBackgroundFeature(data)}
-    ${renderBackgroundVariants(data)}
-    ${renderBackgroundTablesBlock("Персонализация", personalityTables, { icon: "◇", open: false, hint: "Черты характера, идеалы, привязанности и слабости для LSS/ролеплея." })}
-    ${renderBackgroundTablesBlock("Специализация / выбор", optionTables, { icon: "▦", open: false, hint: "Таблицы вроде амплуа артиста, специализации мудреца, преступной специальности и других выборов." })}
-    ${renderBackgroundTablesBlock("Дополнительные таблицы", otherTables, { icon: "▥", open: false })}
-    ${flags.length ? renderBestiariDrawer("Проверить / clean-pass", `<div class="bestiari-ref-named-list">${flags.map((flag) => `<div><span>!</span><p>${escapeHtml(flag)}</p></div>`).join("")}</div>`, { icon: "!", meta: String(flags.length), open: false, className: "bestiari-ref-background-flags-drawer" }) : ""}
-    ${renderBackgroundFullTextDrawer(entry)}
-  `;
-
-  return renderBestiariDrawer("Параметры происхождения", content, {
-    icon: "◌",
-    meta: feature?.name || "background",
-    open: true,
-    className: "bestiari-ref-background-section-drawer",
-  });
+  const description = getClassText(data.description, "") || entry.summary || "";
+  const lead = description.split(/(?:^|\s)(?:Владение (?:навыками|инструментами)|Языки|Снаряжение)\s*:/iu, 1)[0].trim();
+  const intro = lead ? `<p class="origin-intro">${escapeHtml(lead.length > 520 ? truncateText(lead, 520) : lead)}</p>` : "";
+  const guide = renderGuideTabs("Разделы предыстории", [
+    ["Обзор", renderBackgroundFields(data) + intro + renderBackgroundFeature(data)],
+    ["Снаряжение", renderBackgroundFields(data, true)],
+    ["Варианты", renderBackgroundVariants(data) + renderBackgroundTablesBlock("Специализация", data.option_tables_round1, {open:true})],
+    ["Характер", renderBackgroundTablesBlock("Черты характера и идеалы", data.personality_tables_round1, {open:true}) + renderBackgroundTablesBlock("Дополнительные таблицы", data.other_tables_round1)],
+    ["Источник", renderInfoPanels(entry) + renderBackgroundText(entry) + renderNamedList("Проверка данных", getClassArray(data.lss_ready?.review_flags || entry.quality?.flags || []), false)],
+  ]);
+  return `<section class="background-sheet">${guide}</section>`;
 }
 
-
-function renderDeitySection(entry) {
-  const data = entry.deity_data;
-  if (!data) return "";
-
-  const listBlock = (title, items, icon = "•", options = {}) => {
-    const safe = Array.isArray(items) ? items.filter(Boolean) : [];
-    if (!safe.length) return "";
-    const localizedItems = options.localize
-      ? safe.map((item) => localizeCodexValue(item))
-      : safe;
-    return renderBestiariDrawer(
-      title,
-      `<div class="bestiari-ref-named-list">
-        ${localizedItems.map((item) => `<div><span>${escapeHtml(icon)}</span><p>${escapeHtml(item)}</p></div>`).join("")}
-      </div>`,
-      { icon, meta: String(safe.length), open: options.open === true }
-    );
+function renderLoreSheet(entry) {
+  const deity = entry.deity_data;
+  const lore = entry.lore_data;
+  const full = deity?.full_lore || {};
+  const seen = new Set();
+  const flow = values => normalizeTextBlock(values).map(line => line
+    .replace(/\s+([,.;!?)]|$)/g, "$1").replace(/\(\s+/g, "("))
+    .filter(line => {
+      if (!line || seen.has(line)) return false;
+      seen.add(line);
+      return true;
+    }).map(line => `<p>${escapeHtml(line)}</p>`).join("");
+  const drawer = (title, values) => renderBestiariDrawer(title, flow(values));
+  const links = (title, names) => {
+    const labels = [...new Set(names || [])];
+    if (!labels.length) return "";
+    const buttons = labels.map(name => {
+      const match = BESTIARI_STATE.entries.find(item => (!deity || item.category === "gods") && (item.id === name || item.title === name) && canViewCodexEntry(item));
+      if (!match) return /^(lore|god|faction|location|event)-/.test(name) ? "" : `<span>${escapeHtml(name)}</span>`;
+      return `<button type="button" data-bestiari-related="${escapeHtml(match.id)}">${escapeHtml(match.title)}</button>`;
+    }).join("");
+    return buttons ? `<section><strong>${title}</strong><div class="world-links">${buttons}</div></section>` : "";
   };
-
-  const flags = Array.isArray(data.classification_flags) ? data.classification_flags : [];
-  const technical = [
-    ...(Array.isArray(data.domains_legacy_raw) ? data.domains_legacy_raw.map((item) => `RAW домен: ${item}`) : []),
-    ...(Array.isArray(data.domains_unresolved) ? data.domains_unresolved.map((item) => `Проверить домен: ${item}`) : []),
-    ...flags.map((flag) => localizeCodexValue(flag)),
-  ];
-
-  const content = `
-    ${renderBestiariInfoGrid([
-      { label: "Имя EN", value: data.en_name || "—" },
-      { label: "Мировоззрение", value: localizeCodexValue(data.alignment_clean || data.alignment_raw) || "—" },
-      { label: "Домашний план", value: data.home_plane || "—" },
-      { label: "Символ", value: data.symbol || "—" },
-      { label: "Сеттинг", value: data.setting || "Forgotten Realms" },
-      { label: "Статус", value: localizeCodexValue(data.review_status || entry.review_status || "needs_rewrite") },
-    ])}
-    ${listBlock("Сферы влияния", data.portfolio, "✦", { open: true })}
-    ${listBlock("Прихожане", data.worshippers, "◇")}
-    ${listBlock("Домены 5e", data.domains_5e_candidate, "⚙", { localize: true })}
-    ${listBlock("Союзники", data.allies, "+")}
-    ${listBlock("Враги", data.enemies, "×")}
-    ${technical.length ? renderBestiariDrawer("Служебное / проверить", `<div class="bestiari-ref-named-list">${technical.map((item) => `<div><span>!</span><p>${escapeHtml(item)}</p></div>`).join("")}</div>`, { icon: "!", meta: String(technical.length), open: false }) : ""}
-  `;
-
-  return renderBestiariDrawer("Карточка божества", content, { open: true, icon: "✦", meta: "lore" });
+  if (lore) {
+    const overview = entry.full_description.filter(text => text.startsWith("Что это:")).map(text => text.slice(8).trim());
+    const body = entry.body.filter(line => line !== entry.summary);
+    const prefix = body.join(" ");
+    const additions = [];
+    if (prefix && overview[0]?.startsWith(prefix)) {
+      const suffix = overview[0].slice(prefix.length).trim();
+      if (suffix) additions.push(suffix);
+      overview.splice(0, 1, ...body);
+    }
+    const event = historicalEvent(entry);
+    const lead = flow(entry.summary);
+    const article = flow(overview.length ? overview : body);
+    const notes = flow(lore.player_takeaways);
+    return `<section class="lore-sheet lore-article">
+      ${event ? `<div class="realm-facts">
+        <section><h4>Причина</h4><p>${escapeHtml(event.cause)}</p></section>
+        <section><h4>Последствия</h4><p>${escapeHtml(event.result)}</p></section>
+      </div>${links("Участники",event.participants)}` : lead ? `<div class="lore-lead">${lead}</div>` : ""}
+      ${event ? renderBestiariDrawer("Обзор", lead + article, {open: BESTIARI_STATE.detailOpen}) : article ? `<section><h4>Обзор</h4>${article}</section>` : ""}
+      ${notes ? `<section class="lore-notes"><h4>Что важно игроку</h4>${notes}</section>` : ""}
+      ${BESTIARI_STATE.role === "gm" ? drawer("Идеи для мастера", lore.gm_hooks) : ""}
+      ${links("Связанные статьи", event ? entry.related.filter(id => !BESTIARI_STATE.entries.some(item =>
+        item.id === id && event.participants.includes(item.title))) : entry.related)}
+      ${drawer("Дополнения к статье", additions)}
+      ${event ? `<div class="realm-sources">Хронология · Forgotten Realms Wiki ${event.sources.map((url,i) => `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">Источник ${i+1}</a>`).join(" ")}</div>` : ""}
+    </section>`;
+  }
+  const paragraphs = normalizeTextBlock(full.paragraphs);
+  const sections = full.sections || [];
+  const intro = paragraphs.length ? paragraphs.shift() : entry.body[0] || entry.summary || "";
+  const stop = intro.length > 300 ? intro.search(/(?<=.{100})[.!?]\s+(?=[А-ЯЁA-Z])/u) : -1;
+  const lead = stop < 0 ? intro : intro.slice(0, stop + 1);
+  if (stop >= 0) paragraphs.unshift(intro.slice(stop + 1).trim());
+  const alignment = deityAlignment(deity);
+  const facts = [
+    ["Сферы влияния", deity.portfolio?.join(", ")],
+    ["Пантеон", deity.pantheon], ["Мировоззрение", alignment],
+    ["Символ", deity.symbol], ["План", deity.home_plane],
+    ["Сеттинг", deity.setting], ["Имя на английском", deity.en_name],
+  ].filter(([, value]) => value && value !== "—").map(([label, value]) => ({label, value}));
+  const review = [...(deity.domains_legacy_raw || []), ...(deity.domains_unresolved || []), ...(deity.classification_flags || []).map(localizeCodexValue)];
+  const primary = facts.filter(f => ["Пантеон","Мировоззрение","Символ","Сферы влияния"].includes(f.label));
+  return `<section class="lore-sheet deity-sheet">
+    ${renderBestiariInfoGrid(primary,"god-facts")}
+    ${flow(lead)}
+    ${deity.domains_5e_candidate?.length ? `<section><strong>Возможные домены 5e</strong>${renderTagGroup(deity.domains_5e_candidate.map(localizeCodexValue))}</section>` : ""}
+    ${links("Союзники", deity.allies)}
+    ${links("Противники", deity.enemies)}
+    ${renderBestiariDrawer("Сведения о божестве", renderBestiariInfoGrid(facts.filter(f => !primary.includes(f))))}
+    ${renderNamedList("Почитатели", deity.worshippers)}
+    ${drawer("Описание", paragraphs.length || sections.length ? paragraphs : [...entry.body, ...entry.full_description])}
+    ${sections.map(section => drawer(section.title || "Подробнее", section.paragraphs?.length ? section.paragraphs : section.text)).join("")}
+    ${drawer("Учение", full.dogma)}
+    ${drawer("Церковь и культ", full.church)}
+    ${BESTIARI_STATE.role === "gm" ? renderNamedList("Проверка данных", review) : ""}
+  </section>`;
 }
-
-
 
 function renderMonsterSupplementalSections(entry) {
   const supplemental = Array.isArray(entry?.monster_data?.supplemental_entries)
@@ -4189,7 +4461,6 @@ function renderMonsterSupplementalSections(entry) {
         `;
       }).join("")}
     </div>
-    <div class="bestiari-ref-source-hint"><span>Вынесено из боевого статблока: parser round1 сохранил текст, но это не легендарные/мифические действия.</span></div>
   `;
 
   return renderBestiariDrawer("Лор / опциональные материалы", content, {
@@ -4301,10 +4572,6 @@ function renderMonsterRawStatblockFallback(entry) {
 
   const total = buckets.reduce((sum, bucket) => sum + (bucket.lines?.length || 0), 0);
   const content = `
-    <div class="bestiari-ref-monster-raw-note">
-      <strong>Raw-first:</strong>
-      <span>Parser round1 не обязан идеально разложить сложного монстра. Этот блок показывает сохранённый сырой статблок, чтобы не потерять действия, легендарки и механику до clean-pass.</span>
-    </div>
     <div class="bestiari-ref-monster-raw-block">
       ${buckets.map((bucket) => `
         <section class="bestiari-ref-monster-raw-section">
@@ -4320,10 +4587,10 @@ function renderMonsterRawStatblockFallback(entry) {
     </div>
   `;
 
-  return renderBestiariDrawer("Сырой статблок / не терять механику", content, {
+  return renderBestiariDrawer("Исходный текст боевых правил", content, {
     icon: "☠",
     meta: `${total} строк`,
-    open: true,
+    open: !entry.statblock?.actions?.length,
     className: "bestiari-ref-monster-raw-drawer",
   });
 }
@@ -4370,9 +4637,9 @@ function renderMonsterReview(entry) {
     ${review.policy ? `<div class="bestiari-ref-source-hint"><span>${escapeHtml(review.policy)}</span></div>` : ""}
   `;
 
-  return renderBestiariDrawer("Review / raw-first", content, {
+  return renderBestiariDrawer("Проверка данных", content, {
     icon: "!",
-    meta: review.priority || "round1",
+    meta: review.needs_review ? "Нужна сверка" : "",
     open: false,
     className: "bestiari-ref-monster-review-drawer"
   });
@@ -4388,6 +4655,121 @@ function renderRelated(entry) {
 }
 
 
+function renderWorldSheet(entry) {
+  const place = entry.location_data;
+  const faction = entry.faction_data;
+  const used = new Set();
+  const key = text => String(text).replace(/[’‘]/g, "'").trim().toLowerCase();
+  const locations = [];
+  const targets = new Map();
+  for (const candidate of BESTIARI_STATE.entries) {
+    if (["locations", "factions"].includes(candidate.category) && canViewCodexEntry(candidate)) {
+      targets.set(key(candidate.title), candidate.id);
+      if (faction && candidate.location_data && normalizeTextBlock(candidate.location_data.factions).some(name => key(name) === key(entry.title))) locations.push(candidate.title);
+    }
+  }
+  const links = (label, values) => {
+    const names = [...new Set(normalizeTextBlock(values))];
+    if (!names.length) return "";
+    const rows = names.map(name => {
+      used.add(name);
+      const id = targets.get(key(name));
+      return id ? `<button type="button" data-bestiari-related="${escapeHtml(id)}">${escapeHtml(name)}</button>`
+        : `<span>${escapeHtml(name)}</span>`;
+    });
+    return `<section><strong>${label}</strong><div class="world-links">${rows.join("")}</div></section>`;
+  };
+  const ranks = faction ? entry.full_description.filter(line => line.startsWith("AL-прогрессия:")).flatMap(line => line.slice("AL-прогрессия:".length).trim().split(" | ")) : [];
+  if (place) {
+    const places = links("Связанные места", place.related_locations);
+    const factions = links("Фракции и силы", place.factions);
+    const extra = links("Другие связи", entry.related.filter(name => !used.has(name)));
+    const facts = entry.info_panels.filter(item => item && !["Статус","EN","Тип"].includes(item.label))
+      .map(item => item.label === "Сеттинг" ? {label:"Мир",value:placeWorldName(item.value)} : item);
+    const description = [...new Set([entry.summary,...entry.body].filter(Boolean))];
+    const overview = `<section class="world-sheet place-overview">
+      ${renderBestiariInfoGrid(facts)}
+      ${description.map(text => `<p>${escapeHtml(text)}</p>`).join("")}
+      ${places}${factions}${extra}
+    </section>`;
+    const list = values => {
+      const lines = [...new Set(normalizeTextBlock(values))];
+      return lines.length ? `<ul class="place-notes">${lines.map(text => `<li>${escapeHtml(text)}</li>`).join("")}</ul>` : "";
+    };
+    return renderGuideTabs("Разделы локации", [
+      ["Обзор", overview],
+      ["Угрозы", list(place.threats)],
+      ["Приключения", list(place.campaign_refs)],
+      ["Идеи для игры", list(entry.mechanics?.examples)],
+    ]);
+  }
+  const sections = `
+    ${links("Связанные места", locations)}
+    ${links("Возможные союзники", faction.relationships?.allies_possible)}
+    ${links("Противники", faction.relationships?.opposes)}
+    ${renderNamedList("Цели и методы", faction.goals)}
+    ${renderNamedList("Участники", faction.common_members)}
+    ${renderNamedList("Возможности", (entry.mechanics?.short_rules || []).filter(line =>
+      !(line.startsWith("Символика:") && entry.info_panels.some(x => x?.label === "Символ" && x.value)) &&
+      !(line.startsWith("AL ранги:") && ranks.length)), false)}
+    ${renderNamedList("Ранги Adventurers League", ranks, false)}
+  `;
+  const facts = entry.info_panels.filter(item => item && !["Статус", "EN", "Тип"].includes(item.label))
+    .map(item => faction && item.label === "Мировоззрение" ? {...item, label:"Направленность"} : item);
+  return `<section class="world-sheet">
+    <p>${escapeHtml(entry.summary)}</p>
+    ${renderBestiariInfoGrid(facts)}
+    ${sections}
+    ${links("Другие связи", entry.related.filter(name => !used.has(name)))}
+  </section>`;
+}
+
+function renderRuleSheet(entry) {
+  const condition = entry.condition_data;
+  const mechanic = entry.mechanic_data;
+  if (mechanic) {
+    const links = (entry.related || []).map(name => {
+      const match = BESTIARI_STATE.entries.find(e => (e.title === name || e.id === name) && canViewCodexEntry(e));
+      const category = Object.keys(BESTIARI_CATEGORY_LABELS).find(key => BESTIARI_CATEGORY_LABELS[key] === name);
+      if (!match && category) return `<button type="button" data-rule-category="${escapeHtml(category)}">${escapeHtml(name)}</button>`;
+      return match ? `<button type="button" data-bestiari-related="${escapeHtml(match.id)}">${escapeHtml(match.title)}</button>`
+        : `<button type="button" data-bestiari-related="${escapeHtml(name)}">Найти «${escapeHtml(name)}»</button>`;
+    });
+    const steps = normalizeTextBlock(entry.mechanics?.short_rules);
+    const extra = [...new Set([...entry.body,...entry.full_description])].filter(t =>
+      t !== entry.summary && !steps.includes(t) && !/^(Как работает|Игровой эффект|Для LSS|Для боя|Комментарий для GM):/.test(t));
+    return `<section class="rule-sheet mechanic-guide">
+      ${entry.summary && !steps.includes(entry.summary) ? `<p>${escapeHtml(entry.summary)}</p>` : ""}
+      ${steps.length ? `<h4>Как работает</h4><ul>${steps.map(t => `<li>${escapeHtml(t)}</li>`).join("")}</ul>` : ""}
+      ${links.length ? `<h4>Связанные правила</h4><div class="world-links">${links.join("")}</div>` : ""}
+      ${renderNamedList("Для персонажа",mechanic.lss_use,false)}
+      ${renderNamedList("В бою",mechanic.combat_use,false)}
+      ${renderNamedList("Подробнее",extra,false)}
+    </section>`;
+  }
+  const rules = normalizeTextBlock(entry.mechanics?.short_rules);
+  const list = lines => `<ul>${lines.map(text => `<li>${escapeHtml(text)}</li>`).join("")}</ul>`;
+  const shown = new Set([entry.summary, ...rules]);
+  const hints = normalizeTextBlock(condition.counterplay);
+  const prevention = hints.filter(line => /защит|сопротивлен|иммунитет|предотвращен/i.test(line));
+  const responses = hints.filter(line => !prevention.includes(line));
+  const examples = BESTIARI_STATE.role === "gm" ? normalizeTextBlock(entry.mechanics?.examples) : [];
+  const other = [...new Set([...entry.body, ...entry.full_description])].filter(text =>
+    !shown.has(text) && !/^(Как работает|Игровой эффект|Для LSS|Для боя|Комментарий для GM|Как снимать \/ обходить):/.test(text));
+  return `<section class="rule-sheet mechanic-guide condition-guide">
+    ${entry.summary ? `<p>${escapeHtml(entry.summary)}</p>` : ""}
+    ${rules.length ? `<h4>Игровой эффект</h4>${list(rules)}` : ""}
+    ${hints.length ? `<div class="condition-help">
+      <h4>Как действовать</h4>
+      <p>Условия снятия указаны в описании эффекта, который вызвал состояние.</p>
+      ${responses.length ? list(responses) : ""}
+      ${prevention.length ? `<strong>Защита и профилактика</strong>${list(prevention)}` : ""}
+    </div>` : ""}
+    ${examples.length ? renderBestiariDrawer("Мастеру",list(examples)) : ""}
+    ${other.length ? renderBestiariDrawer("Подробнее", list(other)) : ""}
+  </section>`;
+}
+
 function renderEntryDetail(entry) {
   if (!entry) {
     return `
@@ -4399,47 +4781,47 @@ function renderEntryDetail(entry) {
     `;
   }
 
+  const world = entry.location_data || entry.faction_data;
+  const lore = entry.deity_data || entry.lore_data;
+  const ruleSheet = lore ? renderLoreSheet(entry) : world ? renderWorldSheet(entry) : entry.condition_data || entry.mechanic_data ? renderRuleSheet(entry) : "";
+  const badges = ruleSheet || entry.race_data || entry.class_data || entry.feat_data || entry.background_data || entry.item_data || entry.spell_data || entry.class_data || entry.race_data || entry.monster_data ? [] : [...new Set([getEntryCrLabel(entry), getEntryTypeLabel(entry), getEntryAlignmentLabel(entry)])]
+    .filter(value => value && value !== "—" && value !== entry.subtitle && value !== BESTIARI_CATEGORY_LABELS[entry.category]);
   return `
     <div class="bestiari-ref-entry-shell">
       <section class="bestiari-ref-main-card">
         <div class="bestiari-ref-main-head">
-          ${renderEntryImage(entry)}
+          ${["locations","conditions","mechanics","feats","backgrounds","races","classes","monsters","gods","factions","lore"].includes(entry.category) && !getEntryPrimaryImage(entry) ? "" : renderEntryImage(entry)}
           <div class="bestiari-ref-main-copy">
-            <div class="bestiari-ref-kicker">${escapeHtml(BESTIARI_CATEGORY_LABELS[entry.category] || entry.category || "Codex")}</div>
+            <div class="bestiari-ref-kicker">${escapeHtml(historicalEvent(entry) ? "Историческое событие" : BESTIARI_CATEGORY_LABELS[entry.category] || entry.category || "Codex")}</div>
             <h3>${escapeHtml(entry.title)}</h3>
-            ${entry.subtitle ? `<p class="muted">${escapeHtml(entry.subtitle)}</p>` : ""}
+            ${entry.subtitle && (!entry.deity_data || entry.deity_data.titles?.length) ? `<p class="muted">${escapeHtml(historicalEvent(entry) ? historyDate(historicalEvent(entry)) + " · " + historicalEvent(entry).kind : entry.lore_data ? loreTopic(entry) : entry.spell_data ? [spellLevel(entry.spell_data.level),entry.spell_data.school,entry.spell_data.ritual ? "Ритуал" : "",entry.spell_data.concentration ? "Концентрация" : ""].filter(Boolean).join(" · ") : entry.category === "monsters" && entry.statblock ? [entry.statblock.size,entry.statblock.type,entry.statblock.alignment].filter(Boolean).join(" · ") || entry.subtitle : entry.location_data ? [entry.location_data.location_type,entry.location_data.en_name].filter(Boolean).join(" · ") || entry.subtitle : entry.condition_data ? entry.condition_data.en_name || entry.subtitle : entry.mechanic_data ? ruleGroupLabel(entry) : entry.feat_data ? [entry.feat_data.source, entry.feat_data.ruleset === "5e14" ? "D&D 2014" : entry.feat_data.ruleset].filter(Boolean).join(" · ") || entry.subtitle : entry.item_data?.display_group || entry.subtitle)}</p>` : ""}
             <div class="bestiari-ref-main-badges">
-              <span>${escapeHtml(getEntryCrLabel(entry))}</span>
-              <span>${escapeHtml(getEntryTypeLabel(entry))}</span>
-              <span>${escapeHtml(getEntryAlignmentLabel(entry))}</span>
-              ${entry.gm_only ? `<span>GM-only</span>` : ""}
+              ${badges.map(value => `<span>${escapeHtml(value)}</span>`).join("")}
+              ${entry.gm_only ? `<span>Только мастеру</span>` : ""}
               ${entry.player_visible === false ? `<span>Скрыто от игрока</span>` : ""}
             </div>
-            ${renderBestiariTags(entry, 8)}
-          </div>
-          <div class="bestiari-ref-main-actions">
-            <button class="btn" type="button" id="bestiariEditEntryBtn">Редактировать</button>
-            <button class="btn btn-danger" type="button" id="bestiariDeleteEntryBtn">Удалить</button>
+            ${ruleSheet || entry.race_data || entry.class_data || entry.feat_data || entry.background_data || entry.spell_data || entry.item_data ? "" : renderBestiariTags(entry.monster_data ? {...entry, tags: (entry.tags || []).filter(t =>
+                !/^(monster|bestiary|cr-.*)$/i.test(t) && t !== entry.statblock?.type)} : entry, 8)}
           </div>
         </div>
 
-        ${entry.summary ? `<div class="bestiari-ref-summary-text">${escapeHtml(entry.summary)}</div>` : ""}
-        ${renderInfoPanels(entry)}
-        ${entry.category === "races" || entry.category === "backgrounds" ? "" : renderFullDescription(entry)}
-        ${renderDeitySection(entry)}
         ${renderStatblock(entry)}
+        ${renderBackgroundSection(entry)}
+        ${ruleSheet || (entry.feat_data ? renderFeatSection(entry) : entry.spell_data ? renderSpellSection(entry) : entry.item_data ? renderItemSection(entry) : `
+        ${entry.summary && !entry.background_data ? `<div class="bestiari-ref-summary-text">${escapeHtml(entry.summary)}</div>` : ""}
+        ${entry.background_data || entry.class_data || entry.race_data ? "" : renderInfoPanels(entry)}
+        ${entry.class_data || entry.category === "races" || entry.category === "backgrounds" ? "" : renderFullDescription(entry)}
+        `)}
         ${renderMonsterRawStatblockFallback(entry)}
         ${renderMonsterSupplementalSections(entry)}
         ${renderMonsterReview(entry)}
-        ${renderSpellSection(entry)}
-        ${renderItemSection(entry)}
         ${renderClassSection(entry)}
         ${renderRaceSection(entry)}
-        ${renderBackgroundSection(entry)}
-        ${entry.category === "classes" || entry.category === "races" || entry.category === "backgrounds" ? "" : renderMechanics(entry)}
-        ${renderRelated(entry)}
+        ${entry.category === "classes" || entry.category === "races" || entry.category === "backgrounds" || entry.spell_data || entry.feat_data || ruleSheet ? "" : renderMechanics(entry)}
+        ${world || lore || entry.mechanic_data ? "" : renderRelated(entry)}
+        ${renderSideLootPanel(entry)}
+        ${renderSideSourcesPanel(entry)}
       </section>
-      ${renderSideStatPanel(entry)}
     </div>
   `;
 }
@@ -4562,12 +4944,114 @@ function restoreBestiariFocusSnapshot(snapshot) {
   });
 }
 
-function bindActions() {
+// Keep the catalogue position independent of scroll changes inside the reader.
+let readerOrigin = null;
+const readerTrail = [];
+function rememberReaderOrigin(id) {
+  readerTrail.length = 0;
+  const keys = ["category", "query", "loreTopic", "itemGroup", "itemRarity", ...Object.keys(monsterFields),
+    ...Object.keys(placeFields), ...Object.keys(conditionFields), ...Object.keys(ruleFields), ...Object.keys(featFields), ...Object.keys(factionFields), ...Object.keys(godFields), ...Object.keys(spellFields), ...Object.keys(spellFlags)];
+  const scroll = [];
+  for (let node = document.querySelector(".bestiari-ref-sidebar"); node; node = node.parentElement) {
+    if (node.scrollHeight > node.clientHeight) scroll.push([node, node.scrollTop]);
+  }
+  readerOrigin = {
+    filters: Object.fromEntries(keys.map(key => [key, BESTIARI_STATE[key]])),
+    id, scroll, snapshot: captureBestiariScrollSnapshot()
+  };
+}
+
+function openCatalogReader() {
+  const shell = document.querySelector(".bestiari-ref-shell");
+  if (!shell) return;
+  BESTIARI_STATE.detailOpen = true;
+  shell.classList.add("catalog-reading");
+  shell.querySelector(".bestiari-ref-layout").classList.add("is-reading");
+  shell.querySelector(".bestiari-ref-detail").scrollTop = 0;
+  const back = getEl("bestiariBackToList");
+  back.focus({preventScroll:true});
+  shell.scrollIntoView({block:"start", behavior:"instant"});
+}
+
+function returnToCatalog() {
+  const origin = readerOrigin;
+  readerOrigin = null;
+  readerTrail.length = 0;
+  BESTIARI_STATE.detailOpen = false;
+  if (origin) Object.assign(BESTIARI_STATE, origin.filters, {selectedId: origin.id});
+  renderCodex();
+  if (origin) restoreBestiariScrollSnapshot(origin.snapshot);
+  requestAnimationFrame(() => {
+    const row = document.querySelector(".bestiari-ref-row.active");
+    row?.focus({preventScroll:true});
+    if (origin) {
+      for (const [node, top] of origin.scroll) if (node.isConnected) node.scrollTop = top;
+    } else row?.scrollIntoView({block:"nearest"});
+  });
+}
+
+function bindActions(entries) {
+  getEl("spellFilterToggle")?.addEventListener("click", event => {
+    const button = event.currentTarget;
+    BESTIARI_STATE.spellFiltersOpen = !BESTIARI_STATE.spellFiltersOpen;
+    button.setAttribute("aria-expanded", String(BESTIARI_STATE.spellFiltersOpen));
+    button.querySelector("span").textContent = BESTIARI_STATE.spellFiltersOpen ? "▴" : "▾";
+  });
+  document.querySelectorAll("[data-stat-group]").forEach(button => {
+    button.addEventListener("click", () => {
+      const root = button.closest(".bestiari-ref-statblock-drawer");
+      root.querySelectorAll("[data-stat-group]").forEach(tab => tab.setAttribute("aria-pressed", String(tab === button)));
+      root.querySelectorAll(".monster-panel").forEach((panel,i) => { panel.hidden = i !== Number(button.dataset.statGroup); });
+    });
+  });
+  for (const id of ["monsterReset","spellReset","godReset","factionReset","featReset","ruleReset","conditionReset","placeReset"]) getEl(id)?.addEventListener("click", () => {
+    clearCatalogFilters();
+    BESTIARI_STATE.query = BESTIARI_STATE.selectedId = "";
+    renderCodex();
+    getEl(id)?.focus({preventScroll:true});
+  });
+  for (const [id,key] of [["historyOrder","historyOrder"],["loreTopic","loreTopic"],["itemGroupFilter","itemGroup"],["itemRarityFilter","itemRarity"],["itemLayout","itemList"],["monsterLayout","monsterList"],["spellLayout","spellList"],["godLayout","godList"],["factionLayout","factionList"],...Object.keys({...placeFields,...conditionFields,...ruleFields,...featFields,...factionFields,...godFields,...monsterFields,...spellFields,...spellFlags}).map(key => [key,key])]) {
+    const toggle = key === "itemList" || key === "monsterList" || key === "spellList" || key === "godList" || key === "factionList";
+    getEl(id)?.addEventListener(toggle ? "click" : "change", event => {
+      BESTIARI_STATE[key] = toggle ? !BESTIARI_STATE[key] : event.target.type === "checkbox" ? event.target.checked : event.target.value;
+      if (!toggle) BESTIARI_STATE.selectedId = "";
+      renderCodex();
+      getEl(id)?.focus({ preventScroll:true });
+    });
+  }
+  function goToPage(index) {
+    const first = entries[Number(index) * BESTIARI_PAGE_SIZE];
+    if (!first) return;
+    BESTIARI_STATE.selectedId = first.id;
+    BESTIARI_STATE.detailOpen = false;
+    BESTIARI_STATE.showFullDescription = false;
+    renderCodex();
+    getEl("catalogPage")?.focus({ preventScroll: true });
+    document.querySelector(".catalog-pages")?.scrollIntoView({ block: "nearest" });
+  }
+  getEl("catalogPage")?.addEventListener("change", event => goToPage(event.target.value));
+  document.querySelectorAll("[data-catalog-page]").forEach(button => {
+    button.addEventListener("click", () => goToPage(button.dataset.catalogPage));
+  });
+  getEl("catalogOrder")?.addEventListener("change", event => {
+    BESTIARI_STATE.catalogOrder = event.target.value;
+    BESTIARI_STATE.selectedId = "";
+    renderCodex();
+    getEl("catalogOrder")?.focus({preventScroll:true});
+  });
+  getEl("catalogLoadAll")?.addEventListener("click", event => {
+    event.currentTarget.disabled = true;
+    event.currentTarget.textContent = "Загрузка…";
+    loadAllBestiariSeedCategories({renderWhenDone:true});
+  });
   const searchInput = getEl("bestiariSearchInput");
   if (searchInput && searchInput.dataset.boundBestiariSearch !== "1") {
     searchInput.dataset.boundBestiariSearch = "1";
     searchInput.addEventListener("input", () => {
+      BESTIARI_STATE.detailOpen = false;
+      BESTIARI_STATE.explicitCatalogChoice = false;
       BESTIARI_STATE.query = searchInput.value || "";
+      BESTIARI_STATE.selectedId = "";
       if (BESTIARI_STATE.searchRenderTimer) window.clearTimeout(BESTIARI_STATE.searchRenderTimer);
       BESTIARI_STATE.searchRenderTimer = window.setTimeout(async () => {
         BESTIARI_STATE.searchRenderTimer = null;
@@ -4634,19 +5118,29 @@ function bindActions() {
     });
   }
 
-  document.querySelectorAll("[data-bestiari-category]").forEach((btn) => {
-    if (btn.dataset.boundBestiariCategory === "1") return;
-    btn.dataset.boundBestiariCategory = "1";
-    btn.addEventListener("click", async () => {
-      BESTIARI_STATE.category = btn.dataset.bestiariCategory || "all";
-      BESTIARI_STATE.showFullDescription = false;
-      BESTIARI_STATE.showFullStats = false;
-      BESTIARI_STATE.selectedId = getVisibleEntries()[0]?.id || "";
-      renderCodex();
-      await ensureBestiariSeedsForCurrentView({ renderWhenDone: true });
-      BESTIARI_STATE.selectedId = getVisibleEntries()[0]?.id || BESTIARI_STATE.selectedId || "";
-      renderCodex({ preserveScroll: true });
-    });
+  async function selectCategory(key) {
+    BESTIARI_STATE.detailOpen = false;
+    BESTIARI_STATE.category = key;
+    clearCatalogFilters();
+    BESTIARI_STATE.showFullDescription = false;
+    BESTIARI_STATE.selectedId = getVisibleEntries()[0]?.id || "";
+    renderCodex();
+    await ensureBestiariSeedsForCurrentView({ renderWhenDone: true });
+    if (BESTIARI_STATE.category !== key || BESTIARI_STATE.detailOpen) return;
+    if (["locations","conditions","mechanics","feats","items","monsters","spells","gods","factions","lore","events"].includes(key) && !BESTIARI_STATE.query) BESTIARI_STATE.selectedId = "";
+    renderCodex({ preserveScroll: true });
+  }
+  document.querySelectorAll("[data-rule-category]").forEach(btn => {
+    btn.onclick = () => {
+      BESTIARI_STATE.query = "";
+      readerOrigin = null;
+      readerTrail.length = 0;
+      selectCategory(btn.dataset.ruleCategory);
+    };
+  });
+  getEl("bestiariCategoryPicker")?.addEventListener("change", event => selectCategory(event.target.value));
+  document.querySelectorAll("[data-bestiari-category]").forEach(btn => {
+    btn.addEventListener("click", () => selectCategory(btn.dataset.bestiariCategory));
   });
 
   document.querySelectorAll("[data-bestiari-load-category]").forEach((btn) => {
@@ -4662,14 +5156,39 @@ function bindActions() {
     });
   });
 
-  document.querySelectorAll("[data-bestiari-entry]").forEach((btn) => {
-    if (btn.dataset.boundBestiariEntry === "1") return;
-    btn.dataset.boundBestiariEntry = "1";
+  getEl("readerPrevious")?.addEventListener("click", () => {
+    const previous = readerTrail.pop();
+    if (!previous) return;
+    BESTIARI_STATE.category = previous.category;
+    BESTIARI_STATE.selectedId = previous.id;
+    BESTIARI_STATE.showFullDescription = false;
+    renderCodex();
+    openCatalogReader();
+  });
+  getEl("bestiariBackToList")?.addEventListener("click", returnToCatalog);
+  getEl("catalogExpand")?.addEventListener("click", () => {
+    rememberReaderOrigin(BESTIARI_STATE.selectedId);
+    openCatalogReader();
+  });
+  document.querySelectorAll("[data-bestiari-entry]").forEach(btn => {
     btn.addEventListener("click", () => {
-      BESTIARI_STATE.selectedId = btn.dataset.bestiariEntry || "";
+      const narrow = window.matchMedia("(max-width:1180px)").matches;
+      BESTIARI_STATE.explicitCatalogChoice = true;
+      BESTIARI_STATE.selectedId = btn.dataset.bestiariEntry;
       BESTIARI_STATE.showFullDescription = false;
-      BESTIARI_STATE.showFullStats = false;
-      renderCodex({ preserveScroll: true });
+      if (narrow) rememberReaderOrigin(BESTIARI_STATE.selectedId);
+      BESTIARI_STATE.detailOpen = narrow;
+      renderCodex({preserveScroll: !narrow});
+      requestAnimationFrame(() => {
+        if (narrow) openCatalogReader();
+        else {
+          const detail = document.querySelector(".bestiari-ref-detail");
+          if (detail) {
+            detail.scrollTop = 0;
+            if (detail.getBoundingClientRect().top < 0) detail.scrollIntoView({block:"start"});
+          }
+        }
+      });
     });
   });
 
@@ -4703,57 +5222,64 @@ function bindActions() {
     });
   }
 
-  const toggleStatsBtn = getEl("bestiariToggleStatsBtn");
-  if (toggleStatsBtn && toggleStatsBtn.dataset.boundBestiariToggleStats !== "1") {
-    toggleStatsBtn.dataset.boundBestiariToggleStats = "1";
-    toggleStatsBtn.addEventListener("click", () => {
-      BESTIARI_STATE.showFullStats = !BESTIARI_STATE.showFullStats;
-      renderCodex({ preserveScroll: true });
+  const levelChoice = document.querySelector("[data-level-choice]");
+  if (levelChoice) {
+    const guide = levelChoice.closest(".class-guide");
+    const picker = guide.querySelector("[data-subclass-picker]");
+    const data = getSelectedEntry(entries)?.class_data;
+    const paths = data?.subclasses_round1 || data?.subclasses || [];
+    const path = picker?.cloneNode(true);
+    function refreshLevel() {
+      guide.querySelectorAll("[data-level-panel]").forEach(panel => {
+        panel.hidden = panel.dataset.levelPanel !== levelChoice.value;
+        if (panel.hidden) return;
+        const level = Number(panel.dataset.classLevel);
+        const selected = path?.value ? paths[Number(path.value)] : null;
+        const traits = selected ? subclassGains(selected, level) : [];
+        panel.querySelectorAll("[data-path-placeholder]").forEach(el => el.hidden = traits.length > 0);
+        panel.querySelector("[data-path-rewards]").innerHTML = traits.length ?
+          `<h4>${escapeHtml(getSubclassName(selected))}</h4>${renderSubclassGains(traits)}` : "";
+      });
+    }
+    if (path) {
+      path.removeAttribute("data-subclass-picker");
+      path.setAttribute("data-level-path","");
+      path.prepend(new Option("Без подкласса", ""));
+      path.value = "";
+      guide.querySelector("[data-path-slot]").append(path);
+      path.onchange = () => {
+        if (path.value) {
+          picker.value = path.value;
+          picker.dispatchEvent(new Event("change"));
+        } else refreshLevel();
+      };
+      picker.addEventListener("change", () => { path.value = picker.value; refreshLevel(); });
+    }
+    levelChoice.onchange = refreshLevel;
+    guide.querySelectorAll("[data-next-level]").forEach(btn => btn.onclick = () => {
+      levelChoice.value = btn.dataset.nextLevel;
+      refreshLevel();
+      levelChoice.focus({preventScroll:true});
+      levelChoice.scrollIntoView({block:"center"});
     });
   }
-
-  document.querySelectorAll("[data-class-subclass-group]").forEach((btn) => {
-    if (btn.dataset.boundClassSubclassGroup === "1") return;
-    btn.dataset.boundClassSubclassGroup = "1";
-    btn.addEventListener("click", () => {
-      const root = btn.closest("[data-class-subclasses-root]");
-      const groupKey = btn.dataset.classSubclassGroup || "";
-      if (!root || !groupKey) return;
-
-      root.querySelectorAll("[data-class-subclass-group]").forEach((item) => {
-        item.classList.toggle("is-active", item === btn);
+  document.querySelectorAll(".class-switch").forEach(nav => {
+    nav.onclick = event => {
+      const button = event.target.closest("[data-class-page]");
+      if (!button) return;
+      nav.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+      nav.parentElement.querySelectorAll("[data-class-content]").forEach(panel => {
+        panel.hidden = panel.dataset.classContent !== button.dataset.classPage;
       });
-
-      root.querySelectorAll("[data-class-subclass-panel]").forEach((panel) => {
-        panel.classList.toggle("is-active", panel.dataset.classSubclassPanel === groupKey);
-      });
-
-      const activePanel = root.querySelector(`[data-class-subclass-panel="${CSS.escape(groupKey)}"]`);
-      const firstChip = activePanel?.querySelector("[data-class-subclass-chip]");
-      if (firstChip) firstChip.click();
-    });
+    };
   });
 
-  document.querySelectorAll("[data-class-subclass-chip]").forEach((btn) => {
-    if (btn.dataset.boundClassSubclassChip === "1") return;
-    btn.dataset.boundClassSubclassChip = "1";
-    btn.addEventListener("click", () => {
-      const panel = btn.closest("[data-class-subclass-panel]");
-      const groupKey = btn.dataset.classSubclassChip || "";
-      const index = btn.dataset.classSubclassIndex || "0";
-      if (!panel || !groupKey) return;
-
-      panel.querySelectorAll("[data-class-subclass-chip]").forEach((item) => {
-        item.classList.toggle("is-active", item === btn);
+  document.querySelectorAll("[data-subclass-picker]").forEach(picker => {
+    picker.onchange = () => {
+      picker.closest("[data-class-subclasses-root]").querySelectorAll("[data-class-subclass-detail]").forEach(detail => {
+        detail.hidden = detail.dataset.classSubclassIndex !== picker.value;
       });
-
-      panel.querySelectorAll("[data-class-subclass-detail]").forEach((detail) => {
-        detail.classList.toggle(
-          "is-active",
-          detail.dataset.classSubclassDetail === groupKey && detail.dataset.classSubclassIndex === index
-        );
-      });
-    });
+    };
   });
 
   document.querySelectorAll("[data-class-table-tab]").forEach((btn) => {
@@ -4825,16 +5351,23 @@ function bindActions() {
     btn.dataset.boundBestiariRelated = "1";
     btn.addEventListener("click", () => {
       const targetId = btn.dataset.bestiariRelated || "";
-      const target = BESTIARI_STATE.entries.find((entry) => entry.id === targetId || entry.title === targetId);
-      if (!target) {
-        BESTIARI_STATE.query = targetId;
-      } else {
-        BESTIARI_STATE.selectedId = target.id;
-        BESTIARI_STATE.category = "all";
+      const target = BESTIARI_STATE.entries.find(entry =>
+        (entry.id === targetId || entry.title === targetId) && canViewCodexEntry(entry));
+      if (target && !BESTIARI_STATE.detailOpen) rememberReaderOrigin(BESTIARI_STATE.selectedId);
+      if (target && BESTIARI_STATE.selectedId !== target.id) {
+        readerTrail.push({id: BESTIARI_STATE.selectedId, category: BESTIARI_STATE.category});
       }
+      if (!target) { readerOrigin = null; readerTrail.length = 0; }
+      BESTIARI_STATE.detailOpen = Boolean(target);
+      clearCatalogFilters();
+      BESTIARI_STATE.category = target?.category || "all";
+      BESTIARI_STATE.query = target ? "" : targetId;
+      if (target) BESTIARI_STATE.selectedId = target.id;
       BESTIARI_STATE.showFullDescription = false;
-      BESTIARI_STATE.showFullStats = false;
-      renderCodex({ preserveScroll: true });
+      renderCodex();
+      if (!target) ensureBestiariSeedsForCurrentView({ renderWhenDone: true });
+      if (target) openCatalogReader();
+      else document.querySelector(".bestiari-ref-sidebar")?.scrollIntoView({block:"start"});
     });
   });
 }
@@ -4895,59 +5428,64 @@ export function renderCodex(options = {}) {
   if (selected) BESTIARI_STATE.selectedId = selected.id;
 
   const visibleCount = entries.length;
+  const page = Math.max(0, Math.floor(entries.indexOf(selected) / BESTIARI_PAGE_SIZE));
+  const start = page * BESTIARI_PAGE_SIZE;
+  const pages = Math.ceil(visibleCount / BESTIARI_PAGE_SIZE);
+  const partial = !isBestiariSeedCategoryLoaded(BESTIARI_STATE.category);
+  const pending = isBestiariSeedCategoryLoading(BESTIARI_STATE.category);
 
   container.innerHTML = `
-    <div class="bestiari-ref-shell" data-cabinet-anchor="top">
+    <div class="bestiari-ref-shell ${selected && BESTIARI_STATE.detailOpen ? "catalog-reading" : ""}" data-cabinet-anchor="top">
       <section class="bestiari-ref-topbar">
         <div class="bestiari-ref-title-block">
-          <h3>Энциклопедия</h3>
+          <h3 class="cab-title">Энциклопедия</h3>
         </div>
         <label class="bestiari-ref-global-search">
           <span>⌕</span>
-          <input id="bestiariSearchInput" type="text" aria-label="Поиск по энциклопедии" value="${escapeHtml(BESTIARI_STATE.query)}" placeholder="Поиск по энциклопедии...">
-          <kbd>Ctrl + K</kbd>
+          <input id="bestiariSearchInput" type="search" aria-label="Поиск по энциклопедии" value="${escapeHtml(BESTIARI_STATE.query)}" placeholder="Поиск по энциклопедии">
         </label>
       </section>
 
       <section class="bestiari-ref-category-bar" data-cabinet-anchor="filters">
-        ${renderCategoryButtons(BESTIARI_STATE.entries || [])}
+        ${renderCategoryButtons(BESTIARI_STATE.entries.filter(canViewCodexEntry))}
       </section>
 
-      <section class="bestiari-ref-tools-drawer">
-        ${renderBestiariDrawer(
-          "Управление базой",
-          `<div class="bestiari-ref-tools-row">
-            <button class="btn btn-primary" type="button" id="bestiariNewEntryBtn">＋ Новая запись</button>
-            <button class="btn" type="button" id="bestiariImportBtn">Импорт</button>
-            <button class="btn" type="button" id="bestiariExportBtn">Экспорт</button>
-            <span class="bestiari-ref-tool-note">Источник: ${escapeHtml(BESTIARI_STATE.source)} • роль: ${escapeHtml(BESTIARI_STATE.role)}</span>
-          </div>`,
-          { icon: "⚙", meta: "редактирование" }
-        )}
-      </section>
-
-      ${renderImportPanel()}
-      ${renderEditorPanel()}
-
-      <section class="bestiari-ref-layout" data-cabinet-anchor="list">
+      <section class="bestiari-ref-layout ${BESTIARI_STATE.category === "items" ? "catalog-items" : BESTIARI_STATE.category === "monsters" ? "catalog-items catalog-monsters" : BESTIARI_STATE.category === "spells" ? "catalog-items catalog-spells" : BESTIARI_STATE.category === "factions" ? "catalog-items catalog-factions" : BESTIARI_STATE.category === "gods" ? "catalog-items catalog-gods" : ["events","lore"].includes(BESTIARI_STATE.category) ? "catalog-lore" : ""} ${selected && BESTIARI_STATE.detailOpen ? "is-reading" : ""}" data-cabinet-anchor="list">
         <aside class="bestiari-ref-sidebar">
-          <div class="bestiari-ref-sidebar-head">
-            <div>
-              <div class="bestiari-ref-kicker">${escapeHtml(BESTIARI_CATEGORY_LABELS[BESTIARI_STATE.category] || "Записи")}</div>
-              <strong>${visibleCount} записей</strong>
-            </div>
-            <span>${escapeHtml(BESTIARI_STATE.query ? "поиск" : "каталог")}</span>
+          ${BESTIARI_STATE.category === "locations" ? renderPlaceFilters() : ["conditions","mechanics"].includes(BESTIARI_STATE.category) ? renderRuleFilters(BESTIARI_STATE.category) : BESTIARI_STATE.category === "feats" ? renderFeatFilters() : BESTIARI_STATE.category === "items" ? renderItemFilters() : BESTIARI_STATE.category === "monsters" ? renderMonsterFilters() : BESTIARI_STATE.category === "spells" ? renderSpellFilters() : BESTIARI_STATE.category === "gods" ? renderGroupFilters("gods","god",godFields) : BESTIARI_STATE.category === "factions" ? renderGroupFilters("factions","faction",factionFields) : BESTIARI_STATE.category === "lore" ? renderLoreTopics() : BESTIARI_STATE.category === "events" ? renderHistoryOrder() : ""}
+          ${BESTIARI_STATE.category === "all" ? `<div class="catalog-order">
+            <select id="catalogOrder" aria-label="Порядок записей">
+              <option value="mixed">${BESTIARI_STATE.query.trim() ? "По совпадению" : "Разные разделы"}</option>
+              <option value="alpha" ${BESTIARI_STATE.catalogOrder === "alpha" ? "selected" : ""}>По алфавиту</option>
+            </select>
+            ${partial ? `<button type="button" id="catalogLoadAll" ${pending ? "disabled" : ""}>${pending ? "Загрузка…" : "Загрузить всё"}</button>` : ""}
+          </div>` : ""}
+          <div class="catalog-pages">
+            <div class="catalog-total">${escapeHtml(BESTIARI_CATEGORY_LABELS[BESTIARI_STATE.category])} · ${BESTIARI_STATE.query ? "Найдено" : partial ? "Загружено" : "Всего"} ${visibleCount}${pending ? "…" : ""}</div>
+            ${pages > 1 ? `<nav aria-label="Страницы каталога">
+              <button type="button" data-catalog-page="${page - 1}" aria-label="Предыдущая страница" ${page ? "" : "disabled"}>‹</button>
+              <select id="catalogPage" aria-label="Диапазон записей">
+                ${Array.from({ length: pages }, (_, i) => `<option value="${i}" ${i === page ? "selected" : ""}>${i * BESTIARI_PAGE_SIZE + 1}–${Math.min(visibleCount, (i + 1) * BESTIARI_PAGE_SIZE)}</option>`).join("")}
+              </select>
+              <button type="button" data-catalog-page="${page + 1}" aria-label="Следующая страница" ${page + 1 < pages ? "" : "disabled"}>›</button>
+            </nav>` : ""}
           </div>
-          ${renderEntryList(entries, selected)}
+          ${renderEntryList(entries, selected, start)}
         </aside>
         <main class="bestiari-ref-detail" data-cabinet-anchor="details">
+          ${selected ? `<div class="catalog-reader-bar">
+            <button type="button" id="bestiariBackToList">← К списку</button>
+            ${readerTrail.length && BESTIARI_STATE.detailOpen ? `<button id="readerPrevious" type="button">← Назад</button>` : ""}
+            <span>${escapeHtml(selected.title)}</span>
+            <button type="button" id="catalogExpand">⛶ Развернуть</button>
+          </div>` : ""}
           ${renderEntryDetail(selected)}
         </main>
       </section>
     </div>
   `;
 
-  bindActions();
+  bindActions(entries);
   if (scrollSnapshot) restoreBestiariScrollSnapshot(scrollSnapshot);
   if (focusSnapshot) restoreBestiariFocusSnapshot(focusSnapshot);
 }

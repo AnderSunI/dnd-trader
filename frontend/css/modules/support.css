@@ -656,3 +656,25 @@
 #cabinet-support .support-detail-panel {
   scroll-margin-block-start: 12px;
 }
+
+#cabinet-support .support-switch { display:flex; gap:8px; }
+#cabinet-support .support-switch button { flex:1; min-height:44px; padding:6px; border:1px solid #35555b; background:#0b171f; color:#eddbb6; border-radius:9px; font:600 14px system-ui; cursor:pointer; }
+#cabinet-support .support-switch button[aria-pressed=true] { color:#fff; border-color:#53d4c6; background:linear-gradient(#15565b,#103137); }
+#cabinet-support [data-view=create] .support-list-panel,
+#cabinet-support [data-view=saved] .support-create-panel { display:none !important; }
+#cabinet-support .support-layout:not(:has(.support-detail-panel)) { grid-template-columns:minmax(0,1fr) !important; }
+#cabinet-support .support-shell .cabinet-block { background:#0d1b23 !important; border:1px solid #284149 !important; border-radius:14px !important; }
+#cabinet-support .support-shell :is(input,textarea,select):not([type=file]) { background:#08131b !important; color:#e0e9ed !important; font:400 15px/1.5 system-ui !important; }
+#cabinet-support .support-shell :is(h2,h3,summary) { color:#edcf98 !important; }
+#cabinet-support .support-report summary { min-height:40px; line-height:40px; }
+@media(min-width:950px){
+ #cabinet-support .support-create-panel .support-form-grid { grid-template-columns:repeat(6,minmax(0,1fr)) !important; }
+ #cabinet-support .support-form-grid .support-field:not(.support-full-span) { grid-column:span 2; }
+ #cabinet-support .support-form-grid > .support-full-span { grid-column:1/-1 !important; }
+ #cabinet-support .support-form-grid > label:has(#supportExpectedInput),#cabinet-support .support-form-grid > label:has(#supportStepsInput) { grid-column:span 3 !important; }
+}
+
+#cabinet-support .support-shell .support-filter-grid { grid-template-columns:minmax(0,1fr) !important; }
+#cabinet-support .support-options summary { cursor:pointer; padding:11px 0; }
+#cabinet-support .support-options label { margin-bottom:8px; }
+#cabinet-support .support-shell .support-filter-grid :is(input,select) { min-height:42px; }
