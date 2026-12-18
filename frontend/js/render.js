@@ -83,17 +83,17 @@ function normalizeTraderIdForMarkup(traderId) {
 function buildRestockButtonsMarkup(traderId) {
   const normalizedId = normalizeTraderIdForMarkup(traderId);
   return `
-    <div class="trader-restock-actions">
+    <div class="stock-options">
       <button
-        class="btn btn-primary js-restock-trader"
+        class="js-restock-trader"
         data-trader-id="${normalizedId}"
         data-reroll="0"
-      >🔄 Обновить ассортимент</button>
+      >Обновить ассортимент</button>
       <button
-        class="btn btn-warning js-restock-trader"
+        class="js-restock-trader"
         data-trader-id="${normalizedId}"
         data-reroll="1"
-      >🎲 Реролл ассортимента</button>
+      >Сменить ассортимент</button>
     </div>
   `;
 }
@@ -175,31 +175,12 @@ function buildTraderModalChrome(trader) {
   const nextId = nav.next?.id ?? "";
 
   return `
-    <div class="trader-modal-chrome trader-modal-chrome-unified" role="navigation" aria-label="Навигация торговца">
-      <div class="trader-modal-nav-left">
-        <button
-          class="trader-modal-nav-btn trader-modal-nav-prev"
-          type="button"
-          data-trader-nav="prev"
-          data-trader-id="${escapeHtml(prevId)}"
-          ${hasNav ? "" : "disabled"}
-          aria-label="Предыдущий торговец"
-        >‹</button>
-      </div>
-
-      <div class="trader-modal-nav-right">
-        <button
-          class="trader-modal-nav-btn trader-modal-nav-next"
-          type="button"
-          data-trader-nav="next"
-          data-trader-id="${escapeHtml(nextId)}"
-          ${hasNav ? "" : "disabled"}
-          aria-label="Следующий торговец"
-        >›</button>
-
-        <button class="trader-modal-close-btn" type="button" data-trader-modal-close="1" aria-label="Закрыть торговца">×</button>
-      </div>
-    </div>
+    <nav class="merchant-nav" aria-label="Навигация торговца">
+      ${hasNav ? `
+        <button type="button" data-trader-nav="prev" data-trader-id="${escapeHtml(prevId)}" aria-label="Предыдущий торговец">‹</button>
+        <button type="button" data-trader-nav="next" data-trader-id="${escapeHtml(nextId)}" aria-label="Следующий торговец">›</button>` : ""}
+      <button type="button" data-trader-modal-close="1" aria-label="Закрыть торговца">×</button>
+    </nav>
   `;
 }
 
@@ -1790,6 +1771,7 @@ function buildTraderHeader(trader, tabsMarkup = "") {
         }
 
         <section class="merchant-heading">
+          ${buildTraderModalChrome(trader)}
           <div class="shop-identity">
             <div class="merchant-title">
               <div role="heading" aria-level="2">${escapeHtml(trader?.name || "Безымянный торговец")}</div>
@@ -1962,10 +1944,10 @@ function buildTraderTabs(grouped, trader) {
   const buyTabs = categoryNames
     .map(
       (category, index) => `
-      <button class="category-tab ${index === 0 ? "active" : ""}" data-cat="${escapeHtml(
+      <button type="button" aria-pressed="${index === 0}" class="category-tab ${index === 0 ? "active" : ""}" data-cat="${escapeHtml(
         category
       )}">
-        ${escapeHtml(categoryLabel(category))}
+        ${escapeHtml(categoryLabel(category).replace(/^\S+\s+/, ""))}
       </button>
     `
     )
@@ -1987,17 +1969,20 @@ function buildTraderTabs(grouped, trader) {
     .join("");
 
   return `
-    <div class="tab-bar">
-      <button class="tab-btn active" data-main-tab="buy">🎒 Товары</button>
-      <button class="tab-btn" data-main-tab="sell">💰 Продажа</button>
-      <button class="tab-btn" data-main-tab="stats">⚔️ Статы</button>
-      <button class="tab-btn" data-main-tab="info">📜 О торговце</button>
+    <div class="merchant-tabs" role="group" aria-label="Разделы лавки">
+      ${[
+        ["buy","Товары","M3 10 5 4H19L21 10Q19 14 15 10Q12 14 9 10Q5 14 3 10ZM5 12V20H19V12M10 20V15H14V20"],
+        ["sell","Продажа","M3 12V4H11L21 14 13 22ZM8 7a1 1 0 1 0 0 2 1 1 0 1 0 0-2"],
+        ["stats","Статы","M4 20V12H7V20ZM11 20V4H14V20ZM18 20V8H21V20Z"],
+        ["info","О торговце","M12 12a4 4 0 1 0 0-8 4 4 0 1 0 0 8ZM4 21C4 11 20 11 20 21Z"]
+      ].map(([key,label,path]) => `<button type="button" class="tab-btn${key === "buy" ? " active" : ""}" data-main-tab="${key}" aria-pressed="${key === "buy"}">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="${path}"/></svg>${label}</button>`).join("")}
     </div>
 
     <div id="tab-buy" class="tab-content active" style="display:block;">
       ${
         categoryNames.length
-          ? `<div class="category-tabs tab-bar">${buyTabs}</div>${buyContents}`
+          ? `<div class="merchant-categories" role="group" aria-label="Категории товаров">${buyTabs}</div>${buyContents}`
           : `<p>У торговца нет товаров.</p>`
       }
     </div>
@@ -2083,6 +2068,7 @@ function bindTraderModal(modal) {
 
         modal.querySelectorAll(".tab-btn[data-main-tab]").forEach((btn) => {
           btn.classList.toggle("active", btn === tabBtn);
+          btn.setAttribute("aria-pressed", String(btn === tabBtn));
         });
 
         modal.querySelectorAll(".tab-content").forEach((tab) => {
@@ -2101,6 +2087,7 @@ function bindTraderModal(modal) {
 
         buyTab?.querySelectorAll(".category-tab").forEach((btn) => {
           btn.classList.toggle("active", btn.dataset.cat === cat);
+          btn.setAttribute("aria-pressed", String(btn.dataset.cat === cat));
         });
 
         buyTab?.querySelectorAll(".category-content").forEach((content) => {
@@ -2156,7 +2143,6 @@ export async function openTraderModal(traderId) {
   modal.querySelectorAll(":scope > .trader-modal-scroll-controls").forEach((node) => node.remove());
 
   modalContent.innerHTML = `
-    ${buildTraderModalChrome(trader)}
     <div class="trader-modal-layout trader-modal-layout-round45">
       ${buildTraderHeader(trader, traderTabsMarkup)}
     </div>

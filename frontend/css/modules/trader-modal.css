@@ -5753,7 +5753,36 @@ body.trader-modal-open {
 .shop-layout.with-portrait { grid-template-columns:clamp(220px,24vw,390px) minmax(0,1fr); }
 .shop-layout > * { min-width:0; overflow-wrap:anywhere; }
 .shop-layout > aside { grid-row:1 / 5; }
-.shop-layout .merchant-heading { padding-right:40px; }
+.merchant-heading { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+.merchant-nav { grid-column:2; grid-row:1; display:flex; gap:5px; }
+.merchant-nav button,.stock-options button { background:#09191f; border:1px solid #47524e; border-radius:8px; color:#d5dfdc; cursor:pointer; }
+.merchant-nav button { width:40px; height:40px; font-size:24px; }
+.stock-options { display:flex; flex-wrap:wrap; gap:8px; }
+.stock-options button { min-height:36px; padding:6px 12px; font-size:14px; }
+.merchant-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; border-bottom:1px solid #685637; }
+.merchant-categories { display:flex; flex-wrap:wrap; gap:6px; padding:10px 0; }
+#traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .shop-stock :is(.merchant-tabs,.merchant-categories) button {
+  display:flex!important; align-items:center; justify-content:center; gap:7px; width:auto!important; min-width:0!important;
+  background:transparent!important; color:#c6d6d7!important; box-shadow:none!important; border:1px solid transparent!important;
+  border-radius:8px!important; padding:6px!important; font:600 14px/1.2 "Segoe UI",sans-serif!important; min-height:36px!important;
+}
+#traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .shop-stock .merchant-tabs button.tab-btn {
+  font:700 17px/1.15 Georgia,serif!important; min-height:48px!important; border-radius:9px 9px 0 0!important;
+}
+.merchant-tabs svg {width:20px;height:20px;flex:none;}
+#traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .shop-stock .merchant-tabs button.tab-btn.active {
+  background:linear-gradient(transparent,#b58a3938)!important; color:#ffda92!important; border-bottom:3px solid #dcb56c!important;
+}
+#traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .shop-stock .merchant-categories button.category-tab.active {
+  border-color:#397069!important; background:#103330!important; color:#a0e5d7!important;
+}
+.shop-layout :is(.merchant-nav,.merchant-tabs,.merchant-categories,.stock-options) button:is(:hover,:focus-visible) {outline:1px solid #ddb972;outline-offset:-2px;}
+@media(max-width:680px) {
+  .merchant-heading { grid-template-columns:minmax(0,1fr); }
+  .merchant-nav { grid-column:1; grid-row:auto; justify-content:end; }
+  .merchant-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .stock-options button { flex:1; min-height:44px; padding:4px; }
+}
 .merchant-title { margin:0 0 6px; color:#f0d39d; font:bold clamp(22px,2.1vw,36px)/1.15 Georgia,serif; }
 .shop-terms { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:12px 0; border-block:1px solid #bc98643d; }
 .shop-terms > div { display:grid; gap:4px; padding-inline:10px; }
@@ -5842,4 +5871,20 @@ body.trader-modal-open {
   .stock-table .stock-count { grid-area:1/4/3; flex-wrap:wrap; }
   .stock-table .stock-count span { width:100%; margin-bottom:5px; }
   .stock-table .stock-controls { grid-area:1/5/3; }
+}
+
+@media(max-width:680px) {
+  #traderModal .merchant-heading .trader-modal-meta .meta-item {
+    max-width:100%!important; white-space:normal!important; overflow-wrap:break-word;
+  }
+  #traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .merchant-categories button.category-tab { min-height:42px!important; }
+}
+@media(max-width:375px) {
+  #traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .shop-stock .merchant-tabs button.tab-btn {
+    font-size:14px!important; gap:4px!important; padding-inline:2px!important; overflow-wrap:normal;
+  }
+  .merchant-tabs svg {width:16px;height:16px;}
+  .merchant-nav {gap:3px;}
+  .merchant-nav button {width:36px;}
+  .stock-options button {font-size:13px;}
 }
