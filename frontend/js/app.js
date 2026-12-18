@@ -691,12 +691,12 @@ function installTraderDialogueActionWrappers() {
 
   if (typeof window.reserveItem === "function") {
     const originalReserveItem = window.reserveItem;
-    window.reserveItem = function reserveItemWithDialogue(itemId, traderId = null, quantity = 1) {
+    window.reserveItem = function reserveItemWithDialogue(itemId, traderId = null, quantity = 1, options) {
       const resolvedTraderId = traderId ?? STATE.activeTraderId;
       const trader = getTraderById(resolvedTraderId) || getActiveTraderForDialogue();
       const item = resolvedTraderId != null ? getTraderItem(resolvedTraderId, itemId) : null;
-      const result = originalReserveItem.call(this, itemId, traderId, quantity);
-      if (item) {
+      const result = originalReserveItem.call(this, itemId, traderId, quantity, options);
+      if (item && result) {
         showTraderDialogue(trader, "reserve_success", {
           item,
           itemName: item?.name,

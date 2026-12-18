@@ -121,8 +121,16 @@ export function createInventoryActions({
     showToast(`В корзину добавлено: ${item.name} × ${qty}`);
   }
 
-  function reserveItem(itemId, traderId = null, quantity = 1) {
-    const qty = Math.max(1, safeNumber(quantity, 1));
+  function reserveItem(itemId, traderId = null, quantity = 1, { fromCart = false } = {}) {
+    const qty = Number(quantity);
+    if (!Number.isSafeInteger(qty) || qty < 1) {
+      showToast("Укажите целое количество предметов");
+      return false;
+    }
+    if (fromCart && getCartExistingQuantity(state.cart, traderId, itemId, safeNumber).quantity < qty) {
+      showToast("В корзине недостаточно предметов");
+      return false;
+    }
 
     let item = null;
     let sourceTraderId = traderId;
@@ -139,10 +147,15 @@ export function createInventoryActions({
 
     if (!item) {
       showToast("Предмет для резерва не найден");
-      return;
+      return false;
     }
 
     const index = findCollectionItemIndex(state.reserved, sourceTraderId, itemId);
+    const previous = index < 0 ? 0 : Number(state.reserved[index].quantity);
+    if (previous + qty > getAvailableStock(item, safeNumber)) {
+      showToast("Недостаточно товара с учётом уже отложенного");
+      return false;
+    }
     if (index >= 0) {
       state.reserved[index].quantity = Math.max(
         1,
@@ -152,9 +165,12 @@ export function createInventoryActions({
       state.reserved.push(normalizeCollectionItem(sourceTraderId, item, qty));
     }
 
+    if (fromCart) consumeCollectionEntry(state.cart, sourceTraderId, itemId, qty);
     syncGlobalStateBridges();
-    renderCart(state.cart);
+    if (fromCart) renderAllLocalState();
+    else renderCart(state.cart);
     showToast(`Зарезервировано: ${item.name} × ${qty}`);
+    return true;
   }
 
   function unreserveItem(itemId, traderId = null) {

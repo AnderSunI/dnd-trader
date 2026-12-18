@@ -604,3 +604,32 @@
   .market-banner #guestWarning button,.market-banner #cabinetBtn {min-width:0;max-width:144px;}
   .market-filters #marketOptions {grid-template-columns:1fr;}
 }
+
+#cartModal .modal-content {
+  box-sizing:border-box; width:min(96vw,1040px); max-height:92dvh; margin:4dvh auto;
+  overflow:auto; padding:clamp(12px,2vw,24px); color:#ece6d9; border:1px solid #736146;
+  background:linear-gradient(125deg,#14252e,#08141a 65%); border-radius:16px;
+}
+#cartModal :is(h2,h3) { color:#f0d39d; font-family:Georgia,serif; margin:6px 0 12px; }
+#cartModal .modal-stats,#cartModal .modal-actions { display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+#cartModal .modal-stats strong { color:#f3cd84; }
+#cartModal .cart-reserve { border-top:1px solid #645438; margin:16px 0; padding-top:10px; }
+#cartModal .cart-reserve p { color:#bdcdcf; margin:8px 0; }
+#cart-container { container-type:inline-size; display:block; margin-top:12px; }
+#cart-container summary { padding:10px 0; cursor:pointer; color:#e4c997; }
+#cart-container .compact-collection-toolbar { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr)); gap:8px; }
+#cart-container .item-actions { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+#cart-container .item-actions button { min-width:0; width:100%; min-height:40px; white-space:normal; padding:6px; font-size:14px; }
+#cart-container .item-actions button:last-child { grid-column:1/-1; }
+#cartModal .modal-actions button {flex:1; min-height:44px;}
+
+#cartModal .modal-content {position:relative;width:min(100%,1040px);max-width:100%;}
+#cartModal .close {position:absolute;inset:12px 12px auto auto;}
+#cartModal .modal-stats {justify-content:space-between;flex-direction:row;}
+#cart-container .stock-count {display:grid;grid-template-columns:1fr auto auto auto;gap:3px;}
+#cart-container .stock-count span {grid-column:1/-1;}
+#cart-container .stock-count input {width:48px;min-width:0;}
+#cartModal .modal-content {scrollbar-color:#397069 #08151b;}
+#cart-container .stock-count small {margin-right:auto;font-size:13px;}
+#cart-container .item-actions button:last-child {background:#281b21;color:#f1bdba;border:1px solid #6c4146;box-shadow:none;}
+#cartModal #clearCartBtnModal {background:transparent;color:#edb3ab;border:1px solid #734943;}

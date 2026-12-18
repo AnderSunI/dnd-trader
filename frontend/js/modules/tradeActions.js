@@ -269,7 +269,7 @@ export function createTradeActions(deps) {
       }
 
       if (source === "cart") consumeCollectionEntry(state.cart, traderId, itemId, qty);
-      consumeCollectionEntry(state.reserved, traderId, itemId, qty);
+      if (source === "reserved") consumeCollectionEntry(state.reserved, traderId, itemId, qty);
 
       renderAllLocalState();
       rerenderTraders();

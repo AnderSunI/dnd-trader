@@ -984,7 +984,7 @@ function getCompactCollectionFiltersMarkup(context = "trader", cards = false) {
         <label>🧩 Вид</label>
         <select class="view-mode-inline">
           <option value="table">Таблица</option>
-          <option value="inventory">Список</option>
+          <option value="inventory" ${context === "cart" ? "selected" : ""}>Список</option>
           <option value="grid" ${cards ? "selected" : ""}>Карточки</option>
         </select>
       </div>
@@ -1061,9 +1061,9 @@ function renderItemActions(item, context, contextId) {
   if (context === "cart") {
     return `
       <div class="item-actions item-actions-stack">
-        <button class="btn js-open-desc" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" data-context="cart">📖 Описание</button>
-        <button class="btn btn-warning js-reserve-from-cart" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">📌 В резерв</button>
-        <button class="btn btn-danger js-remove-cart" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">🗑 Удалить</button>
+        <button class="btn js-open-desc" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" data-context="cart">Описание</button>
+        <button class="btn btn-warning js-reserve-from-cart" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">В резерв</button>
+        <button class="btn btn-danger js-remove-cart" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">Убрать из корзины</button>
       </div>
     `;
   }
@@ -1071,9 +1071,9 @@ function renderItemActions(item, context, contextId) {
   if (context === "reserved") {
     return `
       <div class="item-actions item-actions-stack">
-        <button class="btn js-open-desc" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" data-context="reserved">📖 Описание</button>
-        <button class="btn btn-success js-buy-reserved" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">🛒 Купить</button>
-        <button class="btn btn-danger js-unreserve" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">❌ Снять резерв</button>
+        <button class="btn js-open-desc" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" data-context="reserved">Описание</button>
+        <button class="btn btn-success js-buy-reserved" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">Купить</button>
+        <button class="btn btn-danger js-unreserve" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">Снять резерв</button>
       </div>
     `;
   }
@@ -1141,8 +1141,7 @@ function handleCollectionActionClick(event, traderFallback = null) {
 
   if (actionRoot.classList.contains("js-reserve-from-cart")) {
     const qty = getQtyFromButton(actionRoot, 1);
-    window.reserveItem?.(itemId, traderId, qty);
-    window.removeFromCart?.(itemId, traderId);
+    window.reserveItem?.(itemId, traderId, qty, { fromCart: true });
     return true;
   }
 
@@ -1272,7 +1271,7 @@ function renderItemsGrid(items, context, contextId, mode = "grid") {
         .map((item) => {
           const itemId = getItemId(item);
           const amount =
-            context === "inventory" ? getOwnedQuantity(item) : getTraderStock(item);
+            context === "trader" ? getTraderStock(item) : getOwnedQuantity(item);
           const maxQty = Math.max(1, amount || 1);
           const priceText =
             context === "inventory" ? formatSellPrice(item) : formatBuyPrice(item);
@@ -1285,11 +1284,12 @@ function renderItemsGrid(items, context, contextId, mode = "grid") {
                 <div class="stock-name" ${rarityTextStyle(item?.rarity)}>${escapeHtml(itemEmoji)} ${escapeHtml(item?.name || "Без названия")}</div>
                 <strong>${escapeHtml(priceText)}</strong>
               </header>
-              <div class="stock-grade">${mode === "table" ? escapeHtml(categoryLabel(item.category_clean || item.category || "misc")) + " · " : ""}${escapeHtml(normalizeRarity(item?.rarity))} · ${escapeHtml(normalizeQuality(item?.quality))}</div>
+              <div class="stock-grade">${["cart","reserved"].includes(context) ? escapeHtml(getTraderById(item.trader_id)?.name || "Торговец") + " · " : ""}${mode === "table" ? escapeHtml(categoryLabel(item.category_clean || item.category || "misc")) + " · " : ""}${escapeHtml(normalizeRarity(item?.rarity))} · ${escapeHtml(normalizeQuality(item?.quality))}</div>
               <div class="stock-note">${details === "—" ? "" : escapeHtml(details)}</div>
               <div class="stock-count">
-                <span>${context === "inventory" ? "В рюкзаке" : "В наличии"} · ${escapeHtml(String(amount))}</span>
+                <span>${({inventory:"В рюкзаке",cart:"В корзине",reserved:"В резерве"})[context] || "В наличии"} · ${escapeHtml(String(amount))}</span>
                 ${maxQty > 1 ? `
+                  ${context === "cart" || context === "reserved" ? `<small>${context === "cart" ? "Отложить" : "Купить"} шт.</small>` : ""}
                   <button type="button" aria-label="Уменьшить количество" data-stock-step="-">−</button>
                   ${renderQtyInput(maxQty, itemId)}
                   <button type="button" aria-label="Увеличить количество" data-stock-step="+">+</button>
@@ -1365,7 +1365,7 @@ function renderCollectionInto(container, items, context, contextId) {
   const filtered = filterCollectionItems(items, wrapper, context);
   const viewMode = wrapper.querySelector(".view-mode-inline")?.value || "table";
 
-  if (viewMode === "grid" || container.closest(".shop-stock")) {
+  if (viewMode === "grid" || context === "cart" || container.closest(".shop-stock")) {
     container.innerHTML = renderItemsGrid(filtered, context, contextId, viewMode);
   } else if (viewMode === "inventory") {
     container.innerHTML = renderItemsInventoryList(filtered, context, contextId);
@@ -1933,7 +1933,7 @@ function buildTraderFilterDrawerMarkup(context = "trader", title = "Фильтр
         <span>⚙️ ${escapeHtml(title)}</span>
         ${countLabel ? `<strong>${escapeHtml(countLabel)}</strong>` : ""}
       </summary>
-      ${getCompactCollectionFiltersMarkup(context, true)}
+      ${getCompactCollectionFiltersMarkup(context, context !== "cart")}
     </details>
   `;
 }
@@ -2237,53 +2237,23 @@ export function renderTraders(traders) {
 // ------------------------------------------------------------
 // 🛒 CART
 // ------------------------------------------------------------
-function renderReservedBlock(items) {
-  if (!items?.length) {
-    return `
-      <div class="trader-detail-section">
-        <h3>📌 Резерв</h3>
-        <p>Резерв пуст.</p>
-      </div>
-    `;
-  }
-
-  return `
-    <div class="trader-detail-section">
-      <h3>📌 Резерв</h3>
-      ${renderItemsInventoryList(items, "reserved", null)}
-    </div>
-  `;
-}
-
 export function renderCart(items) {
   const container = getCartContainer();
   if (!container) return;
-
   const reserved = getReservedState();
-
   container.innerHTML = `
-    <div class="collection-wrapper">
-      ${getCompactCollectionFiltersMarkup("cart")}
-      <div class="collection-items-container">
-        ${
-          items?.length
-            ? renderItemsInventoryList(items, "cart", null)
-            : `<div class="trader-detail-section"><p>Корзина пуста.</p></div>`
-        }
-      </div>
-    </div>
-
-    <div style="margin-top:16px;">
-      ${renderReservedBlock(reserved)}
-    </div>
+    ${items?.length ? `<div class="collection-wrapper">
+      ${buildTraderFilterDrawerMarkup("cart", "Поиск и вид")}
+      <div class="collection-items-container"></div>
+    </div>` : "<p>Корзина пуста.</p>"}
+    <section class="cart-reserve">
+      <h3>Резерв</h3>
+      ${reserved.length ? `<p>В сумму заказа не входит. Наличие проверяется при покупке.</p>
+        ${renderItemsGrid(reserved, "reserved", null, "inventory")}` : "<p>Нет отложенных товаров.</p>"}
+    </section>
   `;
-
   const wrapper = container.querySelector(".collection-wrapper");
-  const itemsContainer = container.querySelector(".collection-items-container");
-  if (wrapper && itemsContainer) {
-    bindCollectionFilters(wrapper, items || [], "cart", null);
-  }
-
+  if (wrapper) bindCollectionFilters(wrapper, items, "cart", null);
   bindStandaloneCollectionActions(container, null);
 }
 
