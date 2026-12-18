@@ -364,6 +364,13 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js"></script>
+  <script type="importmap">
+    {"imports": {
+      "/js/render.js": "/js/render.js?v=merchant-2",
+      "/js/modules/ruleGlossary.js": "/js/modules/ruleGlossary.js?v=merchant-2",
+      "/js/modules/ruleTerms.js": "/js/modules/ruleTerms.js?v=merchant-2"
+    }}
+  </script>
+  <script type="module" src="/js/app.js?v=merchant-2"></script>
 </body>
 </html>

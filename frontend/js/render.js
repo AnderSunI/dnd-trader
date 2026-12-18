@@ -1,4 +1,5 @@
-import { ruleLabel, ruleText, closeRulesIn } from "./modules/ruleGlossary.js";
+import * as glossary from "./modules/ruleGlossary.js";
+const { ruleLabel, ruleText } = glossary;
 import { findRule } from "./modules/ruleTerms.js";
 // ============================================================
 // frontend/js/render.js
@@ -161,7 +162,7 @@ function getTraderNavigationState(traderId) {
 }
 
 function closeTraderModal(modal = getEl("traderModal")) {
-  closeRulesIn(modal);
+  glossary.closeRulesIn?.(modal);
   if (!modal) return;
   modal.style.display = "none";
   document.body.classList.remove("trader-modal-open");
@@ -767,7 +768,7 @@ function itemFacts(item) {
   const traits = String(props.special_properties || "").split(/,\s*/).map(value => {
     const key = value.trim().toLowerCase();
     return ["light","finesse","versatile","two-handed","extra reach"].includes(key)
-      ? findRule(key)[2] : value.trim();
+      ? (findRule(key)?.[2] ?? value.trim()) : value.trim();
   }).filter(Boolean);
   if (item?.is_magical) traits.push("Магический");
   if (item?.attunement) traits.push("Требует настройки");
@@ -1961,7 +1962,7 @@ export async function openTraderModal(traderId) {
 
   modal.querySelectorAll(":scope > .trader-modal-scroll-controls").forEach((node) => node.remove());
 
-  closeRulesIn(modal);
+  glossary.closeRulesIn?.(modal);
   modalContent.innerHTML = `
     <div class="trader-modal-layout trader-modal-layout-round45">
       ${buildTraderHeader(trader, traderTabsMarkup)}
