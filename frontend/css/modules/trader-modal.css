@@ -5747,3 +5747,34 @@ body.trader-modal-open {
 #itemDescriptionContent p, #itemDescriptionContent .goods-traits { white-space: pre-line; line-height:1.6; }
 #itemDescriptionModal .modal-content { position: relative; }
 #itemDescriptionModal .close { position:absolute; inset:12px 12px auto auto; width:36px; height:36px; }
+
+/* Merchant portrait and stock share the first screen. */
+.shop-layout { display:grid; grid-template-columns:minmax(0,1fr); gap:12px 24px; align-items:start; }
+.shop-layout.with-portrait { grid-template-columns:clamp(220px,24vw,390px) minmax(0,1fr); }
+.shop-layout > * { min-width:0; overflow-wrap:anywhere; }
+.shop-layout > aside { grid-row:1 / 5; }
+.shop-layout .merchant-heading { padding-right:40px; }
+.merchant-title { margin:0 0 6px; color:#f0d39d; font:bold clamp(22px,2.1vw,36px)/1.15 Georgia,serif; }
+.shop-terms { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:12px 0; border-block:1px solid #bc98643d; }
+.shop-terms > div { display:grid; gap:4px; padding-inline:10px; }
+.shop-terms span { color:#aac0c6; font-size:13px; }
+.shop-terms strong { color:#f3ddb0; }
+@media(max-width:980px) {
+  .shop-layout.with-portrait { grid-template-columns:90px minmax(0,1fr); }
+  .shop-layout { gap:8px 12px; }
+  .shop-layout > aside { grid-row:1; }
+  .shop-layout > :is(.shop-terms,.shop-story,.shop-stock) { grid-column:1/-1; }
+  .shop-terms > div { padding-inline:4px; font-size:14px; }
+  #traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .shop-layout .trader-modal-image-wrap { width:100%!important; height:108px!important; min-height:0!important; }
+  .shop-standing { font-size:12px; }
+}
+
+.shop-standing { text-align:center; color:#e7ca91; margin-top:8px; }
+.shop-portrait { padding:5px; background:#0b141a; border:1px solid #c498564d; border-radius:14px; }
+.shop-layout { grid-template-rows:auto auto auto minmax(0,1fr); }
+.shop-stock { width:100%; min-width:0; }
+
+#traderModal.trader-modal-refined.trader-modal-round82.trader-modal-round83 .shop-stock :is(.compact-modal-grid,.compact-collection-toolbar) {
+ display:grid!important;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr))!important;gap:12px!important;
+}
+.shop-stock summary { cursor:pointer; padding:8px; }

@@ -950,7 +950,7 @@ function specializationPreview(trader) {
 // ------------------------------------------------------------
 // 🔎 INLINE FILTERS
 // ------------------------------------------------------------
-function getCompactCollectionFiltersMarkup(context = "trader") {
+function getCompactCollectionFiltersMarkup(context = "trader", cards = false) {
   return `
     <div class="collection-toolbar compact-collection-toolbar">
       <div class="filter-group">
@@ -1004,7 +1004,7 @@ function getCompactCollectionFiltersMarkup(context = "trader") {
         <select class="view-mode-inline">
           <option value="table">Таблица</option>
           <option value="inventory">Список</option>
-          <option value="grid">Карточки</option>
+          <option value="grid" ${cards ? "selected" : ""}>Карточки</option>
         </select>
       </div>
     </div>
@@ -1764,10 +1764,6 @@ function ensureTraderAtmosphereStyles() {
 // 🧑‍💼 TRADER MODAL BLOCKS
 // ------------------------------------------------------------
 function buildTraderHeader(trader, tabsMarkup = "") {
-  const specialization =
-    parseJsonArray(trader?.specialization).join(", ") ||
-    safe(trader?.specialization, "—");
-
   const imageUrl = getTraderImageUrl(trader);
   const hasImage = Boolean(imageUrl);
 
@@ -1779,47 +1775,32 @@ function buildTraderHeader(trader, tabsMarkup = "") {
   const traderEmoji = getTraderEmoji(trader?.type);
   const restockButtonsMarkup = buildRestockButtonsMarkup(trader?.id);
   const traderLevel = Number(trader?.trader_level || trader?.level || 1) || 1;
-  const reputationValue = relationshipProgress.percent;
-  const portraitQuote = trader?.quote || trader?.motto || trader?.personality || "Честная сделка держится на доверии, золоте и правильном моменте.";
   const walletLabel = trader?.money_label || trader?.gold_label || trader?.gold || "—";
-  const counterPanelMarkup = buildTraderCounterPanel(trader);
+
 
   ensureTraderAtmosphereStyles();
 
   return `
-    <div class="trader-modal-header trader-modal-header-round64">
-      <div class="trader-modal-profile-row">
+    <div class="shop-layout${hasImage ? " with-portrait" : ""}">
         ${
           hasImage
             ? `
-          <aside class="trader-modal-portrait-panel">
+          <aside class="shop-portrait">
             <div class="trader-modal-image-wrap">
               <img class="trader-modal-image" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(
                   trader?.name || "Торговец"
                 )}" loading="eager" decoding="async" />
             </div>
-            <div class="trader-modal-portrait-caption">«${escapeHtml(String(portraitQuote))}»</div>
-            <div class="trader-modal-reputation-card">
-              <div class="trader-modal-reputation-head">
-                <strong>Репутация</strong>
-                <span>${escapeHtml(String(relationshipProgress.percent))}%</span>
-              </div>
-              <div class="trader-modal-relation-line">
-                <strong>${escapeHtml(repTitle)}</strong>
-                <span>отношение к торговцу</span>
-              </div>
-              <progress value="${escapeHtml(String(relationshipProgress.current))}" max="${escapeHtml(String(relationshipProgress.max))}"></progress>
-              <div class="muted">Прогресс: ${escapeHtml(String(relationshipProgress.current))} / ${escapeHtml(String(relationshipProgress.max))}${relationshipProgress.toNext ? ` • до следующего: ${escapeHtml(String(relationshipProgress.toNext))}` : ""}</div>
-            </div>
+            <div class="shop-standing">${escapeHtml(repTitle)} · ${escapeHtml(String(relationshipProgress.percent))}%</div>
           </aside>
         `
             : ""
         }
 
-        <section class="trader-modal-main-column">
-          <div class="trader-modal-info">
-            <div class="trader-header-title-row">
-              <h2>${escapeHtml(traderEmoji)} ${escapeHtml(trader?.name || "Безымянный торговец")}</h2>
+        <section class="merchant-heading">
+          <div class="shop-identity">
+            <div class="merchant-title">
+              <div role="heading" aria-level="2">${escapeHtml(trader?.name || "Безымянный торговец")}</div>
             </div>
 
             <div class="trader-meta trader-modal-meta">
@@ -1829,44 +1810,20 @@ function buildTraderHeader(trader, tabsMarkup = "") {
               <span class="meta-item">⭐ ${escapeHtml(repStars)}</span>
             </div>
 
-            <div class="trader-modal-summary-grid">
-              <div class="trader-summary-card">
-                <span>🧭 Уровень</span>
-                <strong>${escapeHtml(skillTitle)}</strong>
-                <small>lvl ${escapeHtml(String(traderLevel))}</small>
-              </div>
-              <div class="trader-summary-card">
-                <span>🏷️ Скидка</span>
-                <strong>${escapeHtml(String(currentDiscount))}%</strong>
-                <small>учтена в ценах</small>
-              </div>
-              <div class="trader-summary-card trader-summary-card-wide">
-                <span>🧰 Специализация</span>
-                <strong>${escapeHtml(specialization)}</strong>
-                <small>основной ассортимент</small>
-              </div>
-              <div class="trader-summary-card">
-                <span>🪙 Золото</span>
-                <strong>${escapeHtml(String(walletLabel))}</strong>
-                <small>кошелёк NPC</small>
-              </div>
-            </div>
-
-            ${restockButtonsMarkup}
-
-            <div class="trader-detail-section trader-modal-description-section">
-              <p><strong>📜 Описание:</strong> ${escapeHtml(trader?.description || "—")}</p>
-            </div>
-
-            ${counterPanelMarkup}
           </div>
         </section>
-      </div>
-    </div>
-
-    <div class="trader-modal-workline trader-modal-workline-fullwidth">
+        <div class="shop-terms">
+          <div><span>Торговец · ур. ${escapeHtml(String(traderLevel))}</span><strong>${escapeHtml(skillTitle)}</strong></div>
+          <div><span>Скидка в цене</span><strong>${escapeHtml(String(currentDiscount))}%</strong></div>
+          <div><span>Золото торговца</span><strong>${escapeHtml(String(walletLabel))}</strong></div>
+        </div>
+        <div class="shop-story">
+          ${restockButtonsMarkup}
+        </div>
+        <div class="shop-stock">
       <div class="trader-modal-tabs-flow">
         ${tabsMarkup}
+      </div>
       </div>
     </div>
   `;
@@ -1951,7 +1908,24 @@ function buildTraderStats(trader) {
 }
 
 function buildTraderInfo(trader) {
+  const relationshipProgress = getTraderRelationshipProgress(trader);
+  const repTitle = getTraderRelationshipLabel(trader);
+  const quote = trader?.quote || trader?.motto;
   return `
+    ${quote && quote !== trader.personality ? `<blockquote>«${escapeHtml(String(quote))}»</blockquote>` : ""}
+            <div class="trader-modal-reputation-card">
+              <div class="trader-modal-reputation-head">
+                <strong>Репутация</strong>
+                <span>${escapeHtml(String(relationshipProgress.percent))}%</span>
+              </div>
+              <div class="trader-modal-relation-line">
+                <strong>${escapeHtml(repTitle)}</strong>
+                <span>отношение к торговцу</span>
+              </div>
+              <progress value="${escapeHtml(String(relationshipProgress.current))}" max="${escapeHtml(String(relationshipProgress.max))}"></progress>
+              <div class="muted">Прогресс: ${escapeHtml(String(relationshipProgress.current))} / ${escapeHtml(String(relationshipProgress.max))}${relationshipProgress.toNext ? ` • до следующего: ${escapeHtml(String(relationshipProgress.toNext))}` : ""}</div>
+            </div>
+    ${buildTraderCounterPanel(trader)}
     <div class="trader-detail-section">
       <h4>📜 Описание</h4>
       <p>${escapeHtml(trader?.description || "Описание отсутствует")}</p>
@@ -1980,12 +1954,12 @@ function buildTraderInfo(trader) {
 
 function buildTraderFilterDrawerMarkup(context = "trader", title = "Фильтры и вид", countLabel = "") {
   return `
-    <details class="trader-filter-drawer" open>
+    <details class="trader-filter-drawer">
       <summary>
         <span>⚙️ ${escapeHtml(title)}</span>
         ${countLabel ? `<strong>${escapeHtml(countLabel)}</strong>` : ""}
       </summary>
-      ${getCompactCollectionFiltersMarkup(context)}
+      ${getCompactCollectionFiltersMarkup(context, true)}
     </details>
   `;
 }
@@ -2025,7 +1999,7 @@ function buildTraderTabs(grouped, trader) {
       <button class="tab-btn active" data-main-tab="buy">🎒 Товары</button>
       <button class="tab-btn" data-main-tab="sell">💰 Продажа</button>
       <button class="tab-btn" data-main-tab="stats">⚔️ Статы</button>
-      <button class="tab-btn" data-main-tab="info">📜 Информация</button>
+      <button class="tab-btn" data-main-tab="info">📜 О торговце</button>
     </div>
 
     <div id="tab-buy" class="tab-content active" style="display:block;">
