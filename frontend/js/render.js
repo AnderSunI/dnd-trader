@@ -1,4 +1,4 @@
-import { ruleLabel, ruleText } from "./modules/ruleGlossary.js";
+import { ruleLabel, ruleText, closeRulesIn } from "./modules/ruleGlossary.js";
 import { findRule } from "./modules/ruleTerms.js";
 // ============================================================
 // frontend/js/render.js
@@ -161,6 +161,7 @@ function getTraderNavigationState(traderId) {
 }
 
 function closeTraderModal(modal = getEl("traderModal")) {
+  closeRulesIn(modal);
   if (!modal) return;
   modal.style.display = "none";
   document.body.classList.remove("trader-modal-open");
@@ -1684,73 +1685,26 @@ function buildTraderStats(trader) {
   const className = trader?.class_name || trader?.class || "—";
   const level = trader?.trader_level || trader?.level || "—";
 
-  const statsHtml = Object.keys(stats).length
-    ? `
-      <div class="stats-grid">
-        <div class="stat-item"><strong>🧬 Раса</strong><span>${escapeHtml(String(
-          race
-        ))}</span></div>
-        <div class="stat-item"><strong>🎓 Класс</strong><span>${escapeHtml(String(
-          className
-        ))}</span></div>
-        <div class="stat-item"><strong>📈 Уровень</strong><span>${escapeHtml(String(
-          level
-        ))}</span></div>
-        ${Object.entries(stats)
-          .map(
-            ([key, value]) => `
-          <div class="stat-item">
-            <strong>${escapeHtml(String(key).toUpperCase())}</strong>
-            <span>${escapeHtml(String(value))}</span>
-          </div>
-        `
-          )
-          .join("")}
-      </div>
-    `
-    : `
-      <div class="stats-grid">
-        <div class="stat-item"><strong>🧬 Раса</strong><span>${escapeHtml(String(
-          race
-        ))}</span></div>
-        <div class="stat-item"><strong>🎓 Класс</strong><span>${escapeHtml(String(
-          className
-        ))}</span></div>
-        <div class="stat-item"><strong>📈 Уровень</strong><span>${escapeHtml(String(
-          level
-        ))}</span></div>
-      </div>
-    `;
+  const group = (title, rows) => rows.length ? `
+    <section><h4>${title}</h4>
+      <ul>${rows.map(row => `<li>${ruleText(String(row), escapeHtml)}</li>`).join("")}</ul>
+    </section>` : "";
 
   return `
-    <div class="trader-detail-section">
-      <h4>⚔️ Статы</h4>
-      ${statsHtml}
+    <div class="merchant-sheet">
+      <dl class="merchant-bio">
+        <div><dt>Раса</dt><dd>${escapeHtml(String(race))}</dd></div>
+        <div><dt>Класс или занятие</dt><dd>${ruleLabel(String(className), escapeHtml)}</dd></div>
+        <div><dt>Уровень</dt><dd>${escapeHtml(String(level))}</dd></div>
+      </dl>
+      ${Object.keys(stats).length ? `<dl class="merchant-attributes">${Object.entries(stats).map(([key,value]) =>
+        `<div><dt>${ruleLabel(key, escapeHtml)}</dt><dd>${escapeHtml(String(value))}</dd></div>`
+      ).join("")}</dl>` : ""}
+      <div class="merchant-notes">
+        ${group("Способности", abilities)}
+        ${group("Личные вещи", possessions)}
+      </div>
     </div>
-    ${
-      abilities.length
-        ? `
-      <div class="trader-detail-section">
-        <h4>✨ Способности</h4>
-        <ul>${abilities
-          .map((a) => `<li>${escapeHtml(String(a))}</li>`)
-          .join("")}</ul>
-      </div>
-    `
-        : ""
-    }
-    ${
-      possessions.length
-        ? `
-      <div class="trader-detail-section">
-        <h4>🎒 Личные вещи</h4>
-        <ul>${possessions
-          .map((p) => `<li>${escapeHtml(String(p))}</li>`)
-          .join("")}</ul>
-      </div>
-    `
-        : ""
-    }
   `;
 }
 
@@ -1760,26 +1714,18 @@ function buildTraderInfo(trader) {
   const quote = trader?.quote || trader?.motto;
   return `
     ${quote && quote !== trader.personality ? `<blockquote>«${escapeHtml(String(quote))}»</blockquote>` : ""}
-            <div class="trader-modal-reputation-card">
-              <div class="trader-modal-reputation-head">
-                <strong>Репутация</strong>
-                <span>${escapeHtml(String(relationshipProgress.percent))}%</span>
-              </div>
-              <div class="trader-modal-relation-line">
-                <strong>${escapeHtml(repTitle)}</strong>
-                <span>отношение к торговцу</span>
-              </div>
-              <progress value="${escapeHtml(String(relationshipProgress.current))}" max="${escapeHtml(String(relationshipProgress.max))}"></progress>
-              <div class="muted">Прогресс: ${escapeHtml(String(relationshipProgress.current))} / ${escapeHtml(String(relationshipProgress.max))}${relationshipProgress.toNext ? ` • до следующего: ${escapeHtml(String(relationshipProgress.toNext))}` : ""}</div>
-            </div>
+    <div class="merchant-relation">
+      <strong>Отношения · ${escapeHtml(repTitle)}</strong>
+      <span>${escapeHtml(String(relationshipProgress.current))} из ${escapeHtml(String(relationshipProgress.max))}${relationshipProgress.toNext ? ` · до следующего уровня ${escapeHtml(String(relationshipProgress.toNext))}` : ""}</span>
+    </div>
     ${buildTraderCounterPanel(trader)}
     <div class="trader-detail-section">
-      <h4>📜 Описание</h4>
+      <h4>Описание</h4>
       <p>${escapeHtml(trader?.description || "Описание отсутствует")}</p>
     </div>
 
     <div class="trader-detail-section">
-      <h4>🎯 Специализация</h4>
+      <h4>Специализация</h4>
       <p>${escapeHtml(
         parseJsonArray(trader?.specialization).join(", ") ||
           safe(trader?.specialization, "—")
@@ -1787,12 +1733,12 @@ function buildTraderInfo(trader) {
     </div>
 
     <div class="trader-detail-section">
-      <h4>🗣️ Особенности</h4>
+      <h4>Особенности</h4>
       <p>${escapeHtml(safe(trader?.personality, "—"))}</p>
     </div>
 
     <div class="trader-detail-section">
-      <h4>📌 Слухи / квесты</h4>
+      <h4>Слухи и задания</h4>
       <p>${escapeHtml(safe(trader?.rumors, "—"))}</p>
     </div>
   `;
@@ -1846,7 +1792,7 @@ function buildTraderTabs(grouped, trader) {
       ${[
         ["buy","Товары","M3 10 5 4H19L21 10Q19 14 15 10Q12 14 9 10Q5 14 3 10ZM5 12V20H19V12M10 20V15H14V20"],
         ["sell","Продажа","M3 12V4H11L21 14 13 22ZM8 7a1 1 0 1 0 0 2 1 1 0 1 0 0-2"],
-        ["stats","Статы","M4 20V12H7V20ZM11 20V4H14V20ZM18 20V8H21V20Z"],
+        ["stats","Параметры","M4 20V12H7V20ZM11 20V4H14V20ZM18 20V8H21V20Z"],
         ["info","О торговце","M12 12a4 4 0 1 0 0-8 4 4 0 1 0 0 8ZM4 21C4 11 20 11 20 21Z"]
       ].map(([key,label,path]) => `<button type="button" class="tab-btn${key === "buy" ? " active" : ""}" data-main-tab="${key}" aria-pressed="${key === "buy"}">
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="${path}"/></svg>${label}</button>`).join("")}
@@ -1862,7 +1808,7 @@ function buildTraderTabs(grouped, trader) {
 
     <div id="tab-sell" class="tab-content" style="display:none;">
       <div id="sellSection">
-        <h3>💰 Продажа торговцу</h3>
+        <h3>Продажа торговцу</h3>
         <div class="collection-wrapper">
           ${buildTraderFilterDrawerMarkup("inventory", "Фильтры и вид")}
           <div class="collection-items-container" id="sellItemsContainer"></div>
@@ -2015,6 +1961,7 @@ export async function openTraderModal(traderId) {
 
   modal.querySelectorAll(":scope > .trader-modal-scroll-controls").forEach((node) => node.remove());
 
+  closeRulesIn(modal);
   modalContent.innerHTML = `
     <div class="trader-modal-layout trader-modal-layout-round45">
       ${buildTraderHeader(trader, traderTabsMarkup)}

@@ -545,7 +545,10 @@
 :is(.market-actions,.market-banner,.market-filters) :is(button,summary):hover { border-color:#83d9cd; color:#fff; }
 .market-actions { position:relative; z-index:3; padding-block:8px; margin-bottom:0; border-radius:14px 14px 0 0; border-bottom-color:#203337; }
 .market-filters { border-top:0; border-radius:0 0 14px 14px; padding-top:9px; }
-.market-money { margin-right:auto; font:600 18px Georgia,serif; color:#f7d596; }
+.market-money { display:inline-flex; align-items:center; gap:9px; margin-right:auto; }
+.market-money #user-money {font:600 17px/1.3 "Segoe UI",sans-serif; font-variant-numeric:tabular-nums; color:#f8cc83;}
+.market-actions :is(#cartCount,#inventoryCount,#cart-total) {font:inherit;font-variant-numeric:tabular-nums;color:inherit;}
+.market-filters .filter-group label {letter-spacing:normal;}
 .market-money svg {vertical-align:middle; color:#f1bd61;}
 .market-tools summary::after {content:"⌄"}
 .market-tools > div {position:absolute; right:6px; top:calc(100% - 6px); display:grid; gap:8px; width:min(280px,95%); padding:14px; background:#0a191f; border:1px solid #927952; border-radius:10px; box-shadow:0 12px 24px #0009;}

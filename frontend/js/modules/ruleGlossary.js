@@ -13,6 +13,10 @@ function close() {
   active = pinned = null;
   tip.remove();
 }
+export function closeRulesIn(container) {
+  if (active && container?.contains(active)) close();
+}
+
 function show(button) {
   clearTimeout(timer);
   clearTimeout(hover);
