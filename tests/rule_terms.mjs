@@ -1,0 +1,37 @@
+// Run from the repository root with node tests/rule_terms.mjs.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const source = readFileSync("frontend/js/modules/ruleTerms.js");
+const { ruleText, confirmedDamageTypes, terms } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { entries } = JSON.parse(readFileSync("frontend/static/data/spells_bestiari_preview.json"));
+const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+const seen = new Set();
+function check(text) {
+  const html = ruleText(text, escape);
+  assert.equal(html.replace(/<[^>]*>/g, ""), escape(text));
+  const keys = [...html.matchAll(/data-rule="([^"]+)"/g)].map(m => m[1]);
+  keys.forEach(key => seen.add(key));
+  return keys;
+}
+for (const x of entries) {
+  for (const line of [...x.body, ...x.full_description, x.spell_data.casting_time, x.spell_data.duration]) {
+    if (typeof line === "string") check(line);
+  }
+}
+function damage(title) {
+  const spell = entries.find(x => x.title === title);
+  return confirmedDamageTypes(spell.mechanics.damage_types, spell.body).sort();
+}
+assert.deepEqual(damage("Молния"), ["lightning"]);
+assert.deepEqual(damage("Ведьмин снаряд"), ["lightning"]);
+assert.deepEqual(damage("Безмолвный образ"), []);
+assert.deepEqual(damage("Божественное благоволение"), ["radiant"]);
+assert.deepEqual(damage("Цветной шарик"), ["acid","cold","fire","lightning","poison","thunder"]);
+assert.deepEqual(check("В течение действия заклинания разряд выглядел ярко."), []);
+assert.deepEqual(check("1 бонусное действие"), ["bonus"]);
+assert.deepEqual(check("Схвачен. Потратьте 2 очка ки."), ["grappled","ki"]);
+assert.deepEqual(check("<img> 2к10 урона огнём"), ["die","fire"]);
+assert.deepEqual(check("с преимуществом, с помехой"), ["advantage","disadvantage"]);
+assert.deepEqual(check("Урон ядом. Отравлен."), ["poison","poisoned"]);
+assert.equal(new Set(terms.map(t => t[0])).size, terms.length);
+console.log(entries.length, "spells checked,", seen.size, "distinct terms exercised");

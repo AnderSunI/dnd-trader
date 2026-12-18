@@ -7,7 +7,7 @@
 // - подробные карточки, кнопка полного описания и полного статблока
 // ============================================================
 
-import { ruleText } from "./modules/ruleGlossary.js";
+import { ruleText, confirmedDamageTypes } from "./modules/ruleGlossary.js";
 import { realmHistory } from "./realm-history.js";
 
 const BESTIARI_STATE = {
@@ -2664,7 +2664,7 @@ function renderBestiariDrawer(title, content, options = {}) {
   `;
 }
 
-function renderBestiariInfoGrid(items, className = "") {
+function renderBestiariInfoGrid(items, className = "", renderValue = escapeHtml) {
   const safeItems = (items || []).filter((item) => item && item.value !== undefined && item.value !== null && item.value !== "");
   if (!safeItems.length) return "";
   return `
@@ -2672,7 +2672,7 @@ function renderBestiariInfoGrid(items, className = "") {
       ${safeItems.map((item) => `
         <div class="bestiari-ref-info-tile">
           <span>${escapeHtml(item.label || "—")}</span>
-          <strong>${escapeHtml(item.value || "—")}</strong>
+          <strong>${renderValue(item.value || "—")}</strong>
         </div>
       `).join("")}
     </div>
@@ -3327,7 +3327,7 @@ function renderSpellSection(entry) {
     ["Круг", spellLevel(data.level)], ["Школа", data.school], ["Время", data.casting_time],
     ["Дистанция", data.range], ["Длительность", data.duration], ["Компоненты", getSpellComponentsText(data)],
     ["Спасбросок", spellTerms(data.save, data.saving_throws_round1, rules.saving_throws)],
-    ["Урон", spellTerms(data.damage, data.damage_types_round1, rules.damage_types)],
+    ["Урон", spellTerms(data.damage, confirmedDamageTypes(data.damage_types_round1?.length ? data.damage_types_round1 : rules.damage_types, paragraphs))],
   ]);
   if (data.concentration && !/концентрац/i.test(data.duration || "")) fields.set("Концентрация", "Да");
   if (data.ritual) fields.set("Ритуал", "Да");
@@ -3349,12 +3349,12 @@ function renderSpellSection(entry) {
     if (data.concentration) fields.delete("Концентрация");
     if (data.ritual) fields.delete("Ритуал");
   }
-  const tiles = [...fields].filter(([, value]) => value && value !== "—").map(([label, value]) => ({label, value}));
+  const tiles = [...fields].filter(([, value]) => value && value !== "—").map(([label, value]) => ({label: label === "Урон" && !data.damage ? "Типы урона в тексте" : label, value}));
   const classes = renderTagGroup(data.classes?.length ? data.classes : rules.classes, "bestiari-ref-spell-class-tags");
   const subclasses = renderTagGroup(data.subclasses, "bestiari-ref-spell-subclass-tags");
   const flow = lines => lines.map(text => `<p>${ruleText(text, escapeHtml)}</p>`).join("");
   return `<section class="spell-sheet">
-    ${renderBestiariInfoGrid(tiles, "spell-facts")}
+    ${renderBestiariInfoGrid(tiles, "spell-facts", value => ruleText(value, escapeHtml))}
     ${components && components !== "—" ? `<div class="spell-material"><strong>Компоненты</strong> ${escapeHtml(components)}</div>` : ""}
     ${paragraphs.length ? `<div class="spell-effect"><strong>Эффект</strong>${flow(paragraphs)}</div>` : ""}
     ${higher.length ? `<div class="spell-scaling"><strong>На более высоких уровнях</strong>${flow(higher)}</div>` : ""}
