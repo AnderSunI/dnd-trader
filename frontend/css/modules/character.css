@@ -1581,3 +1581,39 @@ body.cabinet-tab-lss #cabinetModal .cabinet-floating-scroll {
   #cabinet-lss .lss-ability-cards .rule-word {display:inline-flex;flex-direction:column;gap:6px;}
   #cabinet-lss .lss-ability-cards .rule-word svg {width:23px;height:23px;}
 }
+
+#cabinet-lss :is(.lss-battle,.lss-battle-main,.lss-battle-side) {
+  display:grid;
+  min-width:0;
+  gap:12px;
+  align-content:start;
+  grid-template-columns:minmax(0,1fr);
+}
+#cabinet-lss .lss-battle :is(h4,summary) {
+  color:#efd39c;
+  font:600 1.15rem Georgia,serif;
+  margin:0 0 10px;
+}
+#cabinet-lss .lss-battle summary {cursor:pointer;margin:0;}
+#cabinet-lss .lss-battle details[open] summary {margin-bottom:12px;}
+#cabinet-lss .lss-battle .lss-attack-card {border-radius:9px;background:linear-gradient(115deg,#11242a,#070f14);}
+#cabinet-lss .lss-attack-card > div:nth-child(2) b {color:#86e1d6;font-size:1.2rem;}
+#cabinet-lss .lss-battle .lss-attack-card p {border-top:1px solid #304143;padding-top:8px;}
+#cabinet-lss .lss-last-roll {display:block;margin-top:10px;color:#edcf98;}
+#cabinet-lss .lss-fast-roll .lss-ref-dice-buttons {display:grid !important;grid-template-columns:repeat(4,minmax(0,1fr));}
+#cabinet-lss .lss-fast-roll .lss-ref-dice-buttons .btn {min-height:40px !important;min-width:44px;}
+@media (min-width: 1200px) {
+  #cabinet-lss .lss-ref-root:has(.lss-battle) {grid-template-columns:minmax(310px,1fr) minmax(0,2.7fr);align-items:start;}
+  #cabinet-lss .lss-ref-root:has(.lss-battle) .lss-ref-hero-card {
+    grid-template-columns:78px minmax(0,1fr) !important;
+    gap:8px !important;
+    padding:10px !important;
+  }
+  #cabinet-lss .lss-ref-root:has(.lss-battle) .lss-ref-combat-panel {grid-column:1/-1;padding:8px !important;}
+  #cabinet-lss .lss-ref-root:has(.lss-battle) .lss-ref-combat-stat {padding:5px !important;}
+  #cabinet-lss .lss-ref-root:has(.lss-battle) .lss-ref-name-row h2 {font-size:1.15rem !important;}
+  #cabinet-lss .lss-ref-root:has(.lss-battle) .lss-ref-identity-panel {padding:6px !important;}
+  #cabinet-lss .lss-ref-root:has(.lss-battle) .lss-ref-level-badge {width:54px !important;height:54px !important;}
+  #cabinet-lss .lss-ref-root:has(.lss-battle) :is(.lss-ref-portrait-frame,.lss-ref-portrait,.lss-ref-portrait-fallback) {min-height:96px !important;height:96px;}
+  #cabinet-lss .lss-battle {grid-template-columns:minmax(0,1.8fr) minmax(245px,1fr);}
+}

@@ -13,7 +13,7 @@
 // - история отделена и больше не смешивается с LSS
 // ============================================================
 
-import { ruleLabel, SKILL_LABELS, SKILL_BASE_STATS, skillLabel as renderSkillLabel } from "./modules/ruleGlossary.js";
+import { ruleLabel, ruleText, SKILL_LABELS, SKILL_BASE_STATS, skillLabel as renderSkillLabel } from "./modules/ruleGlossary.js";
 import {
   apiPost,
   fetchAccount,
@@ -9490,7 +9490,12 @@ function bindLssActions() {
     btn.addEventListener("click", () => {
       const die = btn.dataset.lssRollDie || "d20";
       const roll = rollSelectedDie(die);
-      renderLSS();
+      const group = btn.closest(".lss-ref-dice-buttons");
+      group.querySelectorAll("[data-lss-roll-die]").forEach((choice) => {
+        choice.classList.toggle("btn-primary", choice === btn);
+        choice.classList.toggle("btn-secondary", choice !== btn);
+      });
+      group.parentElement.querySelector(".lss-last-roll").textContent = formatSheetRoll(roll);
       showToast(`Бросок ${String(roll.type).toUpperCase()}: ${roll.result}`);
     });
   });
@@ -9701,11 +9706,27 @@ ${renderLssSourceBonusesPanel("quick")}        ${renderLssAsiFeatPanel("quick")}
   `;
 }
 
-function renderDiceDock() {
-  if (!LSS_STATE.profile || !LSS_STATE.dicePanelOpen) return "";
+function formatSheetRoll(roll) {
+  return roll ? `Последний: ${String(roll.type).toUpperCase()} → ${roll.result}` : "Выбери куб";
+}
+
+function renderSheetDice() {
   const last = LSS_STATE.lastRoll;
   const dieButtons = ["d4", "d6", "d8", "d10", "d12", "d20", "d100"];
+  return `
+      <div class="cart-buttons lss-ref-dice-buttons" style="display:flex; flex-wrap:wrap; gap:8px; margin-top:10px;">
+        ${dieButtons.map((die) => `
+          <button class="btn ${LSS_STATE.diceType === die ? "btn-primary" : "btn-secondary"}" type="button" data-lss-roll-die="${die}">
+            ${die.toUpperCase()}
+          </button>
+        `).join("")}
+      </div>
+      <output class="lss-last-roll">${escapeHtml(formatSheetRoll(last))}</output>
+  `;
+}
 
+function renderDiceDock() {
+  if (!LSS_STATE.profile || !LSS_STATE.dicePanelOpen) return "";
   return `
     <div class="cabinet-block lss-ref-dice-dock" style="margin:10px 0 12px; position:relative; z-index:3; overflow:visible;">
       <div class="flex-between" style="gap:8px; align-items:center;">
@@ -9715,20 +9736,10 @@ function renderDiceDock() {
         </div>
         <button class="btn btn-secondary" type="button" id="lssDiceToggleInlineBtn">Скрыть</button>
       </div>
-      <div class="cart-buttons lss-ref-dice-buttons" style="display:flex; flex-wrap:wrap; gap:8px; margin-top:10px;">
-        ${dieButtons.map((die) => `
-          <button class="btn ${LSS_STATE.diceType === die ? "btn-primary" : "btn-secondary"}" type="button" data-lss-roll-die="${die}">
-            ${die.toUpperCase()}
-          </button>
-        `).join("")}
-      </div>
-      <div class="muted" style="margin-top:8px; font-size:12px;">
-        ${last ? `Последний: <strong>${escapeHtml(String(last.type).toUpperCase())}</strong> → <strong>${escapeHtml(String(last.result))}</strong>` : "Выбери куб"}
-      </div>
+      ${renderSheetDice()}
     </div>
   `;
 }
-
 
 function renderHero(profile) {
   const name = unwrapValue(profile?.name, "Без имени");
@@ -9899,12 +9910,14 @@ function renderSkills(profile) {
   `;
 }
 
+const ATTACK_ICON = "M3 3l5 1 11 12-3 3L4 8Z M14 20l6-6 M18 18l4 4 M14 7l3-3 4-1-1 5-3 3 M10 15l-4 4 M4 14l6 6 M6 18l-4 4";
+
 function renderWeapons(profile) {
   const weapons = Array.isArray(profile?.weaponsList) ? profile.weaponsList : [];
 
   return `
     <div class="cabinet-block lss-attacks">
-      <h4>Оружие и боевые приёмы</h4>
+      <h4>Атаки <span class="muted">${weapons.length}</span></h4>
       ${
         weapons.length
           ? `
@@ -9920,15 +9933,15 @@ function renderWeapons(profile) {
                   return `
                     <article class="lss-attack-card">
                       <div>
-                        <strong>${escapeHtml(String(name))}</strong>
+                        <strong>${sheetIcon(ATTACK_ICON)} ${escapeHtml(String(name))}</strong>
                         <div class="muted">${[
                           ability && (STAT_LABELS[ability.toLowerCase()] || ability),
                           weapon?.isProf && "Владение",
                         ].filter(Boolean).map(escapeHtml).join(" · ")}</div>
                       </div>
                       <div><small>Атака</small><b>${escapeHtml(formatSigned(mod))}</b></div>
-                      <div><small>Урон</small><b>${escapeHtml(String(dmg))}</b></div>
-                      ${notes ? `<p class="muted">${escapeHtml(String(notes))}</p>` : ""}
+                      <div><small>Урон</small><b>${ruleText(String(dmg), escapeHtml)}</b></div>
+                      ${notes ? `<p class="muted">${ruleText(String(notes), escapeHtml)}</p>` : ""}
                     </article>
                   `;
                 })
@@ -10048,7 +10061,7 @@ function renderAlliesAndGoals(profile) {
 
 const LSS_TAB_DEFS = [
   { key: "overview", label: "Обзор", icon: "M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z M12 2v20" },
-  { key: "attacks", label: "Бой", icon: "M3 3l5 1 11 12-3 3L4 8Z M14 20l6-6 M18 18l4 4 M14 7l3-3 4-1-1 5-3 3 M10 15l-4 4 M4 14l6 6 M6 18l-4 4" },
+  { key: "attacks", label: "Бой", icon: ATTACK_ICON },
   { key: "equipment", label: "Снаряжение", icon: "M8 3Q12 10 16 3l6 4-3 5-2-1v10H7V11l-2 1-3-5Z" },
   { key: "spells", label: "Заклинания", icon: "M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15" },
   { key: "abilities", label: "Черты", icon: "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3Z" },
@@ -10182,8 +10195,18 @@ function renderSlotCount(slot) {
   </div>`;
 }
 
-function renderOverviewTab(profile) {
+function renderSheetResources(profile) {
   const slots = getSpellSlots(profile);
+  return `
+        ${slots.length ? `<section class="cabinet-block lss-overview-slots">
+          <h4>Ячейки заклинаний</h4>
+          <div>${slots.map(slot => `<div>${escapeHtml(String(slot.level))}-й круг ${renderSlotCount(slot)}</div>`).join("")}</div>
+        </section>` : ""}
+        ${renderStatesAndResources(profile)}
+  `;
+}
+
+function renderOverviewTab(profile) {
   return `
     <div class="lss-ref-overview-grid">
       <div class="lss-ref-overview-main">
@@ -10193,11 +10216,7 @@ function renderOverviewTab(profile) {
         ${renderLssImportAuditPanel(profile)}
       </div>
       <aside class="lss-ref-overview-side">
-        ${slots.length ? `<section class="cabinet-block lss-overview-slots">
-          <h4>Ячейки заклинаний</h4>
-          <div>${slots.map(slot => `<div>${escapeHtml(String(slot.level))}-й круг ${renderSlotCount(slot)}</div>`).join("")}</div>
-        </section>` : ""}
-        ${renderStatesAndResources(profile)}
+        ${renderSheetResources(profile)}
       </aside>
     </div>
   `;
@@ -10222,10 +10241,21 @@ function renderActiveLssTab(profile) {
   switch (active) {
     case "attacks":
       return `
-        ${renderWeapons(profile)}
-        <div class="cabinet-block lss-attacks">
-          <h4>Боевые заметки</h4>
-          <div class="lss-rich-block">${renderRichText(profile?.attacks, "Нет дополнительных заметок по атакам.")}</div>
+        <div class="lss-battle">
+          <div class="lss-battle-main">
+            ${renderWeapons(profile)}
+            <details class="cabinet-block lss-attacks">
+              <summary>Боевые заметки</summary>
+              <div class="lss-rich-block">${renderRichText(profile?.attacks, "Нет дополнительных заметок по атакам.")}</div>
+            </details>
+          </div>
+          <aside class="lss-battle-side">
+            ${LSS_STATE.dicePanelOpen ? "" : `<section class="cabinet-block lss-fast-roll">
+              <h4>Быстрый бросок</h4>
+              ${renderSheetDice()}
+            </section>`}
+            ${renderSheetResources(profile)}
+          </aside>
         </div>
       `;
     case "skills":
