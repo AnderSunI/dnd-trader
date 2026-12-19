@@ -7820,6 +7820,10 @@ function getPrettyRawPreview() {
 }
 
 
+function sheetIcon(path) {
+  return `<svg class="lss-sheet-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
+}
+
 function renderTopToolbar() {
   const sourceLabel = {
     empty: "пусто",
@@ -7838,7 +7842,7 @@ function renderTopToolbar() {
       <div class="lss-ref-brand">
         <div class="lss-ref-mark">✦</div>
         <div>
-          <div class="lss-ref-title">Лист персонажа</div>
+          <div class="lss-ref-title">Персонаж</div>
         </div>
       </div>
 
@@ -7856,10 +7860,10 @@ function renderTopToolbar() {
             <button class="btn btn-secondary" type="button" id="lssApplyCharacterPoolBtn">Взять</button>
           </div>
         ` : ""}
-        <button class="btn btn-primary" type="button" id="lssToggleImportBtn">${LSS_STATE.importPanelOpen ? "Скрыть JSON" : "📁 Загрузить"}</button>
-        <button class="btn btn-secondary" type="button" id="lssToggleEditBtn">${LSS_STATE.editPanelOpen ? "Скрыть конструктор" : hasProfile ? "🛠 Конструктор" : "✨ Создать"}</button>
-        <button class="btn btn-secondary" type="button" id="lssDiceToggleBtn" ${hasProfile ? "" : "disabled"}>${LSS_STATE.dicePanelOpen ? "Скрыть кубы" : "🎲 Кубы"}</button>
-        ${hasProfile ? `<button class="btn btn-success" type="button" id="lssSaveNowBtn">💾 Сохранить лист</button>` : ""}
+        <button class="btn btn-primary" type="button" id="lssToggleImportBtn">${sheetIcon("M2 19V5h7l3 3h10v11z M2 11h20")}${LSS_STATE.importPanelOpen ? "Скрыть JSON" : "Загрузить"}</button>
+        <button class="btn btn-secondary" type="button" id="lssToggleEditBtn">${sheetIcon("M4 16 17 3l4 4L8 20l-5 1z M14 6l4 4")}${LSS_STATE.editPanelOpen ? "К листу" : hasProfile ? "Конструктор" : "Создать"}</button>
+        <button class="btn btn-secondary" type="button" id="lssDiceToggleBtn" ${hasProfile ? "" : "disabled"}>${sheetIcon("M12 2 22 7v10l-10 5-10-5V7z M2 7l10 5 10-5 M12 12v10 M7 13v1 M17 13v1 M12 7h.1")}${LSS_STATE.dicePanelOpen ? "Скрыть кубы" : "Кубы"}</button>
+        ${hasProfile ? `<button class="btn btn-success" type="button" id="lssSaveNowBtn">${sheetIcon("M3 3h14l4 4v14H3z M7 3v6h9V3 M7 21v-8h10v8")} Сохранить</button>` : ""}
         <details class="lss-ref-sheet-options">
           <summary>Ещё</summary>
           ${hasProfile ? `<button class="btn btn-secondary" type="button" id="lssSaveAsNewBtn">Новая копия</button>
@@ -8217,7 +8221,7 @@ function renderEditPanel(profile) {
         <details class="lss-editor-section" id="lssEditIdentity" open>
           <summary>Основа персонажа</summary>
           <div class="profile-grid">
-            <div class="filter-group"><label>Имя</label><input id="lssEdit_name" type="text" maxlength="60" data-lss-text="name" value="${escapeHtml(safeText(unwrapValue(p.name, ""), ""))}" /></div>
+            <div class="filter-group"><label for="lssEdit_name">Имя</label><input id="lssEdit_name" type="text" maxlength="60" data-lss-text="name" value="${escapeHtml(safeText(unwrapValue(p.name, ""), ""))}" /></div>
             <div class="filter-group"><label>Класс</label><select id="lssEdit_charClass" data-lss-text="short">${getLssClassSelectOptionsHtml(unwrapValue(info.charClass, ""))}</select></div>
             <div class="filter-group"><label>Подкласс</label><select id="lssEdit_charSubclass" data-lss-text="short">${getLssSubclassSelectOptionsHtml(unwrapValue(info.charClass, ""), unwrapValue(info.charSubclass, ""))}</select><div id="lssEditSubclassHint">${renderLssSubclassHint(unwrapValue(info.charClass, ""), unwrapValue(info.charSubclass, ""), unwrapValue(info.level, 1))}</div></div>
             <div class="filter-group" id="lssEditHunterPreyGroup" ${/^(охотник|hunter)$/i.test(unwrapValue(info.charSubclass, "")) && Number(unwrapValue(info.level, 1)) >= 3 ? "" : "hidden"}>
@@ -9748,8 +9752,8 @@ function renderHero(profile) {
       <div class="lss-ref-portrait-frame">
         ${portraitUrl ? `
           <img class="lss-ref-portrait" src="${escapeHtml(portraitUrl)}" alt="${escapeHtml(String(name))}" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'; this.closest('.lss-ref-portrait-frame')?.classList.add('lss-ref-portrait-empty');" />
-        ` : `<div class="lss-ref-portrait-fallback">🧙</div>`}
-        <button class="lss-ref-photo-btn" type="button" id="lssQuickEditBtnCompact" title="Открыть конструктор">📷</button>
+        ` : `<div class="lss-ref-portrait-fallback">${sheetIcon("M12 1 22 6v11l-10 6-10-6V6z M2 17 12 1l10 16H2z M2 6l10 3 10-3 M12 9v14")}</div>`}
+        <button class="lss-ref-photo-btn" type="button" id="lssQuickEditBtnCompact" title="Открыть конструктор">${sheetIcon("M2 7h5l2-3h6l2 3h5v13H2z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0")}</button>
       </div>
 
       <div class="lss-ref-identity-panel">
@@ -9788,7 +9792,7 @@ function renderHero(profile) {
           </div>
         </div>
         <div class="lss-ref-mini-row">
-          <span>Врем. HP <b>${escapeHtml(String(hpTemp))}</b></span>
+          <span>Врем. ОЗ <b>${escapeHtml(String(hpTemp))}</b></span>
           <span>СЛ <b>${escapeHtml(String(spell.saveDc))}</b></span>
           <span>Атака <b>${escapeHtml(formatSigned(spell.attack))}</b></span>
         </div>
@@ -10045,13 +10049,13 @@ function renderAlliesAndGoals(profile) {
 const LSS_TAB_DEFS = [
   { key: "overview", label: "Обзор", icon: "⌘" },
   { key: "attacks", label: "Бой", icon: "⚔" },
-  { key: "skills", label: "Навыки", icon: "✦" },
-  { key: "abilities", label: "Черты", icon: "✹" },
   { key: "equipment", label: "Снаряжение", icon: "◈" },
+  { key: "spells", label: "Заклинания", icon: "✧" },
+  { key: "abilities", label: "Черты", icon: "✹" },
+  { key: "skills", label: "Навыки", icon: "✦" },
   { key: "personality", label: "Личность", icon: "◌" },
   { key: "goals", label: "Цели", icon: "◎" },
   { key: "notes", label: "Заметки", icon: "✎" },
-  { key: "spells", label: "Заклинания", icon: "✧" },
 ];
 
 
@@ -10171,31 +10175,33 @@ function renderProfAndLanguages(profile) {
 }
 
 
-function renderOverviewSupportGrid(profile) {
-  return `
-    <div style="display:flex; flex-direction:column; gap:10px; min-width:0;">
-      ${renderStatesAndResources(profile)}
-      ${renderPassiveSenses(profile)}
-      ${renderProfAndLanguages(profile)}
-    </div>
-  `;
+function renderSlotCount(slot) {
+  return `<div class="lss-slot-count">
+    <strong>${escapeHtml(String(Math.max(0, slot.total - slot.filled)))} / ${escapeHtml(String(slot.total))}</strong>
+    ${Number.isInteger(slot.total) && slot.total > 0 && slot.total <= 9 ? `<span aria-hidden="true">${Array.from({ length: slot.total }, (_, i) => `<i class="${i < slot.total - slot.filled ? "available" : ""}"></i>`).join("")}</span>` : ""}
+  </div>`;
 }
 
-
 function renderOverviewTab(profile) {
+  const slots = getSpellSlots(profile);
   return `
     <div class="lss-ref-overview-grid">
       <div class="lss-ref-overview-main">
-        ${renderLssImportAuditPanel(profile)}
         ${renderStatsCompact(profile)}
+        ${renderPassiveSenses(profile)}
+        ${renderProfAndLanguages(profile)}
+        ${renderLssImportAuditPanel(profile)}
       </div>
       <aside class="lss-ref-overview-side">
-        ${renderOverviewSupportGrid(profile)}
+        ${slots.length ? `<section class="cabinet-block lss-overview-slots">
+          <h4>Ячейки заклинаний</h4>
+          <div>${slots.map(slot => `<div>${escapeHtml(String(slot.level))}-й круг ${renderSlotCount(slot)}</div>`).join("")}</div>
+        </section>` : ""}
+        ${renderStatesAndResources(profile)}
       </aside>
     </div>
   `;
 }
-
 
 function renderLssTabs() {
   const active = LSS_STATE.activeTab || "overview";
@@ -10470,10 +10476,7 @@ function renderSpellcasting(profile) {
                     (slot) => `
                       <div class="stat-box lss-mini-box" style="padding:9px 10px; min-height:auto;">
                         <div class="muted">${escapeHtml(String(slot.level))}-й круг</div>
-                        <div class="lss-slot-count">
-                          <strong>${escapeHtml(String(Math.max(0, slot.total - slot.filled)))} / ${escapeHtml(String(slot.total))}</strong>
-                          ${Number.isInteger(slot.total) && slot.total > 0 && slot.total <= 9 ? `<span aria-hidden="true">${Array.from({ length: slot.total }, (_, i) => `<i class="${i < slot.total - slot.filled ? "available" : ""}"></i>`).join("")}</span>` : ""}
-                        </div>
+                        ${renderSlotCount(slot)}
                       </div>
                     `
                   )
@@ -10732,8 +10735,8 @@ export function renderLSS() {
       profile
         ? `
           <div class="lss-root lss-ref-root">
-            <div id="lssHeroSection">${renderHero(profile)}</div>
             <div id="lssTabsSection">${renderLssTabs()}</div>
+            <div id="lssHeroSection">${renderHero(profile)}</div>
             <div id="lssActivePanel" class="lss-ref-active-panel">${renderActiveLssTab(profile)}</div>
           </div>
         `
