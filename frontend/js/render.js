@@ -1627,7 +1627,11 @@ function buildTraderHeader(trader, tabsMarkup = "") {
   const repTitle = getTraderRelationshipLabel(trader);
   const skillTitle = trader?.skill_label || getTraderLevelLabel(trader?.trader_level || trader?.level || 1);
   const currentDiscount = getTraderDiscountDisplay(trader);
-  const restockButtonsMarkup = buildRestockButtonsMarkup(trader?.id);
+  const canRestock = window.__appUserRole === "gm";
+  const stockPanel = canRestock
+    ? buildRestockButtonsMarkup(trader?.id)
+    : `<div class="merchant-focus"><strong>Специализация</strong>
+        <span>${escapeHtml(specializationPreview(trader).replace(/^профессия:\s*/i, ""))}</span></div>`;
   const traderLevel = Number(trader?.trader_level || trader?.level || 1) || 1;
   const walletLabel = trader?.money_label || trader?.gold_label || trader?.gold || "—";
 
@@ -1643,7 +1647,7 @@ function buildTraderHeader(trader, tabsMarkup = "") {
             </div>` : ""}
             <div class="shop-standing">${escapeHtml(repTitle)} · ${escapeHtml(String(relationshipProgress.percent))}%</div>
           </div>
-          ${restockButtonsMarkup}
+          ${stockPanel}
         </aside>
         <section class="merchant-heading">
           ${buildTraderModalChrome(trader)}

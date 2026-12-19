@@ -63,6 +63,7 @@ export function applyLocalGuestRestockToTrader({
   if (!trader || !Array.isArray(trader.items)) return false;
 
   for (const item of trader.items) {
+    if (item.restock_locked) continue;
     const baseStock = Math.max(1, safeNumber(item.stock_orig ?? item.stock, 1));
     const currentStock = Math.max(0, safeNumber(item.stock ?? item.quantity, 0));
 

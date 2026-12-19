@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 
-from ..auth import get_optional_current_user
+from ..auth import get_current_gm_user, get_optional_current_user
 from ..models import (
     Item,
     PartyMembership,
@@ -23,6 +23,10 @@ from ..services.trader_progression import (
     trader_discount_percent,
     trader_skill_label as legacy_reputation_skill_label,
 )
+
+class TraderRestockRequest(BaseModel):
+    reroll: bool = False
+
 
 def create_traders_router(
     *,
@@ -41,11 +45,6 @@ def create_traders_router(
     - деньги торговца наружу отдаём уже через новую money-модель
     """
     router = APIRouter(tags=["traders"])
-
-    class TraderRestockRequest(BaseModel):
-        # Если true — делаем мягкий "реролл" количества.
-        # Если false — просто дотягиваем до базового запаса.
-        reroll: bool = False
 
     # ========================================================
     # 🧰 HELPERS
@@ -463,6 +462,7 @@ def create_traders_router(
             "stock": quantity,
             "quantity": quantity,
             "stock_orig": safe_int(item.stock, quantity),
+            "restock_locked": bool(trader_slot and trader_slot.restock_locked),
 
             # База / original
             "base_price_gold": base_gold,
@@ -860,6 +860,7 @@ def create_traders_router(
     def restock_trader(
         trader_id: int,
         payload: TraderRestockRequest,
+        _gm: User = Depends(get_current_gm_user),
         db: Session = Depends(get_db),
     ):
         """

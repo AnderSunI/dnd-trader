@@ -200,7 +200,7 @@ export async function apiRequest(url, options = {}) {
       clearStoredAuthSession(message);
       throw new Error(AUTH_EXPIRED_MESSAGE);
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: response.status });
   }
 
   return payload;
@@ -423,21 +423,12 @@ export async function restockTrader(traderId, { reroll = false } = {}) {
 
   // Держим fallback-маршрут для совместимости старых стендов,
   // где мог использоваться /trader/{id}/restock вместо /traders/{id}/restock.
-  const attempts = [
-    () => apiPost(`/traders/${id}/restock`, payload),
-    () => apiPost(`/trader/${id}/restock`, payload),
-  ];
-
-  let lastError = null;
-  for (const attempt of attempts) {
-    try {
-      return await attempt();
-    } catch (error) {
-      lastError = error;
-    }
+  try {
+    return await apiPost(`/traders/${id}/restock`, payload);
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    return apiPost(`/trader/${id}/restock`, payload);
   }
-
-  throw lastError || new Error("Не удалось выполнить restock торговца");
 }
 
 

@@ -5941,3 +5941,10 @@ body.trader-modal-open {
   .merchant-side .stock-options button {font-size:12px;}
   .stock-item .item-actions button .market-icon {width:13px;height:13px;margin:0;}
 }
+
+.merchant-focus {display:grid;gap:6px;padding:14px 6px;color:#c1cece;font:15px/1.45 "Segoe UI",sans-serif;}
+.merchant-focus strong {color:#ebc480;font:600 17px Georgia,serif;}
+@media(max-width:980px) {
+  .merchant-focus {display:none;}
+  .shop-layout:not(:has(.stock-options)) .shop-stock {grid-row:3;}
+}

@@ -141,6 +141,10 @@ export function createRestockTraderAction({
       return;
     }
 
+    if (state.token && getEffectiveRole() !== "gm") {
+      showToast("Только мастер может менять запасы");
+      return;
+    }
     if (!state.token) {
       await handleGuestRestockFlow({
         traderId: id,
@@ -174,7 +178,7 @@ export function createRestockTraderAction({
         renderAllLocalState,
       });
     } catch (error) {
-      showToast(`Ошибка restock: ${error?.message || "не удалось обновить ассортимент"}`);
+      showToast(`Не удалось изменить запасы: ${error?.message || "не удалось обновить ассортимент"}`);
     } finally {
       state.isBusy = false;
       syncBusyUiState();
