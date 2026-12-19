@@ -32,6 +32,62 @@ class TradeFlow(unittest.TestCase):
         return (db.get(User, 1).money_cp_total, db.get(Trader, 1).money_cp_total,
                 db.get(TraderItem, (1, 1)).quantity, owned.quantity if owned else 0)
 
+    def test_account_purchase_and_selected_character_equipment(self):
+        from app.models import PartyTable, PartyMembership
+        from app.routers.gm import create_gm_router
+
+        db = self.db
+        user = db.get(User, 1)
+        first = db.get(Character, 1)
+        first.data = {"lss": {"vitality": {"ac": {"value": 11}}}}
+        sword = {"instance_id": "blade", "slot": "main_hand", "equipped": True}
+        shield = {"instance_id": "owned", "name": "Shield", "slot": "off_hand",
+                  "equipped": False, "weight_lb": 6}
+        sheet = {"vitality": {"ac": {"value": 14}}, "inventory": [sword, shield]}
+        second = Character(id=2, user_id=1, data={"lss": sheet})
+        actor = dict(entry_id="hero", entry_type="member", membership_id=1,
+                     selected_character_id=2, user_id=1, ac=15, sheet_ac_base=14)
+        combat = dict(active=True, revision=3, entries=[actor])
+        db.add_all([second, PartyTable(id=1, token="test", owner_user_id=1,
+                                      settings={"combat": combat}),
+                    PartyMembership(id=1, table_id=1, user_id=1, status="active",
+                                    selected_character_id=2)])
+        db.flush()
+        user.active_character_id = 2
+        item = db.get(Item, 1)
+        item.name, item.weight = "Shield", 6
+        db.commit()
+
+        router = create_gm_router(get_db=lambda: db)
+        preview = next(r.endpoint for r in router.routes if r.name == "preview_equipment")
+
+        def check(ac, free):
+            result = preview(1, "hero", current_user=user, db=db)
+            self.assertEqual((result["sheet_ac"], result["ac"], result["free_hand"]),
+                             (ac, ac + 1, free))
+
+        check(14, True)
+        buy_item(**self.args, quantity=2)
+        db.expire_all()
+        rows = get_player_inventory(db=db, user_id=1)["items"]
+        self.assertEqual([(r["id"], r["weight"] * r["quantity"]) for r in rows], [(1, 12)])
+        self.assertEqual(second.data["lss"], sheet)
+        self.assertEqual(first.data["lss"]["vitality"]["ac"]["value"], 11)
+        check(14, True)
+
+        # Simulate saving the existing sheet shield, without linking by display name.
+        second.data = {"lss": {**sheet, "inventory": [sword, dict(shield, equipped=True)]}}
+        db.commit()
+        check(14, False)
+        second.data = {"lss": {**second.data["lss"], "vitality": {"ac": {"value": 16}}}}
+        db.commit()
+        check(16, False)
+        sell_item(**self.args, quantity=1)
+        db.expire_all()
+        self.assertEqual(db.query(UserItem).one().quantity, 1)
+        self.assertEqual(second.data["lss"]["inventory"][1]["instance_id"], "owned")
+        check(16, False)
+
     def test_round_trip(self):
         before = self.snapshot()
         buy = buy_item(**self.args, quantity=3)
