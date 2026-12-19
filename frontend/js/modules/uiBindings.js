@@ -39,8 +39,8 @@ export function bindToolbarButtons({
       const ids = new Set([...state.cart, ...state.reserved].map(row => row.trader_id).filter(Boolean));
       const shops = await Promise.all([...ids].map(id => refreshTraderById(id)));
       if (shops.includes(null)) showToast("Не все остатки удалось обновить");
-      syncGlobalStateBridges();
     }
+    syncGlobalStateBridges();
     renderCart(state.cart);
     updateCartCounter();
     updateCartTotalLabels();

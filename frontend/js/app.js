@@ -48,7 +48,7 @@ import {
   getCartExistingQuantity,
   removeCollectionItem,
 } from "./modules/inventoryActions.js";
-import { createTradeActions } from "./modules/tradeActions.js";
+import { createTradeActions, refreshSavedPrices } from "./modules/tradeActions.js";
 import {
   bindAuthButtons,
   bindModalButtons,
@@ -1246,6 +1246,7 @@ async function syncOpenTraderModalIfVisible(preferredTraderId = null) {
 function syncGlobalStateBridges() {
   const effectiveRole = getEffectiveRole();
 
+  refreshSavedPrices(STATE, getTraderItem);
   window.__appState = STATE;
   window.__appCartState = STATE.cart;
   window.__appStateInventory = STATE.inventory;
@@ -1559,10 +1560,7 @@ function getTraderMoneyFromTradePayload(payload) {
 }
 
 function getCartEntryTotalCp(item) {
-  return (
-    moneyPartsToCp(item.price_gold, item.price_silver, item.price_copper) *
-    Math.max(1, safeNumber(item.quantity, 1))
-  );
+  return getItemTradeCp(item, item.quantity);
 }
 
 function getCartTotalCp() {

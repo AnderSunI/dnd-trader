@@ -432,28 +432,6 @@ export async function restockTrader(traderId, { reroll = false } = {}) {
 }
 
 
-function getClientMoneyCpTotal() {
-  try {
-    const direct = Number(window.__appMoneyCpTotal);
-    if (Number.isFinite(direct) && direct >= 0) return Math.floor(direct);
-
-    const state = window.__appState || {};
-    const userMoney = Number(state?.user?.money_cp_total);
-    if (Number.isFinite(userMoney) && userMoney >= 0) return Math.floor(userMoney);
-
-    const guestMoney = Number(state?.guestMoneyCp);
-    if (Number.isFinite(guestMoney) && guestMoney >= 0) return Math.floor(guestMoney);
-
-    const bridgeUserMoney = Number(window.__appUser?.money_cp_total);
-    if (Number.isFinite(bridgeUserMoney) && bridgeUserMoney >= 0) return Math.floor(bridgeUserMoney);
-  } catch (_) {}
-
-  return null;
-}
-
-// ------------------------------------------------------------
-// 🎒 INVENTORY / TRADE
-// ------------------------------------------------------------
 export async function fetchPlayerInventory(traderId = null) {
   if (traderId !== null && traderId !== undefined && traderId !== "") {
     return apiGet(
@@ -464,17 +442,14 @@ export async function fetchPlayerInventory(traderId = null) {
   return apiGet("/inventory/me");
 }
 
-export async function buyItem(itemId, traderId, quantity = 1) {
+export async function buyItem(itemId, traderId, quantity = 1, maxUnitPriceCp = null) {
   const payload = {
     trader_id: Number(traderId),
     item_id: Number(itemId),
     quantity: Math.max(1, Number(quantity || 1)),
   };
 
-  const clientMoneyCpTotal = getClientMoneyCpTotal();
-  if (clientMoneyCpTotal !== null) {
-    payload.client_money_cp_total = clientMoneyCpTotal;
-  }
+  if (maxUnitPriceCp != null) payload.max_unit_price_cp = maxUnitPriceCp;
 
   return apiPost("/inventory/buy", payload);
 }

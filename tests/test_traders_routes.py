@@ -3,6 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 from app import auth
+from app.routers.inventory import create_inventory_router
 
 from fastapi import FastAPI
 from sqlalchemy import create_engine
@@ -32,6 +33,7 @@ class TraderRoutes(unittest.IsolatedAsyncioTestCase):
         self.app = FastAPI()
         self.app.dependency_overrides[auth.get_db] = get_db
         self.app.dependency_overrides[get_optional_current_user] = lambda: None
+        self.app.include_router(create_inventory_router(get_db))
         self.app.include_router(create_traders_router(
             get_db=get_db,
             calculate_buy_price_split=calculate_buy_price_split,
@@ -130,3 +132,37 @@ class TraderRoutes(unittest.IsolatedAsyncioTestCase):
         with patch("app.routers.traders.random.uniform", return_value=0.8):
             await self.request(path, payload={"reroll": True}, user_id=3)
         self.assertEqual(stock(), [8, 2])
+
+    async def test_purchase_ceiling_and_wallet(self):
+        from app.services.pricing import relationship_discount_percent
+        score = next(i for i in range(6000) if
+                     relationship_discount_percent(i+1) > relationship_discount_percent(i))
+        with Session(self.engine) as db:
+            db.add_all([
+                User(id=1, email="buyer@example.invalid", hashed_password="unused", role="player",
+                     money_cp_total=1000000, is_active=True),
+                Trader(id=1, name="Iris", type="herbs", reputation=score, gold=10),
+                Item(id=1, name="Mint", category="plants", price_gold=30),
+                TraderItem(trader_id=1, item_id=1, quantity=5, price_gold=30),
+            ])
+            db.commit()
+        await self.request("/inventory/money", 403, payload={"money_cp_total": 7}, user_id=1)
+        price = 3000 * (100 - relationship_discount_percent(score))
+        payload = dict(trader_id=1, item_id=1, quantity=1, client_money_cp_total=7,
+                       max_unit_price_cp=price-1)
+        denial = await self.request("/inventory/buy", 400, payload=payload, user_id=1)
+        self.assertIn("Цена выросла", denial["detail"])
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(User, 1).money_cp_total, 1000000)
+            self.assertEqual(db.get(TraderItem, (1, 1)).quantity, 5)
+            self.assertEqual(db.get(Trader, 1).money_cp_total, 100000)
+        payload["max_unit_price_cp"] = price
+        first = await self.request("/inventory/buy", payload=payload, user_id=1)
+        second = await self.request("/inventory/buy", payload=payload, user_id=1)
+        self.assertEqual(first["total_paid_cp"], price)
+        self.assertLess(second["total_paid_cp"], price)
+        paid = price + second["total_paid_cp"]
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(User, 1).money_cp_total, 1000000-paid)
+            self.assertEqual(db.get(Trader, 1).money_cp_total, 100000+paid)
+            self.assertEqual(db.get(TraderItem, (1, 1)).quantity, 3)

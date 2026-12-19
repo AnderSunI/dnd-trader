@@ -30,12 +30,12 @@ assert.deepEqual(state.reserved,[]);
 console.log("Cart transfer, limits, missing trader item, isolation and release passed");
 
 const tradeCode = await readFile(new URL("../frontend/js/modules/tradeActions.js", import.meta.url));
-const { createTradeActions } = await import("data:text/javascript;base64," + tradeCode.toString("base64"));
+const { createTradeActions, refreshSavedPrices } = await import("data:text/javascript;base64," + tradeCode.toString("base64"));
 const { consumeCollectionEntry } = await import("data:text/javascript;base64," + code.toString("base64"));
 globalThis.confirm = () => true;
 const shop = {id: 1, cp: 10000};
 const goods = {id: 7, name:"Mint", stock:5, price_gold:1, price_silver:2, price_copper:3};
-const row = { trader_id:1, item_id:7, quantity:2 };
+const row = { ...goods, trader_id:1, item_id:7, quantity:2 };
 const local = {cart:[{...row}], reserved:[{...row}], inventory:[], guestMoneyCp:100000};
 const trade = createTradeActions({
   state:local, safeNumber:Number, getTraderById:()=>shop, getTraderItem:(_,id)=>id===7 ? goods : {...goods,id:8,stock:0},
@@ -100,7 +100,7 @@ const calls=[],refreshes=[];
 const serverTrade = createTradeActions({
   state:remote, safeNumber:Number, getCartTotalUnits:()=>5, setBusy:noop,
   getTraderById:()=>shop,getTraderItem:()=>goods,getTraderMoneyCp:()=>0,
-  moneyPartsToCp:()=>10203, getCurrentMoneyLabel:()=>"", setTraderMoneyCp:noop,
+  moneyPartsToCp:()=>10203, formatMoneyCp:String, getCurrentMoneyLabel:()=>"", setTraderMoneyCp:noop,
   apiBuyItem:async(id,traderId,qty)=>{
     calls.push([id,traderId,qty]);
     if(id===8) throw new Error("Нет в наличии");
@@ -123,3 +123,12 @@ assert.deepEqual(partial.errors,["Basil: Нет в наличии"]);
 assert.deepEqual(remote.cart,[missing]);
 assert.deepEqual(remote.reserved,[row]);
 console.log("Authenticated checkout with simulated partial refusal passed");
+
+const saved = {cart:[{...row,price_label:"old"}],reserved:[{...row,buy_price_label:"old"}]};
+refreshSavedPrices(saved,()=>({...goods,buy_price_gold:0,buy_price_silver:90,buy_price_copper:5}));
+for (const entry of [...saved.cart,...saved.reserved]) {
+  assert.deepEqual([entry.price_gold,entry.price_silver,entry.price_copper],[0,90,5]);
+  assert.equal(entry.buy_price_label,"");
+  assert.equal(entry.quantity,2);
+}
+console.log("Repriced saved cart and reserve in copper");

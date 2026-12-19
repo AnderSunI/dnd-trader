@@ -47,6 +47,18 @@ export function getBuyConfirmItem({
   return fromTrader || findCartItemByTraderAndItemId(cart, traderId, itemId);
 }
 
+export function refreshSavedPrices(state, getTraderItem) {
+  for (const entry of [...state.cart, ...state.reserved]) {
+    const item = getTraderItem(entry.trader_id, entry.item_id || entry.id);
+    if (!item) continue;
+    for (const unit of ["gold", "silver", "copper"]) {
+      const price = item["buy_price_" + unit] ?? item["price_" + unit] ?? 0;
+      entry["price_" + unit] = entry["buy_price_" + unit] = price;
+    }
+    entry.price_label = entry.buy_price_label = item.buy_price_label || item.price_label || "";
+  }
+}
+
 export function createTradeActions(deps) {
   const {
     state,
@@ -83,6 +95,12 @@ export function createTradeActions(deps) {
     consumeCollectionEntry,
     getCartTotalUnits,
   } = deps;
+
+  function unitPrice(item) {
+    return moneyPartsToCp(item.buy_price_gold ?? item.price_gold ?? 0,
+      item.buy_price_silver ?? item.price_silver ?? 0,
+      item.buy_price_copper ?? item.price_copper ?? 0);
+  }
 
   function normalizeTraderId(value) {
     const id = Number(value);
@@ -203,7 +221,7 @@ export function createTradeActions(deps) {
     return result;
   }
 
-  async function applyServerBuy(traderId, itemId, quantity = 1) {
+  async function applyServerBuy(traderId, itemId, quantity, maxUnitPriceCp) {
     const traderBeforeCp = getTraderMoneyCp(getTraderById(traderId));
     const traderItemBefore = getTraderItem(traderId, itemId);
     const itemBuyCp = traderItemBefore
@@ -214,7 +232,7 @@ export function createTradeActions(deps) {
         ) * Math.max(1, safeNumber(quantity, 1))
       : 0;
 
-    const payload = await apiBuyItem(itemId, traderId, quantity);
+    const payload = await apiBuyItem(itemId, traderId, quantity, maxUnitPriceCp);
     updateUserMoneyFromPayload(payload);
     patchTraderFromTradePayload(traderId, itemId, payload, quantity, "buy");
 
@@ -247,9 +265,10 @@ export function createTradeActions(deps) {
     });
     const traderBefore = getTraderById(traderId);
 
+    const ceiling = settings.maxUnitPriceCp ?? unitPrice(itemBefore || {});
     if (!skipConfirm) {
       const itemName = itemBefore?.name || "предмет";
-      if (!confirmTradeAction("Купить", itemName, qty)) return { cancelled: true };
+      if (!confirm(`Купить ${itemName} × ${qty} за ${formatMoneyCp(ceiling * qty)}?`)) return { cancelled: true };
     }
 
     try {
@@ -257,7 +276,7 @@ export function createTradeActions(deps) {
       let snapshot = null;
 
       if (state.token) {
-        const payload = await applyServerBuy(traderId, itemId, qty);
+        const payload = await applyServerBuy(traderId, itemId, qty, ceiling);
         snapshot = buildServerBuySnapshot({
           playerMoneyLabel: getCurrentMoneyLabel(),
           trader: getTraderById(traderId),
@@ -265,6 +284,7 @@ export function createTradeActions(deps) {
           payload,
         });
       } else {
+        if (itemBefore && unitPrice(itemBefore) > ceiling) throw new Error("Цена выросла. Проверьте корзину.");
         snapshot = applyLocalBuy(traderId, itemId, qty);
       }
 
@@ -292,6 +312,11 @@ export function createTradeActions(deps) {
       return snapshot;
     } catch (error) {
       console.error(error);
+      if (state.token && source !== "cart") {
+        await refreshTraderById(traderId);
+        renderAllLocalState();
+        await syncOpenTraderModalIfVisible(traderId);
+      }
       showToast(error.message || "Ошибка покупки");
       throw error;
     } finally {
@@ -425,12 +450,14 @@ export function createTradeActions(deps) {
       return buildCheckoutResult({ errors: ["Корзина пуста"] });
     }
 
+    const items = state.cart.map(entry => ({...entry, ceiling:unitPrice(entry)}));
+    const total = items.reduce((sum, entry) => sum + entry.ceiling * entry.quantity, 0);
     const totalItems = getCartTotalUnits();
-    if (!confirm(`Оформить корзину? Позиций: ${state.cart.length}, предметов: ${totalItems}.`)) {
+    if (!confirm(`Оформить корзину? Позиций: ${state.cart.length}, предметов: ${totalItems}. До ${formatMoneyCp(total)}.`)) {
       return buildCheckoutResult({ errors: ["cancelled"] });
     }
 
-    const items = [...state.cart];
+
     const errors = [];
     let purchased = 0;
 
@@ -439,6 +466,7 @@ export function createTradeActions(deps) {
         await buyItem(entry.trader_id, entry.item_id || entry.id, entry.quantity, {
           skipConfirm: true,
           source: "cart",
+          maxUnitPriceCp: entry.ceiling,
         });
         purchased += 1;
       } catch (error) {

@@ -277,6 +277,7 @@ def buy_item(
     trader_id: int,
     item_id: int,
     quantity: int = 1,
+    max_unit_price_cp: int | None = None,
 ) -> dict:
     quantity = normalize_quantity(quantity)
 
@@ -298,6 +299,8 @@ def buy_item(
             base_copper=int(slot.price_copper or 0),
             trader_reputation=int(trader.reputation or 0),
         )
+        if max_unit_price_cp is not None and unit_buy_price_cp > max_unit_price_cp:
+            raise ValueError("Цена выросла. Проверьте новую цену и подтвердите покупку ещё раз.")
         total_price_cp = unit_buy_price_cp * quantity
 
         if not has_enough_money(user.money_cp_total, total_price_cp):

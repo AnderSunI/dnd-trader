@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from ..auth import get_current_active_user
+from ..auth import get_current_active_user, get_current_gm_user
 from ..models import User
 from ..services.inventory import (
     buy_item,
@@ -22,10 +22,10 @@ class InventoryTradeRequest(BaseModel):
     trader_id: int
     item_id: int
     quantity: int = 1
-    # Frontend может передать текущий баланс в медных монетах.
-    # Это нужно для тестового GM-режима: поле золота на фронте
-    # должно синхронизироваться с сервером перед покупкой.
-    client_money_cp_total: int | None = None
+
+
+class InventoryBuyRequest(InventoryTradeRequest):
+    max_unit_price_cp: int | None = None
 
 
 class InventoryMoneyRequest(BaseModel):
@@ -70,21 +70,6 @@ def resolve_money_cp(payload: InventoryMoneyRequest) -> int:
     )
 
 
-def sync_user_money_from_client(
-    *,
-    db: Session,
-    user: User,
-    money_cp_total: int | None,
-) -> None:
-    cp = normalize_cp(money_cp_total)
-    if cp is None:
-        return
-
-    user.money_cp_total = cp
-    db.add(user)
-    db.flush()
-
-
 # ============================================================
 # 🧩 ROUTER FACTORY
 # ============================================================
@@ -105,7 +90,7 @@ def create_inventory_router(get_db) -> APIRouter:
 
     @router.post("/buy")
     def buy_endpoint(
-        payload: InventoryTradeRequest,
+        payload: InventoryBuyRequest,
         current_user: User = Depends(get_current_active_user),
         db: Session = Depends(get_db),
     ):
@@ -113,20 +98,13 @@ def create_inventory_router(get_db) -> APIRouter:
         Купить предмет.
         """
         try:
-            # Если frontend только что поменял тестовое золото,
-            # синхронизируем его до проверки цены.
-            sync_user_money_from_client(
-                db=db,
-                user=current_user,
-                money_cp_total=payload.client_money_cp_total,
-            )
-
             return buy_item(
                 db=db,
                 user_id=current_user.id,
                 trader_id=payload.trader_id,
                 item_id=payload.item_id,
                 quantity=payload.quantity,
+                max_unit_price_cp=payload.max_unit_price_cp,
             )
         except ValueError as exc:
             raise HTTPException(
@@ -169,7 +147,7 @@ def create_inventory_router(get_db) -> APIRouter:
     @router.patch("/money")
     def update_money_endpoint(
         payload: InventoryMoneyRequest,
-        current_user: User = Depends(get_current_active_user),
+        current_user: User = Depends(get_current_gm_user),
         db: Session = Depends(get_db),
     ):
         """
