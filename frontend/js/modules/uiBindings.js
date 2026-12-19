@@ -17,6 +17,7 @@ export function bindToolbarButtons({
   updateInventoryCounter,
   initCabinetModulesIfNeeded,
   openCabinet,
+  refreshTraderById,
   loadTraders,
   loadInventoryFromServer,
 }) {
@@ -33,7 +34,13 @@ export function bindToolbarButtons({
     });
   }
 
-  getEl("viewCartBtn")?.addEventListener("click", () => {
+  getEl("viewCartBtn")?.addEventListener("click", async () => {
+    if (state.token) {
+      const ids = new Set([...state.cart, ...state.reserved].map(row => row.trader_id).filter(Boolean));
+      const shops = await Promise.all([...ids].map(id => refreshTraderById(id)));
+      if (shops.includes(null)) showToast("Не все остатки удалось обновить");
+      syncGlobalStateBridges();
+    }
     renderCart(state.cart);
     updateCartCounter();
     updateCartTotalLabels();
@@ -52,7 +59,15 @@ export function bindToolbarButtons({
   getEl("clearCartBtnModal")?.addEventListener("click", clearCart);
 
   getEl("checkoutCartBtn")?.addEventListener("click", async () => {
-    await window.checkoutCart();
+    const result = await window.checkoutCart();
+    if (result?.failed) {
+      const summary = document.createElement("p");
+      summary.setAttribute("role", "status");
+      summary.className = "stock-warning";
+      summary.textContent = `Куплено позиций: ${result.purchased}. Остались в корзине: ${result.failed}. ${result.errors.join(" · ")}`;
+      getEl("cart-container").prepend(summary);
+      summary.scrollIntoView({block:"nearest"});
+    }
   });
 
   getEl("viewInventoryBtn")?.addEventListener("click", () => {

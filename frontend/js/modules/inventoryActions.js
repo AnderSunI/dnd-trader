@@ -105,7 +105,7 @@ export function createInventoryActions({
     );
     const nextQty = existingQty + qty;
 
-    if (available > 0 && nextQty > available) {
+    if (nextQty > available) {
       showToast(`У торговца только ${available} шт.`);
       return;
     }
@@ -185,6 +185,15 @@ export function createInventoryActions({
     showToast(`Снят резерв: ${removed?.name || "предмет"}`);
   }
 
+  function reduceCartToStock(itemId, traderId) {
+    const row = findCartItemByTraderAndItemId(state.cart, traderId, itemId);
+    const stock = getAvailableStock(getTraderItem(traderId, itemId), safeNumber);
+    if (!row || stock < 1 || stock >= row.quantity) return;
+    row.quantity = stock;
+    syncGlobalStateBridges();
+    renderAllLocalState();
+  }
+
   function removeFromCart(itemId, traderId = null) {
     const removed = removeCollectionItem(state.cart, itemId, traderId);
     if (!removed) {
@@ -243,6 +252,7 @@ export function createInventoryActions({
     addToCart,
     reserveItem,
     unreserveItem,
+    reduceCartToStock,
     removeFromCart,
     clearCartAction,
     removeInventoryItem,

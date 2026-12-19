@@ -38,7 +38,7 @@ const goods = {id: 7, name:"Mint", stock:5, price_gold:1, price_silver:2, price_
 const row = { trader_id:1, item_id:7, quantity:2 };
 const local = {cart:[{...row}], reserved:[{...row}], inventory:[], guestMoneyCp:100000};
 const trade = createTradeActions({
-  state:local, safeNumber:Number, getTraderById:()=>shop, getTraderItem:()=>goods,
+  state:local, safeNumber:Number, getTraderById:()=>shop, getTraderItem:(_,id)=>id===7 ? goods : {...goods,id:8,stock:0},
   getCurrentMoneyLabel:()=>String(local.guestMoneyCp), getCurrentMoneyCp:()=>local.guestMoneyCp, getTraderMoneyCp:t=>t.cp,
   setTraderMoneyCp:(t,cp)=>{t.cp=cp;}, getCartTotalUnits:()=>2,
   moneyPartsToCp:(g,s,c)=>g*10000+s*100+c, formatMoneyCp:String,
@@ -66,3 +66,60 @@ try {
 } finally { console.error=originalError; }
 assert.deepEqual(balances(),[74493,0,3,2]);
 console.log("Guest checkout, separate reserve purchase and resale passed");
+
+item.stock=0;
+actions.addToCart(1,7,1);
+assert.deepEqual(state.cart.map(i=>i.trader_id),[2]);
+item.stock=5;
+actions.addToCart(1,7,5);
+item.stock=2;
+actions.reduceCartToStock(7,1);
+assert.deepEqual(state.cart.map(i=>i.quantity),[5,2]);
+item.stock=8;
+actions.reduceCartToStock(7,1);
+assert.equal(state.cart[1].quantity,2);
+
+const missing = {trader_id:1,item_id:8,quantity:3,name:"Basil"};
+local.cart.push(missing,{...row});
+let partial;
+try {
+  console.error=noop;
+  partial=await trade.checkoutCart();
+} finally { console.error=originalError; }
+assert.equal(partial.purchased,1);
+assert.equal(partial.failed,1);
+assert.match(partial.errors[0],/Basil/);
+assert.deepEqual(local.cart,[missing]);
+assert.deepEqual(balances(),[54087,20406,1,4]);
+assert.equal(local.reserved[0].quantity,1);
+console.log("Stock changes, zero stock and partial checkout passed");
+
+// A rejected server line must not cancel the next purchase or consume a reservation.
+const remote = {token:"test",cart:[missing,{...row}],reserved:[{...row}]};
+const calls=[],refreshes=[];
+const serverTrade = createTradeActions({
+  state:remote, safeNumber:Number, getCartTotalUnits:()=>5, setBusy:noop,
+  getTraderById:()=>shop,getTraderItem:()=>goods,getTraderMoneyCp:()=>0,
+  moneyPartsToCp:()=>10203, getCurrentMoneyLabel:()=>"", setTraderMoneyCp:noop,
+  apiBuyItem:async(id,traderId,qty)=>{
+    calls.push([id,traderId,qty]);
+    if(id===8) throw new Error("Нет в наличии");
+    return {status:"ok"};
+  },
+  refreshTraderById:async id=>refreshes.push(id),
+  getTraderMoneyFromTradePayload:()=>null,updateUserMoneyFromPayload:noop,
+  patchTraderFromTradePayload:noop,loadInventoryFromServer:noop,consumeCollectionEntry,
+  syncGlobalStateBridges:noop, renderAllLocalState:noop, rerenderTraders:noop,
+  syncOpenTraderModalIfVisible:noop,showToast:noop
+});
+try {
+  console.error=noop;
+  partial=await serverTrade.checkoutCart();
+} finally { console.error=originalError; }
+assert.deepEqual(calls,[[8,1,3],[7,1,2]]);
+assert.deepEqual(refreshes,[1,1]);
+assert.equal(partial.purchased,1);
+assert.deepEqual(partial.errors,["Basil: Нет в наличии"]);
+assert.deepEqual(remote.cart,[missing]);
+assert.deepEqual(remote.reserved,[row]);
+console.log("Authenticated checkout with simulated partial refusal passed");

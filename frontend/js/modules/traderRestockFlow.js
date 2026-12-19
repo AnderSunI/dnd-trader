@@ -116,11 +116,8 @@ export async function handleGuestRestockFlow({
   });
 
   showToast(reroll ? "Количество товаров определено заново" : "Запасы пополнены");
-  if (activeTraderId === traderId) {
-    await openTraderModal(traderId);
-  } else {
-    renderAllLocalState();
-  }
+  renderAllLocalState();
+  if (activeTraderId === traderId) await openTraderModal(traderId);
 }
 
 export async function handleServerRestockFlow({
@@ -156,9 +153,6 @@ export async function handleServerRestockFlow({
 
   showToast(payload.updated_slots === 0 ? "Запасы не изменились" : reroll ? "Количество товаров определено заново" : "Запасы пополнены");
 
-  if (activeTraderId === traderId) {
-    await openTraderModal(traderId);
-  } else {
-    renderAllLocalState();
-  }
+  renderAllLocalState();
+  if (activeTraderId === traderId) await openTraderModal(traderId);
 }

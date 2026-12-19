@@ -2146,6 +2146,7 @@ async function initApp() {
     updateUserUI();
 
     bindToolbarButtons({
+      refreshTraderById,
       getEl,
       state: STATE,
       renderCart,

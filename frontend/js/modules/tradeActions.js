@@ -19,7 +19,7 @@ export function buildCheckoutResult({
 export function formatCheckoutItemError(entry, error) {
   const itemName = entry?.name || "предмет";
   const message = error?.message || "";
-  return message || `Ошибка покупки: ${itemName}`;
+  return `${itemName}: ${message || "ошибка покупки"}`;
 }
 
 export function buildServerBuySnapshot({
@@ -443,6 +443,7 @@ export function createTradeActions(deps) {
         purchased += 1;
       } catch (error) {
         errors.push(formatCheckoutItemError(entry, error));
+        if (state.token) await refreshTraderById(entry.trader_id);
       }
     }
 

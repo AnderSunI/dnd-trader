@@ -631,3 +631,7 @@
 #cart-container .stock-count small {margin-right:auto;font-size:13px;}
 #cart-container .item-actions button:last-child {background:#281b21;color:#f1bdba;border:1px solid #6c4146;box-shadow:none;}
 #cartModal #clearCartBtnModal {background:transparent;color:#edb3ab;border:1px solid #734943;}
+
+#cart-container .stock-warning {color:#ffd39e;font-size:14px;line-height:1.45;margin:6px 0;}
+#cart-container [data-reduce-cart] {display:block;padding:8px 10px;margin-top:6px;border:1px solid #ae8c58;border-radius:8px;background:#28241e;color:#ffe0ac;cursor:pointer;}
+#cart-container button:disabled {opacity:.55;cursor:not-allowed;}

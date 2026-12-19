@@ -1042,7 +1042,7 @@ function marketIcon(key) {
   return `<svg class="market-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${marketPaths[key]}"/></svg>`;
 }
 
-function renderItemActions(item, context, contextId) {
+function renderItemActions(item, context, contextId, limit) {
   const itemId = getItemId(item);
   const traderId = getItemTraderId(item, contextId);
   const stock = getTraderStock(item);
@@ -1072,7 +1072,7 @@ function renderItemActions(item, context, contextId) {
     return `
       <div class="item-actions item-actions-stack">
         <button class="btn js-open-desc" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" data-context="cart">Описание</button>
-        <button class="btn btn-warning js-reserve-from-cart" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">В резерв</button>
+        <button class="btn btn-warning js-reserve-from-cart" ${limit === 0 ? "disabled" : ""} data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">${limit === 0 ? "Резерв недоступен" : limit === 1 ? "В резерв · 1 шт." : "В резерв"}</button>
         <button class="btn btn-danger js-remove-cart" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">Убрать из корзины</button>
       </div>
     `;
@@ -1082,7 +1082,7 @@ function renderItemActions(item, context, contextId) {
     return `
       <div class="item-actions item-actions-stack">
         <button class="btn js-open-desc" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}" data-context="reserved">Описание</button>
-        <button class="btn btn-success js-buy-reserved" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">Купить</button>
+        <button class="btn btn-success js-buy-reserved" ${limit === 0 ? "disabled" : ""} data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">${limit === 1 ? "Купить 1 шт." : "Купить"}</button>
         <button class="btn btn-danger js-unreserve" data-item-id="${itemId}" data-trader-id="${traderId ?? ""}">Снять резерв</button>
       </div>
     `;
@@ -1105,6 +1105,11 @@ function renderItemActions(item, context, contextId) {
 }
 
 function handleCollectionActionClick(event, traderFallback = null) {
+  const reduce = event.target.closest("[data-reduce-cart]");
+  if (reduce) {
+    window.reduceCartToStock?.(Number(reduce.dataset.reduceCart), Number(reduce.dataset.traderId));
+    return true;
+  }
   const adjust = event.target.closest("[data-stock-step]");
   if (adjust) {
     const input = adjust.closest(".stock-count").querySelector(".qty-input");
@@ -1215,7 +1220,16 @@ function renderItemsGrid(items, context, contextId, mode = "grid") {
           const itemId = getItemId(item);
           const amount =
             context === "trader" ? getTraderStock(item) : getOwnedQuantity(item);
-          const maxQty = Math.max(1, amount || 1);
+          const saved = context === "cart" || context === "reserved";
+          const shelf = saved ? getTraderById(item.trader_id)?.items?.find(i => getItemId(i) === itemId) : null;
+          const available = saved ? getTraderStock(shelf) : amount;
+          const held = context === "cart" ? getReservedState().find(i =>
+            Number(i.trader_id) === Number(item.trader_id) && getItemId(i) === itemId) : null;
+          const maxQty = Math.min(amount, Math.max(0, available - getOwnedQuantity(held)));
+          const warning = saved && available < amount ? `
+            <div class="stock-warning">${available ? `Осталось у торговца: ${available} из ${amount}` : "Нет в наличии"}
+              ${available && context === "cart" ? `<button type="button" data-reduce-cart="${itemId}" data-trader-id="${Number(item.trader_id)}">Оставить ${available} шт.</button>` : ""}
+            </div>` : "";
           const priceText =
             context === "inventory" ? formatSellPrice(item) : formatBuyPrice(item);
           const itemEmoji = getItemEmoji(item);
@@ -1228,17 +1242,17 @@ function renderItemsGrid(items, context, contextId, mode = "grid") {
                 <strong>${escapeHtml(priceText)}</strong>
               </header>
               <div class="stock-grade">${["cart","reserved"].includes(context) ? escapeHtml(getTraderById(item.trader_id)?.name || "Торговец") + " · " : ""}${mode === "table" ? escapeHtml(categoryLabel(item.category_clean || item.category || "misc").replace(/^\S+\s+/, "")) + " · " : ""}${escapeHtml(normalizeRarity(item?.rarity))} · ${escapeHtml(normalizeQuality(item?.quality))}</div>
-              <div class="stock-note">${details === "—" ? "" : escapeHtml(details)}</div>
+              <div class="stock-note">${details === "—" ? "" : escapeHtml(details)}${warning}</div>
               <div class="stock-count">
                 <span>${({inventory:"В рюкзаке",cart:"В корзине",reserved:"В резерве"})[context] || "В наличии"} · ${escapeHtml(String(amount))}</span>
                 ${maxQty > 1 ? `
-                  ${context === "cart" || context === "reserved" ? `<small>${context === "cart" ? "Отложить" : "Купить"} шт.</small>` : ""}
+                  ${context === "cart" || context === "reserved" ? `<small>${context === "cart" ? "В резерв" : "К покупке"}</small>` : ""}
                   <button type="button" aria-label="Уменьшить количество" data-stock-step="-">−</button>
                   ${renderQtyInput(maxQty, itemId)}
                   <button type="button" aria-label="Увеличить количество" data-stock-step="+">+</button>
                 ` : ""}
               </div>
-              <div class="stock-controls">${renderItemActions(item, context, contextId)}</div>
+              <div class="stock-controls">${renderItemActions(item, context, contextId, maxQty)}</div>
             </article>
           `;
         })
