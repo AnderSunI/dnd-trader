@@ -1617,3 +1617,29 @@ body.cabinet-tab-lss #cabinetModal .cabinet-floating-scroll {
   #cabinet-lss .lss-ref-root:has(.lss-battle) :is(.lss-ref-portrait-frame,.lss-ref-portrait,.lss-ref-portrait-fallback) {min-height:96px !important;height:96px;}
   #cabinet-lss .lss-battle {grid-template-columns:minmax(0,1.8fr) minmax(245px,1fr);}
 }
+
+#cabinet-lss .lss-loadout {display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;}
+#cabinet-lss .lss-loadout :is(.lss-gear-groups,.lss-gear-items) {grid-template-columns:minmax(0,1fr);margin-top:12px;}
+#cabinet-lss .lss-loadout [hidden] {display:none!important;}
+#cabinet-lss .lss-doll {display:grid;grid-template-columns:1fr 1.3fr 1fr;gap:7px;}
+#cabinet-lss .lss-doll > div {display:grid;gap:6px;min-width:0;}
+#cabinet-lss .gear-slot {background:linear-gradient(#14262d,#071116);border:1px solid #695536;color:#ebd39e;border-radius:9px;padding:6px;cursor:pointer;min-width:0;min-height:60px;font-size:.86rem;}
+#cabinet-lss .gear-slot b {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#f5eee1;}
+#cabinet-lss .gear-slot:not(.is-worn) b {color:#98aeb4;font-weight:400;}
+#cabinet-lss .gear-slot.is-worn {border-color:#d6ab62;background:linear-gradient(#2c3028,#0b161b);}
+#cabinet-lss [data-gear-slot]:is(:hover,[aria-pressed=true]) {border-color:#57d6cb;background:#0d4143;}
+#cabinet-lss .gear-portrait {position:relative;overflow:hidden;border-radius:12px;background:radial-gradient(#214048,#071116);place-items:center;}
+#cabinet-lss .gear-portrait img {position:absolute;width:100%;height:100%;object-fit:cover;object-position:center 25%;}
+#cabinet-lss .gear-portrait svg {width:50%;height:auto;}
+#cabinet-lss .gear-portrait strong {position:absolute;bottom:0;padding:26px 4px 10px;width:100%;text-align:center;background:linear-gradient(transparent,#051014 60%);color:#ffebbe;font-family:Georgia,serif;}
+#cabinet-lss .gear-load {display:grid;gap:6px;margin-top:14px;}
+#cabinet-lss .gear-load progress {width:100%;accent-color:#42cabe;}
+#cabinet-lss .gear-load small {color:#b4c6ca;}
+@media(min-width:1001px){
+  #cabinet-lss .lss-loadout {grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);}
+}
+@media(max-width:540px){
+  #cabinet-lss .lss-worn {padding:6px;}
+  #cabinet-lss .lss-doll {grid-template-columns:1fr 1fr 1fr;gap:4px;}
+  #cabinet-lss .gear-slot {font-size:.77rem;padding:3px;}
+}
