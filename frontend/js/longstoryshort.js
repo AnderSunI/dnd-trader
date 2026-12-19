@@ -9141,7 +9141,7 @@ function bindLssSpellCatalogActions() {
   });
 }
 
-function bindLssItemCatalogActions() {
+function bindLssItemCatalogActions(previousSlot = "") {
   const search = getSection("lssItemCatalogSearch");
   const category = getSection("lssItemCatalogCategory");
   const results = getSection("lssItemCatalogResults");
@@ -9157,7 +9157,7 @@ function bindLssItemCatalogActions() {
         replacement.innerHTML = renderLssItemCatalog(LSS_STATE.profile);
         const next = replacement.querySelector("#lssItemCatalogResults");
         if (next) results.innerHTML = next.innerHTML;
-        bindLssItemCatalogActions();
+        bindLssItemCatalogActions(previousSlot);
       }, 120);
     });
   }
@@ -9175,25 +9175,40 @@ function bindLssItemCatalogActions() {
     btn.dataset.bound = "1";
     btn.addEventListener("click", () => addLssCatalogItem(btn.dataset.lssItemAdd));
   });
-  document.querySelectorAll("[data-gear-slot]").forEach(button => {
-    button.addEventListener("click", () => {
-      const area = button.closest(".lss-loadout");
-      const slot = button.dataset.gearSlot;
-      area.querySelectorAll("[data-gear-slot]").forEach(el => el.setAttribute("aria-pressed", String(el === button)));
+  const loadout = document.querySelector("#cabinet-lss .lss-loadout");
+  if (loadout && !loadout.dataset.bound) {
+    loadout.dataset.bound = "1";
+    const buttons = loadout.querySelectorAll("[data-gear-slot]");
+    const selectSlot = slot => {
+      buttons.forEach(el => el.setAttribute("aria-pressed", String(el.dataset.gearSlot === slot)));
       let count = 0;
-      area.querySelectorAll(".lss-gear-group").forEach(group => {
+      loadout.querySelectorAll(".lss-gear-group").forEach(group => {
         let visible = 0;
         group.querySelectorAll("[data-gear-item]").forEach(card => {
-          card.hidden = Boolean(slot && slot !== card.dataset.gearItem);
+          card.hidden = slot ? slot !== card.dataset.gearItem : !card.hasAttribute("data-worn");
           if (!card.hidden) visible++;
         });
         group.hidden = !visible;
         count += visible;
       });
-      area.querySelector(".lss-no-match").hidden = !slot || count > 0;
-      if (slot && window.matchMedia("(max-width: 1000px)").matches) area.querySelector(".lss-gear-results").scrollIntoView({block:"start"});
-    });
-  });
+      const empty = loadout.querySelector(".lss-no-match");
+      empty.hidden = count > 0;
+      empty.textContent = slot ? "В листе нет вещей для этого слота." : "Ничего не надето. Выберите слот на портрете.";
+      loadout.classList.toggle("slot-selected", Boolean(slot));
+      const loose = loadout.querySelector(".gear-loose");
+      if (loose) loose.hidden = Boolean(slot);
+      loadout.querySelector(".gear-selection").textContent = LSS_ITEM_SLOT_LABELS[slot] || "На персонаже";
+      loadout.querySelector("[data-gear-slot='']").hidden = !slot;
+    };
+    selectSlot(previousSlot);
+    buttons.forEach(button => button.addEventListener("click", () => {
+      const slot = button.dataset.gearSlot;
+      selectSlot(slot);
+      if (window.matchMedia("(max-width: 1000px)").matches) {
+        loadout.querySelector(slot ? ".lss-gear-results" : ".lss-doll").scrollIntoView({block:"start"});
+      }
+    }));
+  }
   document.querySelectorAll("[data-lss-item-equip]").forEach((btn) => {
     if (btn.dataset.bound === "1") return;
     btn.dataset.bound = "1";
@@ -9226,7 +9241,7 @@ function bindLssItemCatalogActions() {
   });
 }
 
-function bindLssActions() {
+function bindLssActions(previousSlot) {
   const toggleImportBtn = getSection("lssToggleImportBtn");
   const toggleEditBtn = getSection("lssToggleEditBtn");
   const clearBtn = getSection("lssClearDataBtn");
@@ -9653,7 +9668,7 @@ function bindLssActions() {
   bindLssAlignmentPickers();
   bindLssConstructorRuleButtons();
   bindLssSpellCatalogActions();
-  bindLssItemCatalogActions();
+  bindLssItemCatalogActions(previousSlot);
 }
 
 // ------------------------------------------------------------
@@ -10364,6 +10379,20 @@ function renderCardDescription(text, title = "Описание предмета"
   return String(text).length > 160 ? `<details><summary>${escapeHtml(title)}</summary>${body}</details>` : body;
 }
 
+const gearIcons = {
+  head: "M3 16v-5a9 9 0 0 1 18 0v5l-6 5v-8l5-3H4l5 3v8Z",
+  cloak: "M9 3h6l6 18-9-3-9 3Z M9 3q3 8 6 0",
+  body: "M8 3Q12 10 16 3l6 4-3 5-2-1v10H7V11l-2 1-3-5Z",
+  hands: "M7 21l-5-9 2-1 4 3V4h3v7-9h3v9-7h3v8-5h3v9l-3 5Z",
+  belt: "M2 8h20v8H2Z M9 6h6v12H9Z M12 12h4",
+  feet: "M6 3h10v11l5 3v4H4v-5l2-4Z M6 7h10",
+  neck: "M4 3q0 8 8 11 8-3 8-11 M12 14l4 4-4 4-4-4Z",
+  main_hand: ATTACK_ICON,
+  off_hand: "M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z M12 2v20",
+  ring: "M8 9a7 7 0 1 0 8 0 M7 5l3-3h4l3 3-5 6Z",
+  accessory: "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3Z"
+};
+
 function renderLoadout(profile, inventory) {
   const size = normalizeSizeKey(unwrapValue(profile.info?.size, "medium"));
   const limit = getStatScore(profile, "str") * 15 * ({tiny:.5, large:2, huge:4, gargantuan:8}[size] || 1);
@@ -10374,22 +10403,22 @@ function renderLoadout(profile, inventory) {
     if (lb == null || String(lb).trim() === "" || !Number.isFinite(Number(lb)) || Number(lb) < 0) missing++;
     else weight += Number(lb) * item.quantity;
   }
-  const slots = ["head","cloak","body","hands","belt","feet","neck","main_hand","off_hand","ring","accessory"];
+  const slots = Object.keys(gearIcons);
   const portrait = getPortraitUrl(profile);
   const slotButton = key => {
     const worn = inventory.filter(item => item.slot === key && item.equipped);
     const names = worn.map(item => item.name).join(", ");
     return `<button type="button" class="gear-slot${names ? " is-worn" : ""}" data-gear-slot="${key}" aria-pressed="false" title="${escapeHtml(names || "Свободно")}">
-      <span>${LSS_ITEM_SLOT_LABELS[key]}</span>${names ? `<b>${escapeHtml(names)}</b>` : '<b aria-label="Свободно">＋</b>'}
+      ${sheetIcon(gearIcons[key])}<span>${LSS_ITEM_SLOT_LABELS[key]}</span>${names ? `<b>${escapeHtml(names)}</b>` : ""}
     </button>`;
   };
   return `<section class="cabinet-block lss-worn">
     <div class="lss-doll">
       <div>${slots.slice(0,6).map(slotButton).join("")}</div>
       <div class="gear-portrait">${portrait ? `<img alt="" src="${escapeHtml(portrait)}" referrerpolicy="no-referrer">` : sheetIcon("M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z")}
-        <strong>${escapeHtml(String(unwrapValue(profile.name,"Персонаж")))}</strong>
       </div>
       <div>${slots.slice(6).map(slotButton).join("")}</div>
+      <strong class="gear-name">${escapeHtml(String(unwrapValue(profile.name,"Персонаж")))}</strong>
     </div>
     <div class="gear-load"><strong>Вес вещей · ${missing ? "от " : ""}${weight.toLocaleString("ru-RU",{maximumFractionDigits:3})} / ${limit} фнт.</strong>
     ${limit > 0 ? `<progress value="${Math.min(weight,limit)}" max="${limit}" aria-label="Загрузка"></progress>` : ""}
@@ -10399,18 +10428,19 @@ function renderLoadout(profile, inventory) {
 
 function renderLssStructuredInventory(inventory) {
   if (!inventory.length) {
-    return `<div class="muted">Вещей пока нет. Добавьте предмет из каталога.</div>`;
+    return "";
   }
   function renderItem(instance) {
       const source = getLssInventoryItemSource(instance);
+      const rarity = String(source?.rarity || "common").toLowerCase().replace(/[^a-z]/g, "");
       const active = isLssItemEffectActive(instance, source);
       const passiveCount = normalizeArray(source?.mechanics?.passives || []).length;
       const actionCount = normalizeArray(source?.mechanics?.granted_actions || []).length;
       const bonusCount = normalizeArray(source?.mechanics?.bonuses || []).length;
-      return `<article data-gear-item="${escapeHtml(instance.slot)}" class="lss-rich-block" style="padding:10px 12px; border-color:${active ? "rgba(117,203,198,.35)" : "rgba(255,255,255,.08)"};">
+      return `<article data-rarity="${rarity}" ${instance.equipped ? "data-worn" : ""} data-gear-item="${escapeHtml(instance.slot)}" class="lss-rich-block" style="padding:10px 12px; border-color:${active ? "rgba(117,203,198,.35)" : "rgba(255,255,255,.08)"};">
         <div class="lss-gear-head">
           <div style="min-width:0; flex:1;">
-            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><strong>${escapeHtml(instance.name)}${instance.quantity > 1 ? ` ×${instance.quantity}` : ""}</strong><span class="muted">${escapeHtml(LSS_ITEM_SLOT_LABELS[instance.slot] || instance.slot)}</span></div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><strong>${escapeHtml(instance.name)}${instance.quantity > 1 ? ` ×${instance.quantity}` : ""}</strong><span class="muted gear-item-slot">${escapeHtml(LSS_ITEM_SLOT_LABELS[instance.slot] || instance.slot)}</span></div>
             <div class="trader-meta" style="gap:5px; margin-top:6px;">${renderLssItemSourceBadges(source, instance)}</div>
           </div>
           <div class="lss-gear-actions">
@@ -10434,13 +10464,15 @@ function renderLssStructuredInventory(inventory) {
         ${instance.equipped && lssItemRequiresParserReview(source) && !instance.automation_approved ? `<div class="muted" style="font-size:12px; margin-top:8px;">Карточка доступна, но КД, атаки, пассивы и действия не применяются до ручного подтверждения.</div>` : ""}
       </article>`;
   }
-  return [true, false].map(equipped => {
-    const items = inventory.filter(item => item.equipped === equipped);
+  const loose = inventory.filter(item => !item.equipped && !Object.hasOwn(gearIcons, item.slot));
+  const groups = [true, false].map(equipped => {
+    const items = inventory.filter(item => item.equipped === equipped && (equipped || Object.hasOwn(gearIcons, item.slot)));
     return items.length ? `<section class="lss-gear-group">
-      <h4>${equipped ? "Экипировано" : "Рюкзак"}</h4>
+      <h4>${equipped ? "Экипировано" : "Доступно для экипировки"}</h4>
       <div class="lss-gear-items">${items.map(renderItem).join("")}</div>
     </section>` : "";
   }).join("");
+  return groups + (loose.length ? `<details class="gear-loose"><summary>Без слота · ${loose.length}</summary>${loose.map(renderItem).join("")}</details>` : "");
 }
 
 function renderLssEquipmentSourceSummary(profile) {
@@ -10485,7 +10517,7 @@ function renderLssItemCatalog(profile) {
         <div class="flex-between" style="align-items:flex-start; gap:8px;"><strong style="overflow-wrap:anywhere;">${escapeHtml(item.name)}</strong><span class="meta-item">${escapeHtml(item.rarity_display)}</span></div>
         <div class="trader-meta" style="gap:5px; margin-top:6px;">${renderLssItemSourceBadges(item)}</div>
         ${renderCardDescription(item.summary)}
-        <button class="btn btn-primary" type="button" data-lss-item-add="${escapeHtml(item.id)}" style="margin-top:9px;">＋ В инвентарь</button>
+        <button class="btn btn-primary" type="button" data-lss-item-add="${escapeHtml(item.id)}" style="margin-top:9px;">＋ В лист персонажа</button>
       </article>`).join("") || `<div class="muted">Ничего не найдено.</div>`}
     </div>
   </details>`;
@@ -10493,7 +10525,6 @@ function renderLssItemCatalog(profile) {
 
 function renderEquipment(profile) {
   const equipment = profile?.equipment;
-  const coins = parseCoins(profile);
   const inventory = getLssInventory(profile);
   return `
     <div class="lss-gear">
@@ -10501,9 +10532,10 @@ function renderEquipment(profile) {
     <div class="lss-loadout">
       ${renderLoadout(profile,inventory)}
       <div class="cabinet-block lss-gear-results">
-        <button type="button" class="btn btn-secondary" data-gear-slot="" aria-pressed="true">Все вещи персонажа</button>
-        ${coins ? `<div class="trader-meta">${Object.entries(coins).map(([key,value]) => `<span class="meta-item">${escapeHtml(key.toUpperCase())}: ${escapeHtml(String(value))}</span>`).join("")}</div>` : ""}
-        <p class="lss-no-match" hidden>Для этого слота в рюкзаке нет вещей.</p>
+        <div class="flex-between"><h4 class="gear-selection"></h4>
+          <button type="button" class="btn btn-secondary" data-gear-slot="">К надетым вещам</button>
+        </div>
+        <p class="lss-no-match" hidden></p>
         <div class="lss-gear-groups">${renderLssStructuredInventory(inventory)}</div>
       </div>
     </div>
@@ -10813,6 +10845,7 @@ export function renderLSS() {
 
   const profile = LSS_STATE.profile;
 
+  const previousSlot = container.querySelector(".gear-slot[aria-pressed=true]")?.dataset.gearSlot || "";
   container.innerHTML = `
     ${renderTopToolbar()}
     ${profile ? renderDiceDock() : ""}
@@ -10831,7 +10864,7 @@ export function renderLSS() {
     }
   `;
 
-  bindLssActions();
+  bindLssActions(previousSlot);
 }
 
 // ------------------------------------------------------------
