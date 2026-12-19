@@ -13,7 +13,7 @@
 // - история отделена и больше не смешивается с LSS
 // ============================================================
 
-import { SKILL_LABELS, SKILL_BASE_STATS, skillLabel as renderSkillLabel } from "./modules/ruleGlossary.js";
+import { ruleLabel, SKILL_LABELS, SKILL_BASE_STATS, skillLabel as renderSkillLabel } from "./modules/ruleGlossary.js";
 import {
   apiPost,
   fetchAccount,
@@ -7838,7 +7838,7 @@ function renderTopToolbar() {
   const hasProfile = Boolean(LSS_STATE.profile);
 
   return `
-    <div class="cabinet-block lss-ref-topbar lss-ref-topbar-compact" style="position:static !important; top:auto !important; z-index:auto !important;">
+    <div class="cabinet-block lss-ref-topbar lss-ref-topbar-compact">
       <div class="lss-ref-brand">
         <div class="lss-ref-mark">✦</div>
         <div>
@@ -10047,15 +10047,15 @@ function renderAlliesAndGoals(profile) {
 }
 
 const LSS_TAB_DEFS = [
-  { key: "overview", label: "Обзор", icon: "⌘" },
-  { key: "attacks", label: "Бой", icon: "⚔" },
-  { key: "equipment", label: "Снаряжение", icon: "◈" },
-  { key: "spells", label: "Заклинания", icon: "✧" },
-  { key: "abilities", label: "Черты", icon: "✹" },
-  { key: "skills", label: "Навыки", icon: "✦" },
-  { key: "personality", label: "Личность", icon: "◌" },
-  { key: "goals", label: "Цели", icon: "◎" },
-  { key: "notes", label: "Заметки", icon: "✎" },
+  { key: "overview", label: "Обзор", icon: "M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z M12 2v20" },
+  { key: "attacks", label: "Бой", icon: "M3 3l5 1 11 12-3 3L4 8Z M14 20l6-6 M18 18l4 4 M14 7l3-3 4-1-1 5-3 3 M10 15l-4 4 M4 14l6 6 M6 18l-4 4" },
+  { key: "equipment", label: "Снаряжение", icon: "M8 3Q12 10 16 3l6 4-3 5-2-1v10H7V11l-2 1-3-5Z" },
+  { key: "spells", label: "Заклинания", icon: "M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15" },
+  { key: "abilities", label: "Черты", icon: "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3Z" },
+  { key: "skills", label: "Навыки", icon: "M3 5h18M3 12h18M3 19h18M8 2v6m8 1v6m-9 1v6" },
+  { key: "personality", label: "Личность", icon: "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21a8 7 0 0 1 16 0Z" },
+  { key: "goals", label: "Цели", icon: "M20 12a8 8 0 1 1-8-8M16 12a4 4 0 1 1-4-4M12 12 22 2m-5 0v5h5" },
+  { key: "notes", label: "Заметки", icon: "M5 3h14v18H5Z M8 8h8M8 12h8M8 16h5" },
 ];
 
 
@@ -10075,7 +10075,7 @@ function renderStatsCompact(profile) {
 
           return `
             <div class="stat-box">
-              <strong>${escapeHtml(label)}</strong>
+              <strong>${ruleLabel(label, escapeHtml, key)}</strong>
               <div class="lss-ability-values">
                 <b>${escapeHtml(String(score))}</b>
                 <span title="Модификатор">${escapeHtml(formatSigned(mod))}</span>
@@ -10209,7 +10209,7 @@ function renderLssTabs() {
     <nav class="cabinet-block lss-ref-tabs" aria-label="Разделы листа персонажа">
       ${LSS_TAB_DEFS.map((tab) => `
         <button class="lss-ref-tab ${tab.key === active ? "active" : ""}" type="button" data-lss-tab="${escapeHtml(tab.key)}" aria-current="${tab.key === active ? "page" : "false"}">
-          <span class="lss-ref-tab-icon">${escapeHtml(tab.icon || "•")}</span>
+          <span class="lss-ref-tab-icon">${sheetIcon(tab.icon)}</span>
           <span>${escapeHtml(tab.label)}</span>
         </button>
       `).join("")}

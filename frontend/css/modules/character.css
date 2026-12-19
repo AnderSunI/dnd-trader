@@ -170,9 +170,7 @@ body.cabinet-tab-lss #cabinetModal .cabinet-floating-scroll {
   gap: 12px 18px;
   align-items: center;
   padding: 14px 16px;
-  position: sticky;
-  top: 0;
-  z-index: 8;
+  position: relative;
   backdrop-filter: blur(12px);
 }
 
@@ -1569,4 +1567,17 @@ body.cabinet-tab-lss #cabinetModal .cabinet-floating-scroll {
   #cabinet-lss .lss-ref-root:has(.lss-ref-overview-grid) .lss-ref-combat-panel {grid-area:2/3/3/4;align-self:stretch;align-content:space-evenly;}
   #cabinet-lss .lss-ref-overview-side {grid-area:3/3/5/4;}
   #cabinet-lss .lss-ref-overview-grid .stat-box {padding:14px 4px;overflow-wrap:anywhere;}
+}
+
+#cabinet-lss .lss-ref-topbar-compact {min-height:88px;}
+#cabinet-lss .lss-ref-tab-icon {display:inline-flex;font-size:1.05rem;}
+#cabinet-lss .lss-ref-tab.active .lss-sheet-icon {color:#dcfffc;}
+#cabinet-lss .lss-ability-cards .rule-word {color:#f3e3c2;max-width:100%;white-space:normal;}
+#cabinet-lss .lss-ability-cards .rule-word svg {color:#edc783;}
+#cabinet-lss .lss-ability-cards .rule-word:is(:hover,:focus-visible) {color:#8ce5de;}
+#cabinet-lss .lss-ref-portrait {object-position:center 25%;}
+#cabinet-lss .lss-ref-name-row h2 {min-width:0;overflow-wrap:anywhere;}
+@media (min-width:1200px) {
+  #cabinet-lss .lss-ability-cards .rule-word {display:inline-flex;flex-direction:column;gap:6px;}
+  #cabinet-lss .lss-ability-cards .rule-word svg {width:23px;height:23px;}
 }

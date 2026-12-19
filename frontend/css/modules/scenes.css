@@ -22,7 +22,7 @@ body:is(.cabinet-tab-myaccount,.cabinet-tab-inventory,.cabinet-tab-history,.cabi
   .account-reference-hero:not(.has-profile-banner), .inventory-ref-hero,
   .cab-journal-heading, .map-reference-head, .files-ref-hero,
   .notes-ref-panel-head:has(#playerNotesHeading), .gm-notes-header,
-  .support-hero, .project-ref-hero
+  .support-hero, .project-ref-hero, .lss-ref-topbar-compact
 ) {
   position:relative;
   isolation:isolate;
@@ -31,7 +31,7 @@ body:is(.cabinet-tab-myaccount,.cabinet-tab-inventory,.cabinet-tab-history,.cabi
   .account-reference-hero:not(.has-profile-banner), .inventory-ref-hero,
   .cab-journal-heading, .map-reference-head, .files-ref-hero,
   .notes-ref-panel-head:has(#playerNotesHeading), .gm-notes-header,
-  .support-hero, .project-ref-hero
+  .support-hero, .project-ref-hero, .lss-ref-topbar-compact
 )::before {
   content:""; position:absolute; pointer-events:none; z-index:-1;
   right:0; top:0; width:min(100%,calc(870 * var(--scene-unit))); aspect-ratio:6.2; max-height:100%;
@@ -54,4 +54,13 @@ body:is(.cabinet-tab-myaccount,.cabinet-tab-inventory,.cabinet-tab-history,.cabi
   }
   #cabinetModal :is(.cab-journal-heading,.map-reference-head,.files-ref-hero,.inventory-ref-hero,
     .notes-ref-panel-head:has(#playerNotesHeading),.gm-notes-header,.support-hero,.project-ref-hero,.account-reference-hero:not(.has-profile-banner))::before { content:none; }
+}
+
+#cabinetModal #cabinet-lss .lss-ref-topbar-compact::before {
+  --crop-x:-8;
+  --crop-y:-743;
+  right:50%;
+  transform:translateX(50%);
+  opacity:.88;
+  mask-image:linear-gradient(90deg,transparent,#000 30%,#000 70%,transparent);
 }
