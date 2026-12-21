@@ -7815,7 +7815,8 @@ body.cabinet-tab-masterroom #cabinetModal:not(.cabinet-rail-collapsed) .cabinet-
 #cabinet-masterroom .scene-workshop .btn-danger{color:#ffc7bd;border-color:#824e48}
 .scene-workshop summary{cursor:pointer;color:#f6d69d;padding:8px 0}
 .scene-workshop aside{overflow-wrap:anywhere}
-.scene-canvas{align-self:center;min-width:0}
+.scene-workshop>.scene-canvas{align-self:start;min-width:0}
+.scene-workshop>aside{max-height:70dvh;overflow-y:auto;scrollbar-width:thin;scrollbar-gutter:stable}
 #cabinet-masterroom .scene-workshop .master-runtime-scene-map.full{width:100%!important;height:auto!important;min-height:0!important;max-height:none!important;aspect-ratio:var(--ratio);background-color:#0f232a;border:1px solid #777052}
 #cabinet-masterroom .scene-workshop .master-runtime-scene-map.has-grid::before{background-image:linear-gradient(#c0e8e62b 1px,transparent 1px),linear-gradient(90deg,#c0e8e62b 1px,transparent 1px)!important;background-size:var(--gx) var(--gy)!important;inset:0;content:"";position:absolute;pointer-events:none}
 @media(max-width:1250px){
