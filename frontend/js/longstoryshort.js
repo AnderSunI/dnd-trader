@@ -1,3 +1,5 @@
+import {lineageChoices,languages,kits,backgrounds,rangerWeapons,grantedSpells} from "./modules/startingChoices.js";
+import { findRule } from "./modules/ruleTerms.js";
 // ============================================================
 // frontend/js/longstoryshort.js
 // Long Story Short (LSS)
@@ -15,7 +17,7 @@
 
 import { ruleLabel, ruleText, SKILL_LABELS, SKILL_BASE_STATS, skillLabel as renderSkillLabel } from "./modules/ruleGlossary.js";
 import {
-  apiPost,
+  apiPost, apiGet, apiDelete,
   fetchAccount,
   updateAccount,
 } from "./api.js";
@@ -833,7 +835,8 @@ function normalizeCatalogSpellForLss(spell = {}, options = {}) {
   const damageTypes = Array.isArray(spell.damage_types) ? spell.damage_types.join(", ") : safeText(spell.damage_type, "");
   return {
     id: externalId || String(spell.id || spell._id || `spell-${normalizeLssSpellLookup(name)}`),
-    catalog_id: String(spell.id || spell._id || ""),
+    catalog_id: String(spell.catalog_id || spell.id || spell._id || ""),
+    ...(typeof spell.notes === "string" ? { notes: spell.notes } : {}),
     external_id: options.externalId ? String(options.externalId) : "",
     name,
     ru_name: name,
@@ -860,7 +863,7 @@ function collectOriginalSpellIdArray(profile, key) {
   const roots = [
     profile?.spellsMeta,
     profile?.__lssRoot?.spells,
-    LSS_STATE.raw?.spells,
+    profile?.spells,
     profile?.externalSpells,
   ];
   const out = [];
@@ -878,6 +881,7 @@ function hydrateOriginalLssSpellExport(profile) {
   if (!profile || typeof profile !== "object") return profile;
   const meta = profile.spellsMeta && typeof profile.spellsMeta === "object" ? profile.spellsMeta : {};
   const prepared = collectOriginalSpellIdArray(profile, "prepared");
+  if (!Array.isArray(meta.prepared) && !prepared.length) prepared.push(...getPreparedSpellIds(profile).map(String));
   const book = collectOriginalSpellIdArray(profile, "book");
   const externalIds = Array.from(new Set([...prepared, ...book].filter(isOriginalLssSpellObjectId)));
   const indexes = getLssSpellCatalogIndexes();
@@ -974,7 +978,8 @@ function hydrateOriginalLssSpellExport(profile) {
 
   const linkedIds = new Set(cards.map((card) => String(card.external_id || "")).filter(Boolean));
   const stillUnresolved = unresolvedIds.filter((id) => !linkedIds.has(id));
-  const resolvedPrepared = cards.filter((card) => card.prepared || preparedSet.has(String(card.external_id || card.id)));
+  const resolvedPrepared = cards.filter(card => card.prepared ||
+    [card.catalog_id, card.external_id, card.id].some(id => id && preparedSet.has(String(id))));
   const nextMeta = {
     ...meta,
     mode: meta.mode || profile?.__lssRoot?.spells?.mode || "cards",
@@ -1305,6 +1310,9 @@ function getRulesSubraceOptionsFromRaceItem(item, raceGuide = null) {
 function normalizeSkillKeyFromAny(value) {
   const raw = normalizeGuideLookup(value);
   if (!raw) return "";
+  if (raw === "расследование") return "investigation";
+  if (raw === "внимательность") return "perception";
+  if (raw === "обращение с животными") return "animal handling";
   if (SKILL_BASE_STATS[raw]) return raw;
   const found = Object.entries(SKILL_LABELS).find(([key, label]) => normalizeGuideLookup(label) === raw || normalizeGuideLookup(key) === raw);
   return found?.[0] || raw;
@@ -1324,9 +1332,11 @@ function getXpProgressData(profile) {
 }
 
 function getSpellQuickSummary(profile) {
-  const ability = getSpellcastingAbility(profile);
-  const attack = getSpellAttackBonus(profile);
-  const saveDc = getSpellSaveDc(profile);
+  const compiled = profile?.__lssCompiled;
+  const code = compiled?.spellcasting?.ability || getSpellcastingAbilityCode(profile);
+  const ability = STAT_LABELS[code] || code;
+  const attack = compiled?.derived?.spell_attack ?? (getStatModifier(profile, code) + getProficiencyBonus(profile));
+  const saveDc = compiled?.derived?.spell_save_dc ?? (8 + attack);
   const slots = getSpellSlots(profile);
   const totalSlots = slots.reduce((sum, slot) => sum + toNumber(slot.total, 0), 0);
   const freeSlots = slots.reduce((sum, slot) => sum + Math.max(0, toNumber(slot.total, 0) - toNumber(slot.filled, 0)), 0);
@@ -1334,6 +1344,7 @@ function getSpellQuickSummary(profile) {
     ability,
     attack,
     saveDc,
+    slots,
     totalSlots,
     freeSlots,
   };
@@ -1538,64 +1549,46 @@ function getAlignmentOptionsHtml(value = "") {
 
 const LSS_ALIGNMENT_GRID = [
   [
-    { value: "Законно-добрый", short: "ЗД", note: "кодекс + добро" },
-    { value: "Нейтрально-добрый", short: "НД", note: "помощь без догм" },
-    { value: "Хаотично-добрый", short: "ХД", note: "свобода + добро" },
+    { value: "Законно-добрый", short: "ЗД", note: "Герой держит слово и защищает слабых. Он добьётся честного суда для несправедливо обвинённого." },
+    { value: "Нейтрально-добрый", short: "НД", note: "Помощь людям важнее формальностей. Герой найдёт лекарство для больного, даже если тот не сможет заплатить." },
+    { value: "Хаотично-добрый", short: "ХД", note: "Свобода и сострадание важнее приказов. Герой тайно выведет узников из темницы тирана." },
   ],
   [
-    { value: "Законно-нейтральный", short: "ЗН", note: "правила прежде всего" },
-    { value: "Истинно нейтральный", short: "ИН", note: "баланс / своё дело" },
-    { value: "Хаотично-нейтральный", short: "ХН", note: "свобода без цепей" },
+    { value: "Законно-нейтральный", short: "ЗН", note: "Герой ставит долг выше личных симпатий. Он потребует ответа даже от друга, нарушившего клятву." },
+    { value: "Истинно нейтральный", short: "ИН", note: "Герой судит по обстоятельствам. В споре двух домов он может остаться в стороне, пока не пострадают его близкие." },
+    { value: "Хаотично-нейтральный", short: "ХН", note: "Герой сам выбирает свой путь. Он откажется от выгодного поручения, если взамен придётся присягнуть на верность." },
   ],
   [
-    { value: "Законно-злой", short: "ЗЗ", note: "порядок + выгода" },
-    { value: "Нейтрально-злой", short: "НЗ", note: "выгода без правил" },
-    { value: "Хаотично-злой", short: "ХЗ", note: "разрушение / воля" },
+    { value: "Законно-злой", short: "ЗЗ", note: "Герой использует порядок в своих интересах. Он воспользуется мелким пунктом договора, чтобы забрать чужую землю." },
+    { value: "Нейтрально-злой", short: "НЗ", note: "Личная выгода важнее чужого благополучия. Герой продаст секрет союзника тому, кто больше заплатит." },
+    { value: "Хаотично-злой", short: "ХЗ", note: "Герой не признаёт ограничений и не щадит других. За оскорбление он может сжечь целую таверну." },
   ],
 ];
 
-function renderLssAlignmentGrid(fieldId, value = "") {
-  const normalized = normalizeAlignment(value);
-  const rows = LSS_ALIGNMENT_GRID.map((row) => `
-    <div style="display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px;">
-      ${row.map((item) => {
-        const active = normalizeAlignment(item.value) === normalized;
-        return `
-          <button
-            class="btn ${active ? "btn-primary" : "btn-secondary"}"
-            type="button"
-            data-lss-alignment-target="${escapeHtml(fieldId)}"
-            data-lss-alignment-value="${escapeHtml(item.value)}"
-            title="${escapeHtml(item.value)}"
-            style="min-height:48px; padding:7px 9px; display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:3px; text-align:left; ${active ? "box-shadow:0 0 0 1px rgba(133,226,239,.65), 0 0 16px rgba(80,190,210,.22);" : ""}"
-          >
-            <span data-lss-alignment-short="1" style="font-weight:900; letter-spacing:.04em; color:${active ? "rgba(4,24,31,.96)" : "rgba(231,241,244,.96)"};">${escapeHtml(item.short)}</span>
-            <span data-lss-alignment-note="1" style="font-size:.70rem; line-height:1.12; font-weight:800; color:${active ? "rgba(19,54,64,.92)" : "rgba(163,179,185,.92)"};">${escapeHtml(item.note)}</span>
-          </button>
-        `;
-      }).join("")}
-    </div>
-  `).join("");
-
-  return `
-    <input id="${escapeHtml(fieldId)}" type="hidden" value="${escapeHtml(normalized)}" />
-    <div class="lss-alignment-grid" data-lss-alignment-grid="${escapeHtml(fieldId)}" style="display:grid; gap:6px; margin-top:6px;">
-      ${rows}
-      <button class="btn btn-secondary" type="button" data-lss-alignment-target="${escapeHtml(fieldId)}" data-lss-alignment-value="" style="justify-content:center; min-height:34px;">Сбросить мировоззрение</button>
-    </div>
-    <div class="muted" style="font-size:.72rem; margin-top:6px;">Выбор RP-оси: закон ↔ хаос и добро ↔ зло. На механику класса не влияет.</div>
-  `;
+function alignmentDescription(value) {
+  const item = LSS_ALIGNMENT_GRID.flat().find(entry => entry.value === value);
+  return `<h4>${escapeHtml(value || "Выберите мировоззрение")}</h4>
+    <p>${escapeHtml(item?.note || (value ? "Ваш вариант сохранится, пока вы не выберете другой." : "Вверху — добро, внизу — зло. Слева — закон, справа — хаос. Центр означает нейтральность."))}</p>`;
 }
 
-function setLssAlignmentButtonVisual(button, active) {
-  if (!button) return;
-  button.classList.toggle("btn-primary", Boolean(active));
-  button.classList.toggle("btn-secondary", !active);
-  button.style.boxShadow = active ? "0 0 0 1px rgba(133,226,239,.65), 0 0 16px rgba(80,190,210,.22)" : "";
-  const shortLabel = button.querySelector("[data-lss-alignment-short]");
-  const noteLabel = button.querySelector("[data-lss-alignment-note]");
-  if (shortLabel) shortLabel.style.color = active ? "rgba(4,24,31,.96)" : "rgba(231,241,244,.96)";
-  if (noteLabel) noteLabel.style.color = active ? "rgba(19,54,64,.92)" : "rgba(163,179,185,.92)";
+function renderLssAlignmentGrid(fieldId, value = "") {
+  const normalized = normalizeAlignment(value);
+  const buttons = LSS_ALIGNMENT_GRID.flat().map(({value, short}, i) => {
+    const x = i % 3 - 1, y = Math.floor(i / 3) - 1;
+    const r = 39 / (Math.hypot(x,y) || 1);
+    return `<button type="button" aria-label="${value}" title="${value}" aria-pressed="${normalized === value}"
+      style="left:${50+x*r}%;top:${50+y*r}%" data-lss-alignment-target="${fieldId}" data-lss-alignment-value="${value}">${short}</button>`;
+  }).join("");
+  return `<input id="${fieldId}" type="hidden" value="${escapeHtml(normalized)}">
+    <div class="lss-compass" data-lss-alignment-grid="${fieldId}">
+      <div class="lss-dial" role="group" aria-label="Мировоззрение">
+        <span>Добро</span><span>Закон</span><span>Хаос</span><span>Зло</span>${buttons}
+      </div>
+      <div class="lss-compass-info">
+        <div aria-live="polite">${alignmentDescription(normalized)}</div>
+        <button type="button" class="btn btn-secondary" data-lss-alignment-target="${fieldId}" data-lss-alignment-value="">Сбросить выбор</button>
+      </div>
+    </div>`;
 }
 
 function bindLssAlignmentPickers() {
@@ -1609,9 +1602,10 @@ function bindLssAlignmentPickers() {
       input.value = normalizeAlignment(button.dataset.lssAlignmentValue || "");
       const grid = button.closest("[data-lss-alignment-grid]");
       if (!grid) return;
+      grid.querySelector("[aria-live]").innerHTML = alignmentDescription(input.value);
       grid.querySelectorAll("[data-lss-alignment-target]").forEach((node) => {
         const active = normalizeAlignment(node.dataset.lssAlignmentValue || "") === input.value && input.value;
-        setLssAlignmentButtonVisual(node, Boolean(active));
+        if (node.hasAttribute("aria-pressed")) node.setAttribute("aria-pressed", String(Boolean(active)));
       });
     });
   });
@@ -1719,7 +1713,6 @@ function getProfileCharacterId(profile = null) {
   const candidate =
     profile?.__dndTraderCharacterId ||
     profile?.character_id ||
-    LSS_STATE.selectedCharacterId ||
     "";
   const id = Number(candidate);
   return Number.isFinite(id) && id > 0 ? id : null;
@@ -1948,10 +1941,9 @@ function buildStarterProfileFromForm(formData = {}) {
   const background = sanitizePlainText(formData.background || "", { max: 50 });
   const subrace = sanitizePlainText(formData.subrace || "", { max: 60 });
   const level = clampNumber(formData.level, 1, 20, 1);
-  const selectedId = Number(LSS_STATE.selectedCharacterId || 0) || 0;
 
   const profile = buildBlankProfileFromCharacter({
-    id: selectedId || undefined,
+
     name,
     class_name: charClass,
     level,
@@ -1990,6 +1982,11 @@ function buildStarterProfileFromForm(formData = {}) {
   applyRaceGuideToProfile(profile, { source: "quick-create" });
   applySubraceGuideToProfile(profile, { source: "quick-create" });
   applyBackgroundGuideToProfile(profile, { source: "quick-create" });
+  for (const [key, labels] of formData.skillSources || []) {
+    const prev = profile.skills?.[key] || {};
+    profile.skills ??= {};
+    profile.skills[key] = {...prev,name:key,baseStat:SKILL_BASE_STATS[key],isProf:Math.max(prev.isProf||0,1),source:[...labels].join(" · ")};
+  }
 
   profile.vitality = profile.vitality || {};
   profile.vitality["hp-current"] = preserveValueNode(profile.vitality["hp-current"], clampNumber(formData.hpCurrent, 0, 999, 10));
@@ -2002,11 +1999,24 @@ function buildStarterProfileFromForm(formData = {}) {
   profile.vitality.initiative = preserveValueNode(profile.vitality.initiative, formData.initiative === "" || formData.initiative === undefined ? statMod(clampNumber(formData.stat_dex, 1, 30, 10)) : toNumber(formData.initiative, 0));
   profile.vitality.speed = preserveValueNode(profile.vitality.speed, clampNumber(formData.speed, 0, 300, 30));
   profile.ability_improvements = safeParseJsonArray(formData.abilityImprovements, []);
+  if (formData.startingOrigin) profile.starting_origin=formData.startingOrigin;
   profile.feats = safeParseJsonArray(formData.feats, []);
   profile.applied_source_bonuses = safeParseJsonArray(formData.sourceAbilityBonuses, []);
   profile.applied_source_keys = Array.from(new Set(profile.applied_source_bonuses.flatMap((record) => normalizeArray(record?.source_keys || record?.source_key)).map(String).filter(Boolean)));
+  if(formData.languages?.length) {
+    profile.languages=formData.languages;
+    profile.prof=(profile.prof||"")+"\nЯзыки · "+formData.languages.join(", ");
+  }
+  if(formData.loadout){
+    if(!formData.manualGear) {
+      profile.inventory=formData.loadout.inventory.map(normalizeLssInventoryEntry);
+      profile.coins.gp.value=formData.loadout.gold;
+    }
+    for(const {spell,prepared,source} of formData.loadout.spells) appendCatalogSpell(profile,spell,prepared,source);
+  }
   profile.__createdInDndTrader = true;
 
+  applyProgressionSlots(profile,getExpectedSpellSlotsForProgression(getLssClassProgressionContract(profile)));
   return profile;
 }
 
@@ -2153,7 +2163,9 @@ function tiptapInline(nodes = []) {
           else if (type === "underline") text = `<u>${text}</u>`;
           else if (type === "strike") text = `<s>${text}</s>`;
           else if (type === "link") {
-            const href = escapeHtml(mark?.attrs?.href || "#");
+            const url = String(mark?.attrs?.href || "");
+            if (!/^https?:\/\//i.test(url)) return;
+            const href = escapeHtml(url);
             text = `<a href="${href}" target="_blank" rel="noreferrer">${text}</a>`;
           }
         });
@@ -2205,6 +2217,37 @@ function tiptapNode(node) {
   }
 
   return (node.content || []).map(tiptapNode).join("");
+}
+
+// Original LSS stores TipTap documents under text[key].value.data.
+// Keep unchanged documents intact and prefer explicit edits, including clears.
+function sheetEntry(profile, key) {
+  const local = profile?.[key];
+  const imported = profile?.text?.[key];
+  const value = typeof local === "string" && local ? local : imported ?? local;
+  return extractTipTapDoc(value?.value) || value?.value || value || "";
+}
+
+function entryPlainText(value) {
+  const doc = extractTipTapDoc(value);
+  return doc ? getRichTextPlainLines(doc).join("\n") : typeof value === "string" ? value : "";
+}
+
+function journalKeys(profile) {
+  return [...new Set(["notes-1", "notes-2", ...Object.keys(profile || {}), ...Object.keys(profile?.text || {})])]
+    .filter(key => /^notes-\d+$/.test(key))
+    .sort((a,b) => Number(a.slice(6)) - Number(b.slice(6)));
+}
+
+function entryEditor(profile, key, title, id = key) {
+  return `<div class="filter-group"><label for="lssEdit_${id}">${escapeHtml(title)}</label>
+    <textarea id="lssEdit_${id}" data-sheet-entry="${key}" rows="4">${escapeHtml(entryPlainText(sheetEntry(profile, key)))}</textarea></div>`;
+}
+
+function renderPersonalEntry(profile, key, title) {
+  const value = sheetEntry(profile, key);
+  if (!entryPlainText(value).trim()) return "";
+  return `<section class="cabinet-block lss-personal-entry"><h4>${escapeHtml(title)}</h4>${renderSheetText(value, "")}</section>`;
 }
 
 function renderRichText(value, fallback = "—") {
@@ -2572,6 +2615,7 @@ function getGuideSourceAbilityBonuses(guide) {
 }
 
 function getGuideAbilityBonuses(guide) {
+
   if (!guide) return {};
   // Явное структурированное поле приоритетнее source_grants: в grants могут быть
   // повторения одной и той же механики из нескольких секций/редакций страницы.
@@ -4037,7 +4081,7 @@ function getLssSubclassesForClass(className) {
   const guide = getLssClassGuide(className);
   if (!guide) return [];
   if (Array.isArray(guide.subclasses) && guide.subclasses.length) {
-    return sortLssGuideList(guide.subclasses.map((item) => rulesSubclassToGuide(item, guide)).filter(Boolean));
+    return sortLssGuideList(guide.subclasses.map((item) => rulesSubclassToGuide(item, guide)).filter(entry => entry && normalizeGuideLookup(entry.label) !== normalizeGuideLookup("Боевые стили")));
   }
   return Array.isArray(LSS_SUBCLASS_GUIDES[guide.id]) ? LSS_SUBCLASS_GUIDES[guide.id] : [];
 }
@@ -4138,7 +4182,7 @@ function renderLssSubclassHint(className, subclassName, level = 1) {
   const item = getLssSubclassGuide(className, subclassName);
   const status = current >= unlock ? `доступен с ${unlock} уровня` : `откроется на ${unlock} уровне`;
   if (item) return renderLssChoiceHint("Подкласс", item, status);
-  return renderLssChoiceHint("Подкласс", null, `${status}; можно оставить пустым или вписать свой вариант стола`);
+  return renderLssChoiceHint("Подкласс", null, `${status}`);
 }
 
 function renderLssSubraceHint(raceName, subraceName) {
@@ -4205,6 +4249,7 @@ function readLssChoiceControlValue(id, fallback = "") {
     const text = String(opt?.textContent || "").replace(/•\s*сохранено вручную/i, "").trim();
     const placeholder = /^(выбери|сначала|подкласс не выбран|подраса не выбрана|предыстория не выбрана)/i;
     if (text && !placeholder.test(text)) return text;
+    if (opt && id.startsWith("lssQuick")) return "";
   }
 
   return String(fallback || "").trim();
@@ -4249,7 +4294,7 @@ function getFormSelectionContext(mode = "quick") {
 
 function getSelectedMechanicsGuides(mode = "quick") {
   const ctx = getFormSelectionContext(mode);
-  return {
+  const guides = {
     ...ctx,
     classGuide: getLssClassGuide(ctx.className),
     subclassGuide: getLssSubclassGuide(ctx.className, ctx.subclassName),
@@ -4257,6 +4302,324 @@ function getSelectedMechanicsGuides(mode = "quick") {
     subraceGuide: getLssSubraceGuide(ctx.raceName, ctx.subraceName),
     backgroundGuide: getLssBackgroundGuide(ctx.backgroundName),
   };
+  const start = mode==="quick" ? readStart(guides) : LSS_STATE.profile?.starting_origin;
+  if (start && start.kind===startKind(guides)) {
+    guides.start=start;
+  }
+  guides.raceGuide=startRace(guides.raceGuide,guides.start,guides.subraceName);
+  return guides;
+}
+
+function creationContext() {
+  const g=getSelectedMechanicsGuides("quick");
+  return {...g,raceGuide:getLssRaceGuide(g.raceName)};
+}
+
+function refreshLanguages() {
+  const root=getSection("lssLanguages"),size=getSection("lssQuickCreateSize");
+  if(!root) return;
+  const g=creationContext();
+  const {known,slots,notes,sizes}=lineageChoices(g);
+
+  const prev=new Map([...root.querySelectorAll("select")].map(el=>[el.dataset.slot,el.value]));
+  const sizeKey=[g.raceName,g.subraceName].join("/");
+  const previous=size.dataset.scope===sizeKey?size.dataset.chosen:"";
+  size.dataset.scope=sizeKey;
+  size.innerHTML=sizes ? sizes.map(v=>`<option value="${v}">${normalizeSize(v)}</option>`).join("") : getSizeOptionsHtml(size.value);
+  if(previous && (!sizes || sizes.includes(previous))) size.value=previous;
+  size.dataset.chosen=size.value;
+  size.onchange=()=>{size.dataset.chosen=size.value};
+  size.disabled=sizes?.length===1;
+  getSection("lssSizeHelp").textContent=sizes ? sizes.length===1 ? "Определяет раса" : "Выберите один из двух" : "Сверьте с описанием расы";
+  const used=new Set(known);
+  const fields=slots.map((source,i)=>{
+    const slot=source+"-"+slots.slice(0,i).filter(s=>s===source).length;
+    const value=prev.get(slot);
+    const chosen=value&&!used.has(value)?value:"";
+    if(chosen) used.add(chosen);
+    return {slot,source,chosen};
+  });
+
+  root.innerHTML=`<h4>Языки</h4>
+    <p>${known.length?"Уже известны • "+escapeHtml(known.join(", ")):"Выберите расу или уточните языки у мастера."}</p>
+    ${fields.length?`<div class="lss-pick-fields">${fields.map(({slot,source,chosen})=>`<label>${escapeHtml(source)} · ещё один
+      <select data-slot="${escapeHtml(slot)}"><option value="">Выберите язык</option>${languages.map((lang,i)=>`<option value="${lang}" ${lang===chosen?"selected":used.has(lang)?"disabled":""}>${lang}${i>=8?" · с мастером":""}</option>`).join("")}</select></label>`).join("")}</div>`:""}
+    ${notes.map(t=>`<p>${escapeHtml(t)}</p>`).join("")}`;
+  root.onchange=e=>{const index=[...root.querySelectorAll("select")].indexOf(e.target);refreshLanguages();root.querySelectorAll("select")[index]?.focus({preventScroll:true})};
+  return [...used];
+}
+
+function creationItem(token) {
+  const [id,n]=token.split(":");
+  const item=id.startsWith("@")?null:findLssCatalogItem("phb_"+id);
+  return {catalog_id:item?.id||"",name:item?.name||(id.startsWith("@")?id.slice(1):""),quantity:Number(n||1),custom:!item};
+}
+
+function explainStartingItem(entry) {
+  const {weapon:w,armor:a,id}=entry;
+  const lines=[];
+  if(w?.damage?.raw){
+    const melee=w.combat_role==="melee";
+    const hand={one_handed:"одна рука",two_handed:"две руки",versatile:"можно держать двумя руками"}[w.handedness];
+    lines.push([melee?"Ближний бой":"Дальний бой",hand].filter(Boolean).join(" · "));
+    lines.push("Урон при попадании — "+w.damage.raw+".");
+    if(w.properties_raw&&w.properties_raw!=="—") lines.push(w.properties_raw+".");
+    if(melee&&!/фехтов/i.test(w.properties_raw||"")) {
+      const str=statMod(getCurrentFormStatValue("quick","str"));
+      lines.push("К обычной атаке и урону добавьте модификатор Силы ("+formatSigned(str)+"). Владение оружием даёт бонус мастерства к броску атаки.");
+    }
+  }
+  if(a){
+    if(a.armor_class_text) lines.push("Класс защиты — "+a.armor_class_text+".");
+    if(a.stealth_disadvantage) lines.push("Помеха на проверки Скрытности.");
+    if(a.strength_required) lines.push("Требуется Сила "+a.strength_required+".");
+  }
+  if(["phb_holy_symbol_amulet","phb_reliquary","phb_emblem"].includes(id)){
+    lines.push("Священный символ жреца или паладина. Заменяет материальные компоненты без указанной цены, если заклинание их не расходует.",
+      "Держите символ в руке, носите на виду или разместите на щите.");
+  }
+  if(id==="phb_shield") lines.push("Даёт +2 к КД, пока вы держите щит в одной руке.");
+  if(!lines.length) lines.push(entry.description||entry.summary||entry.display_group);
+  if(entry.weight?.lb!=null) lines.push("Вес · "+entry.weight.lb+" фнт.");
+  return lines.filter(Boolean).join(" ");
+}
+
+function refreshCombatHelp() {
+  const panel=getSection("lssBattleHelp");
+  if(!panel) return;
+  const ctx=getFormHpContext("quick");
+  const die=Number(ctx.hitDie.slice(1)), first=Math.max(1,die+ctx.conMod);
+  const gain=Math.max(1,getHitDieAverage(die)+ctx.conMod);
+  const average=getAverageHpForLevel(ctx.hitDie,ctx.level,ctx.conMod);
+  const dex=statMod(getCurrentFormStatValue("quick","dex"));
+  const ac=getSection("lssQuickCreateAc");
+  const extra={monk:"wis",barbarian:"con"}[getLssClassGuide(ctx.className)?.id];
+  const extraMod=extra?statMod(getCurrentFormStatValue("quick",extra)):0;
+  const natural=10+dex+Math.max(0,extraMod);
+  ac.oninput=()=>{ac.dataset.manual="1"};
+  if(!ac.dataset.manual) ac.value=String(natural);
+  const formula="10 "+formatSigned(dex)+" (Ловкость)"+(extraMod>0?" "+formatSigned(extraMod)+" ("+STAT_LABELS[extra]+")":"");
+  const value=key=>Number(getSection("lssQuickCreate"+key).value);
+  const prof=getProficiencyBonusByLevel(ctx.level);
+  const row=(title,n,help)=>`<article><h5>${title}</h5><b>${n}</b><p>${help}</p></article>`;
+  panel.innerHTML=[
+    row("Хиты",value("Hp")+" / "+value("HpMax"),"Кость к"+die+", Телосложение "+formatSigned(ctx.conMod)+". На 1-м уровне "+first+" хитов."+(ctx.level>1?" Затем по "+gain+" за уровень.":"")+" По среднему — "+average+"."),
+    row("Класс защиты",value("Ac"),(ac.dataset.manual?"Задано вручную. ":"")+"Без доспехов "+formula+" = "+natural+". Для попадания врагу нужен результат не ниже КД. Вещи в рюкзаке не надеты."),
+    row("Инициатива",formatSigned(value("Initiative")),"Определяет очередь хода. К броску к20 добавляется модификатор Ловкости ("+formatSigned(dex)+"). Проверьте особые бонусы черт."),
+    row("Скорость",value("Speed")+" фт.","Движение за ход по обычной местности. На сетке по 5 футов это "+Math.floor(value("Speed")/5)+" клеток."),
+    row("Мастерство",formatSigned(prof),"На уровне "+ctx.level+" этот бонус добавляется к проверкам освоенных навыков, атакам освоенным оружием и спасброскам с владением."),
+    row("Кости хитов",value("HitDiceCurrent")+"к"+die,"Во время короткого отдыха можно потратить кость и восстановить хиты. К броску добавьте Телосложение ("+formatSigned(ctx.conMod)+").")
+  ].join("");
+  getSection("lssQuickRollHpBtn").disabled=ctx.level===1;
+}
+function creationLoadout() {
+  const root=getSection("lssLoadout");
+  if(!root) return;
+  const g=creationContext(), level=getLssFormLevel("quick"), cls=g.classGuide, bg=g.backgroundGuide;
+  const old=Object.fromEntries([...root.querySelectorAll("select")].map(el=>[el.dataset.key,el.value]));
+  const inventory=[], missing=[], spellMap=getLssRulesSpellsMap(),auto=grantedSpells(g,level);
+  const spells=new Map();
+  const book="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14M5 9l4 1m6 0 4-1M5 13l4 1m6 0 4-1";
+  const bag="M9 5V2h6v3M5 20V9a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v11q-7 3-14 0ZM5 11h14M9 10v4m6-4v4M2 12v7h3m14 0h3v-7";
+  const bow="M4 3q15 2 17 17L4 3ZM3 21 20 4m-6 0h6v6M3 17v4h4";
+  function sigil(label,magic=false) {
+    const path=magic?(/лечен/i.test(label)?"M9 3h6v6h6v6h-6v6H9v-6H3V9h6Z":/заговор/i.test(label)?gearIcons.accessory:book):
+      /доспех/i.test(label)?gearIcons.body:/арбалет/i.test(label)?bow:/символ/i.test(label)?gearIcons.neck:/оружие/i.test(label)?gearIcons.main_hand:bag;
+    return `<span class="kit-sigil">${sheetIcon(path)}</span>`;
+  }
+  function hint(name,text,compact=false) {
+    return `<details class="kit-info${compact?" compact":""}"><summary aria-label="Подробнее · ${escapeHtml(name)}">${compact?"ⓘ":sigil(name,true)+"<b>"+escapeHtml(name)+"</b>"}</summary><div>${compact?"<b>"+escapeHtml(name)+"</b><br>":""}${ruleText(text,escapeHtml)}</div></details>`;
+  }
+  function pick(key,label,options,required=true) {
+    const value=options.find(([k])=>k===old[key]);
+    if(required&&!value) missing.push(label);
+    const title=value ? value[1].replace(/^Заговор · /,"") : required?"Выбрать предмет":"Добавить";
+    const caption=label.replace("Арбалет с болтами или простое оружие","Дальний бой или простое оружие").replace("Высший эльф · заговор волшебника 1","Высший эльф · заговор волшебника");
+    return [value?.[0]||"",`<label class="kit-choice ${value?"filled":""}">${value?sigil(label,!required):'<span class="kit-sigil">+</span>'}<span><small>${escapeHtml(caption)}</small><b>${escapeHtml(title)}</b></span><select aria-label="${escapeHtml(label)}" data-key="${escapeHtml(key)}"><option value="">${required?"Выберите вариант":"Не выбрано"}</option>${options.map(([id,text])=>`<option value="${escapeHtml(id)}" ${id===value?.[0]?"selected":""}>${escapeHtml(text)}</option>`).join("")}</select></label>`];
+  }
+  const format=item=>item.name+(item.quantity>1?" × "+item.quantity:"");
+  function gear(guide,kit) {
+    if(!guide) return "";
+    const title=escapeHtml(guide.label);
+    if(!kit) return `<p><b>${title}</b> · внесите вручную в лист. ${escapeHtml(guide.equipment||"Комплект ещё не проверен.")}</p>`;
+    if(!findLssCatalogItem("phb_shield")) {
+      missing.push("дождитесь каталога PHB или выберите ручную сборку");
+      return "<p>Для выбора вещей нужен каталог PHB.</p>";
+    }
+    const fixed=kit.fixed.map(creationItem);
+    const add=items=>items.forEach(item=>{if(item.name)inventory.push({...item,source:guide.id})});
+    add(fixed);
+    const fields=[];
+    function itemPick([label,...tokens],i) {
+      const options=tokens.map(t=>[t,t.split("+").map(creationItem)]).filter(([,items])=>items.every(item=>item.name));
+      const [choice,field]=pick(guide.id+"-"+i,label,options.map(([id,items])=>[id,id==="light_crossbow+crossbow_bolts"?"Арбалет + 20 болтов":items.map(format).join(" + ")]));
+      const selected=options.find(([id])=>id===choice)?.[1]||[];
+      const details=selected.map(item=>{
+        const entry=findLssCatalogItem(item.catalog_id);
+        return entry ? explainStartingItem(entry) : item.name;
+      }).join(" • ");
+      fields.push(`<div>${field}${choice&&!choice.startsWith("@Два") ? hint(selected.map(format).join(" + "),details,true):""}</div>`);
+      if(choice==="@Два простых оружия ближнего боя") {
+        for(const n of [1,2]) itemPick(["Оружие "+n,...rangerWeapons],"weapon"+n);
+      } else if(choice) add(choice.split("+").map(creationItem));
+    }
+    kit.choices.forEach(itemPick);
+    return `<h5>${title}</h5><div class="kit-fixed">${sheetIcon("M3 12l6 6L21 5")}<span>${escapeHtml(fixed.map(format).join(", "))}</span></div>${fields.length?`<div class="lss-pick-fields">${fields.join("")}</div>`:""}`;
+  }
+  const gearHtml=gear(cls,kits[cls?.id])+gear(bg,backgrounds[bg?.id]);
+  const spellFields=[], hints=[];
+  for(const [id,source] of auto) {
+    if(spellMap[id]) spells.set(id,source);
+    else hints.push(source+" · сверьте недостающее заклинание с книгой.");
+  }
+  const granted=[...spells].map(([id,source])=>hint(spellMap[id].ru_name+" · "+source,spellMap[id].summary||spellMap[id].school||source));
+  const max=getSpellMaxLevelForClass(cls,level);
+  const catalog=Object.values(spellMap).sort((a,b)=>a.level-b.level || a.ru_name.localeCompare(b.ru_name,"ru"));
+  const spellChoices=[];
+  function spellPicks(label,key,allowed,limit,tracked=true) {
+    let picked=0;
+    if(!allowed.length) return;
+    for(let i=0;i<limit;i++){
+      const options=allowed.filter(s=>!spells.has(s.id)).map(s=>[s.id,(s.level?"Ур. "+s.level:"Заговор")+" · "+s.ru_name]);
+      const [id,html]=pick(key+"-"+i,label+" "+(i+1),options,false);
+      if(id){spells.set(id,label);picked++;}
+      const spell=spellMap[id];
+      spellFields.push(`<div>${html}${spell ? hint(spell.ru_name,[spell.casting_time,spell.range,spell.duration,spell.summary].filter(Boolean).join(" · "),true):""}</div>`);
+      if(!id && !Object.keys(old).some(k=>k.startsWith(key+"-")&&Number(k.slice(key.length+1))>i&&old[k])) break;
+    }
+    if(tracked) spellChoices.push({label,left:Math.min(limit-picked,allowed.filter(s=>!spells.has(s.id)).length)});
+  }
+  if(g.subraceGuide?.id==="vysshiy_elf") spellPicks("Высший эльф · заговор волшебника","elf",catalog.filter(s=>s.level===0&&s.classes?.includes("Волшебник")),1);
+  if(max>0){
+    const pool=catalog.filter(s=>spellMatchesClass(s,cls)&&s.level<=max);
+    const cantripCount={cleric:3,druid:2,wizard:3,bard:2,sorcerer:4,warlock:2,artificer:2}[cls.id]||0;
+    const count=cantripCount ? cantripCount+Number(level>=4)+Number(level>=10) : 0;
+    if(count) spellPicks(cls.label+" · заговор",cls.id+"-zero",pool.filter(s=>!s.level),count);
+    const mod=statMod(getCurrentFormStatValue("quick",cls.spellAbility));
+    const limit={cleric:level+mod,druid:level+mod,paladin:Math.floor(level/2)+mod,ranger:Math.min(11,1+Math.ceil(level/2)),wizard:6+2*(level-1)}[cls.id];
+    hints.push(cls.label+" · до "+max+" круга"+(count?" · заговоров до "+count:"")+(limit!=null?" · заклинаний до "+Math.max(1,limit):" · количество согласуйте с мастером"));
+    spellPicks(cls.label+" · "+(["cleric","druid","paladin"].includes(cls.id)?"подготовка":"книга"),cls.id+"-spell",pool.filter(s=>s.level>0),Math.max(1,limit??pool.length),limit!=null);
+  }
+  const gold={background_soldat:10,background_mudrets:10,background_prisluzhnik:15}[bg?.id]||0;
+  const active=spellFields.length||granted.length ? (root.dataset.pane||"magic") : "gear";
+  root.innerHTML=`<div class="kit-switch">
+    <button type="button" data-pane="magic">${sheetIcon(book)} Магия</button><button type="button" data-pane="gear">${sheetIcon(bag)} Вещи</button></div>
+    <section class="kit-magic">
+      <header>${sheetIcon(book)}<h4>Книга заклинаний</h4><small>${spells.size} в листе</small></header>
+      ${granted.length?"<h5>Даны герою · вне лимита</h5><div class='kit-gifts'>"+granted.join("")+"</div>":""}
+      ${hints.map(t=>"<p>"+escapeHtml(t)+"</p>").join("")}
+      <div class="lss-pick-fields">${spellFields.join("")}</div>
+      <p>${spellFields.length?"Нажмите на карточку, чтобы сменить заклинание. Новое место откроется после выбора.":"Для этого выбора нет доступного списка."}</p>
+    </section>
+    <section class="kit-gear">
+      <header>${sheetIcon(bag)}<h4>Снаряжение</h4><small>${missing.length?"Осталось · "+missing.length:"Выбор сделан"}</small></header>
+      ${gearHtml || "<p>Сначала выберите класс и предысторию.</p>"}
+      ${gold?`<div class="kit-gold">${sheetIcon("M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0")} ${gold} зм · ${escapeHtml(bg.label)}</div>`:""}
+      <p>Вещи отправятся в рюкзак. Проверьте владения перед экипировкой.</p>
+    </section>`;
+  const switchPane=pane=>{
+    root.dataset.pane=pane;
+    root.querySelectorAll("button[data-pane]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.pane===pane)));
+  };
+  switchPane(active);
+  for(const button of root.querySelectorAll("button[data-pane]")) button.onclick=()=>switchPane(button.dataset.pane);
+  root.onchange=e=>{const key=e.target.dataset.key;creationLoadout();[...root.querySelectorAll("select")].find(el=>el.dataset.key===key)?.focus({preventScroll:true})};
+  return {inventory,missing,gold,spellChoices,spells:[...spells].map(([id,source])=>({spell:spellMap[id],source,prepared:cls?.id!=="wizard"||!spellMap[id].level||auto.has(id)}))};
+}
+function startKind(g) {
+  if (g.start) return g.start.kind;
+  if (g.raceGuide?.id === "race-223-custom-lineage") return "custom";
+  if (g.raceGuide?.id === "race-81-human" && !g.subraceName) return "human";
+  return "";
+}
+
+function readStart(g) {
+  const panel = getSection("lssStart");
+  const kind = startKind(g);
+  if (!kind || panel?.dataset.kind !== kind || (kind==="human" && !getSection("lssVariant")?.checked)) return null;
+  const a = getSection("lssStartA").value;
+  const b = getSection("lssStartB").value;
+  const feat = getLssFeatByValue(getSection("lssStartFeatChoice").value);
+  return {kind, label:kind==="human"?"Альтернативный человек":"Своё происхождение",
+    bonuses:kind==="custom" ? {[a]:2} : a===b ? {} : {[a]:1,[b]:1},
+    trait:kind==="custom" ? getSection("lssStartTrait").value : "skill",
+    feat_id:feat?.id || "", name:feat?.label || ""};
+}
+
+function startFeatList(start) {
+  const list = safeParseJsonArray(getSection("lssQuickSelectedFeats")?.value,[]);
+  if (start?.feat_id) list.unshift({feat_id:start.feat_id,name:start.name,source:"origin",level:1,source_key:"origin:"+start.kind+":feat"});
+  return list;
+}
+
+function startRace(guide,start,subraceName) {
+  if (!start && guide?.id==="race-81-human" && !subraceName) {
+    return {...guide,abilityBonuses:Object.fromEntries(STAT_DEFS.map(({key})=>[key,1]))};
+  }
+  if (!start) return guide;
+  return {...guide,id:guide.id+"-"+start.kind,label:start.label,abilityBonuses:start.bonuses,
+    abilityBonusesRaw:"",sourceGrants:[],raw:{}};
+}
+
+function bindStart() {
+  const root=getSection("lssStart");
+  if (!root || root.dataset.bound) return;
+  root.dataset.bound="1";
+  function refresh() {
+    const guides=getSelectedMechanicsGuides("quick");
+    const kind=startKind(guides);
+    if (kind!==root.dataset.kind) {
+      root.dataset.kind=kind;
+      root.hidden=!kind;
+      const statOptions=getStatSelectOptionsHtml();
+      root.innerHTML=kind ? `
+        ${kind==="human"?'<label><input type="checkbox" id="lssVariant"> Альтернативный человек · с разрешения мастера</label>':"<b>Своё происхождение</b>"}
+        <div class="lss-start-fields">
+          <label>${kind==="human"?"+1 к первой":"+2 к характеристике"}<select id="lssStartA">${statOptions}</select></label>
+          <label ${kind==="custom"?"hidden":""}>+1 ко второй<select id="lssStartB">${getStatSelectOptionsHtml("dex")}</select></label>
+          <label ${kind==="human"?"hidden":""}>Особенность<select id="lssStartTrait"><option value="skill">Владение навыком</option><option value="darkvision">Тёмное зрение · 60 фт.</option></select></label>
+          <label>Черта на 1-м уровне<select id="lssStartFeatChoice">${getFeatOptionsHtml()}</select></label>
+        </div><div class="lss-start-note"></div>` : "";
+    }
+    const start=readStart(guides);
+    if (kind) {
+      root.querySelector(".lss-start-fields").hidden=!start;
+      root.querySelector(".lss-start-note").innerHTML=start ?
+        (!hasAbilityBonuses(start.bonuses)?"Выберите две разные характеристики. ":"")+
+        (start.trait==="skill"?"Ещё один навык выберите на шаге «Навыки и бонусы». ":"")+
+        "Проверьте требования и эффекты черты с мастером."+renderLssSelectedFeatPreview("lssStart") :
+        "Обычный человек получает +1 ко всем характеристикам. Альтернативный вариант заменяет этот бонус.";
+    }
+    reconcileQuickSourceAbilityBonuses();
+    refreshLssSourceBonusesPanel("quick");
+    refreshCreationSkills();
+    updateCreationStats();
+  }
+  root.addEventListener("change",refresh);
+  for (const id of ["lssQuickCreateRace","lssQuickCreateSubrace"]) getSection(id).addEventListener("change",refresh);
+  refresh();
+}
+
+function showRelatedSkills(scores) {
+  const plan=refreshCreationSkills();
+  const prof=getProficiencyBonusByLevel(getLssFormLevel("quick"));
+  for (const {key,field,total} of scores) {
+    const rows=Object.entries(SKILL_BASE_STATS).filter(([,stat])=>stat===key);
+    const linked=field.closest(".lss-score").querySelector(".lss-linked");
+    const count=rows.filter(([skill])=>plan?.sources.has(skill)).length;
+    linked.querySelector("summary").textContent=rows.length ? "Навыки · "+rows.length+(count ? " · владение "+count : "") : "Нет связанных навыков";
+    linked.querySelector("section").innerHTML=rows.map(([skill])=>{
+      const labels=plan?.sources.get(skill);
+      const bonus=statMod(total)+(labels?prof:0);
+      return `<div><span>${renderSkillLabel(skill,escapeHtml,formatSigned(bonus))}</span><b>${formatSigned(bonus)}</b>
+        ${labels?`<em>${escapeHtml([...labels].join(" · "))}</em>`:""}</div>`;
+    }).join("");
+  }
+  const bonuses=getCurrentSourceAbilityBonuses("quick");
+  const button=getSection("lssStatsOrigin");
+  button.hidden=!hasAbilityBonuses(bonuses);
+  button.disabled=!!LSS_STATE.quickAppliedAbilityBonusRecord;
+  button.textContent=(button.disabled?"Учтено · ":"Применить · ")+formatStatBonusMap(bonuses);
 }
 
 function getCurrentSourceAbilityBonuses(mode = "quick") {
@@ -4469,16 +4832,26 @@ function renderLssSourceBonusesPanel(mode = "quick") {
   const guides = getSelectedMechanicsGuides(mode);
   const bonuses = getCurrentSourceAbilityBonuses(mode);
   const bonusText = hasAbilityBonuses(bonuses) ? formatStatBonusMap(bonuses) : "нет безопасных структурных бонусов";
+  if(mode==="quick"){
+    const applied=LSS_STATE.quickAppliedAbilityBonusRecord?.selection_key===getSourceBonusKey(mode);
+    const groups=[guides.classGuide,guides.subclassGuide,guides.raceGuide,guides.subraceGuide,guides.backgroundGuide].filter(Boolean);
+    return `<div id="lssQuickSourceBonuses">
+      ${hasAbilityBonuses(bonuses)?`<div class="quick-bonus"><span>${applied?"✓ Учтено":"Бонусы к характеристикам"} · ${escapeHtml(bonusText)}</span>
+      <button id="lssQuickApplySourceBonusesBtn" type="button" class="btn btn-secondary" ${applied?"hidden disabled":""}>Применить бонусы</button></div>`:""}
+      <details class="lss-guide-fold"><summary>Владения и особенности по источникам</summary>
+      ${groups.map(g=>`<p><b>${escapeHtml(g.label)}</b> · ${escapeHtml(getLssMechanicalGrants(g).filter(t=>!lssGrantReviewHint(t)&&!["skill_proficiency","equipment_raw","language","spell_grant"].includes(t.type)).map(t=>t.label).join(" • ")||"Уточните по описанию")}</p>`).join("")}</details>
+    </div>`;
+  }
   return `
     <div id="${mode === "edit" ? "lssEditSourceBonuses" : "lssQuickSourceBonuses"}" class="lss-source-bonus-panel" style="margin:10px 0 12px; padding:12px; border:1px solid rgba(117,203,198,.18); border-radius:16px; background:rgba(5,12,18,.34);">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
         <div>
           <div style="font-weight:900; color:var(--gold, #d6b36a);">Что даёт выбор</div>
-          <div class="muted" style="font-size:12px;">LSS показывает только механические grants из compact rules JSON. Лор и сомнительные куски остаются в Бестиарии/audit.</div>
+          <div class="muted" style="font-size:12px;">Здесь собраны бонусы из справочника. Проверьте варианты, которые требуют выбора.</div>
         </div>
         <div class="meta-item" style="white-space:normal; justify-content:flex-start;"><strong>Статы:</strong>&nbsp;${escapeHtml(bonusText)}</div>
       </div>
-      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:8px;">
+      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); gap:8px;">
         ${renderLssSourceGrantCard("Класс", guides.classGuide, "выбери класс")}
         ${renderLssSourceGrantCard("Подкласс", guides.subclassGuide, guides.subclassGuide ? "фичи подкласса пока только текстом" : "выбери подкласс или дождись уровня выбора", { fallbackLabel: getSubclassHint(guides.className, getLssFormLevel(mode)) })}
         ${renderLssSourceGrantCard("Раса", guides.raceGuide, "выбери расу")}
@@ -4490,7 +4863,42 @@ function renderLssSourceBonusesPanel(mode = "quick") {
   `;
 }
 
+function originOverview(mode) {
+  return `<div id="origin-${mode}" class="lss-origin">
+    <div aria-live="polite"></div>
+    <details><summary>Когда можно взять черту на 1-м уровне?</summary>
+      <p><strong>Альтернативный человек · 2014</strong> С разрешения мастера заменяет +1 ко всем характеристикам на +1 к двум разным, владение одним навыком и одну черту.</p>
+      <p><strong>Собственное происхождение · Таша</strong> Заменяет расу. Даёт +2 к одной характеристике, одну черту и выбор между тёмным зрением и владением навыком.</p>
+      <p>Проверьте требования черты. Отдельные предыстории тоже дают конкретные черты, если мастер разрешил их источник.</p>
+      <p>При создании выберите человека без подрасы или «Своё происхождение». Черта при повышении уровня выбирается отдельно.</p>
+    </details>
+  </div>`;
+}
+
+function refreshOriginOverview(mode) {
+  const panel = getSection("origin-" + mode)?.firstElementChild;
+  if (!panel) return;
+  const {raceGuide, subraceGuide, backgroundGuide,start} = getSelectedMechanicsGuides(mode);
+  const groups = [["Раса",raceGuide],["Вариант",subraceGuide],["Предыстория",backgroundGuide]];
+  panel.innerHTML = groups.filter(([,g]) => g).map(([title,g]) => {
+    if (start && g===raceGuide) {
+      const lines=[formatStatBonusMap(start.bonuses), start.trait==="skill"?"Один навык на выбор":"Тёмное зрение · 60 фт.",start.name || "Выберите черту"];
+      return `<article><small>Происхождение</small><h4>${escapeHtml(g.label)}</h4><ul>${lines.filter(Boolean).map(t=>`<li>${escapeHtml(t)}</li>`).join("")}</ul></article>`;
+    }
+    const all = getLssMechanicalGrants(g, {limit: Infinity});
+    const grants = all.filter(item => !lssGrantReviewHint(item) &&
+      /^(ability_bonus|ability_bonus_choice|size|speed|language|background_feature|(skill|tool|armor|weapon|saving_throw)_proficiency)$/.test(item.type));
+    const rows = grants.map(item => `<li>${escapeHtml(item.label)}</li>`);
+    return `<article><small>${title}</small><h4>${escapeHtml(g.label)}</h4>
+      ${rows.length ? `<ul>${rows.slice(0,5).join("")}</ul>` : "Уточните особенности по источнику."}
+      ${rows.length > 5 ? `<details><summary>Ещё ${rows.length-5}</summary><ul>${rows.slice(5).join("")}</ul></details>` : ""}
+      ${grants.length < all.length || getLssReviewGrantCount(g) ? "<small>Показаны только распознанные бонусы. Остальное сверьте с книгой.</small>" : ""}
+    </article>`;
+  }).join("") || "Выберите расу и предысторию, чтобы увидеть особенности каждой.";
+}
+
 function refreshLssSourceBonusesPanel(mode = "quick") {
+  refreshOriginOverview(mode);
   const id = mode === "edit" ? "lssEditSourceBonuses" : "lssQuickSourceBonuses";
   const panel = getSection(id);
   if (!panel) return;
@@ -4839,13 +5247,12 @@ function renderLssSelectedFeatPreview(prefix = "lssQuick") {
     .filter(Boolean)
     .filter((label, index, array) => array.findIndex((other) => normalizeGuideLookup(other) === normalizeGuideLookup(label)) === index)
     .slice(0, 7);
-  const badges = grants.length ? grants : [ability, ...rawRules].filter(Boolean).slice(0, 7);
-  return `
-    <div id="${prefix}FeatPreview" class="meta-item" style="white-space:normal; display:block; padding:8px 10px; border-radius:12px; margin-top:6px;">
-      <strong>${escapeHtml(feat.label)}:</strong> <span class="muted">требования: ${escapeHtml(requirements)}</span>
-      <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">${renderLssMiniBadges(badges, "механика черты пока не распознана", { limit: 7 })}</div>
-    </div>
-  `;
+  const effects=[...new Set((rawRules.length?rawRules:[ability,...grants]).filter(Boolean))];
+  return `<div id="${prefix}FeatPreview" class="feat-recap">
+    <h4>${escapeHtml(feat.label)}</h4><p>${feat.requirements?.length?"Требования · "+escapeHtml(requirements):"Требования не указаны в справочнике"}</p>
+    <ul>${effects.map(line=>`<li>${ruleText(String(line),escapeHtml)}</li>`).join("")||"<li>Уточните действие черты у мастера.</li>"}</ul>
+    <small>${prefix==="lssStart"?"Войдёт в лист как стартовая черта.":"Для записи подтвердите выбор ниже."} Эффекты сверяйте с мастером.</small>
+  </div>`;
 }
 
 function refreshLssSelectedFeatPreview(prefix = "lssQuick") {
@@ -4882,11 +5289,17 @@ function renderLssAsiFeatPanel(mode = "quick") {
   const status = ctx.available
     ? `На ${ctx.level} уровне есть Увеличение характеристик / Черта.`
     : (ctx.nextLevel ? `Следующее окно ASI/черты: ${ctx.nextLevel} уровень.` : "Для текущего уровня окно ASI/черты не найдено.");
+  if(mode==="quick"&&!ctx.available) return `<div id="${id}" class="quick-next">
+    ${ctx.nextLevel?"Повышение характеристик или черта · уровень "+ctx.nextLevel:""}
+    <input id="lssQuickAppliedAsiRecords" type="hidden" value="[]"><input id="lssQuickSelectedFeats" type="hidden" value="[]">
+  </div>`;
   return `
     <div id="${id}" class="lss-asi-feat-panel" style="margin:10px 0 12px; padding:12px; border:1px solid rgba(199,162,91,.22); border-radius:16px; background:linear-gradient(135deg, rgba(13,27,35,.68), rgba(5,12,18,.36));">
+      ${mode==="quick" ? `<h4>Уровень ${ctx.level} · ${escapeHtml(classLabel)}</h4><p>Выберите одно улучшение. Черта даёт особое умение вместо обычного повышения характеристик.</p>
+        <div class="upgrade-options">${[["asi-two","+2","Одной характеристике"],["asi-split","+1 и +1","Двум характеристикам"],["feat","Черта","Выбрать умение"]].map(([key,title,desc])=>`<button type="button" data-upgrade="${key}"><b>${title}</b>${desc}</button>`).join("")}</div>` : `
       <div class="flex-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
         <div>
-          <div style="font-weight:900; color:var(--gold,#d6b36a);">ASI / Черты</div>
+          <div style="font-weight:900; color:var(--gold,#d6b36a);">Повышение характеристик или черта</div>
           <div class="muted" style="font-size:12px;">${escapeHtml(classLabel)} • ${escapeHtml(status)}</div>
         </div>
         <div class="trader-meta" style="gap:6px; justify-content:flex-end;">
@@ -4898,6 +5311,7 @@ function renderLssAsiFeatPanel(mode = "quick") {
         <div class="meta-item" style="white-space:normal; display:block; padding:8px 10px; border-radius:12px;"><strong>Уровни:</strong><div style="margin-top:5px;">${escapeHtml(milestonesText)}</div></div>
         <div class="meta-item" style="white-space:normal; display:block; padding:8px 10px; border-radius:12px;"><strong>Уже применено:</strong><div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:5px;">${renderExistingAsiFeatSummary(mode === "edit" ? LSS_STATE.profile : null)}</div></div>
       </div>
+      `}
       <div class="profile-grid" style="gap:8px; margin-top:10px; grid-template-columns:repeat(auto-fit,minmax(180px,1fr));">
         <div class="filter-group"><label>Выбор</label><select id="${prefix}AsiChoice"><option value="asi-two">+2 к одной характеристике</option><option value="asi-split">+1/+1 к двум характеристикам</option><option value="feat">Взять черту</option></select></div>
         <div class="filter-group"><label>Характеристика 1</label><select id="${prefix}AsiStat1">${getStatSelectOptionsHtml("str")}</select></div>
@@ -4908,7 +5322,7 @@ function renderLssAsiFeatPanel(mode = "quick") {
       <input id="${prefix}AppliedAsiRecords" type="hidden" value="${escapeHtml(JSON.stringify(mode === "edit" ? (LSS_STATE.profile?.ability_improvements || []) : []))}">
       <input id="${prefix}SelectedFeats" type="hidden" value="${escapeHtml(JSON.stringify(mode === "edit" ? (LSS_STATE.profile?.feats || []) : []))}">
       <div class="modal-actions" style="margin-top:10px; gap:8px; flex-wrap:wrap;">
-        <button class="btn btn-secondary" type="button" id="${prefix}ApplyAsiFeatBtn" ${ctx.available || mode === "edit" ? "" : "disabled"}>＋ Применить ASI / черту</button>
+        <button class="btn btn-secondary" type="button" id="${prefix}ApplyAsiFeatBtn" ${ctx.available || mode === "edit" ? "" : "disabled"}>Применить выбор</button>
         <span class="muted" style="font-size:12px;">${mode === "quick" ? "Запишется в создаваемый лист." : "В редакторе применяет сразу и сохраняет источник в листе."}</span>
       </div>
     </div>
@@ -4916,13 +5330,46 @@ function renderLssAsiFeatPanel(mode = "quick") {
 }
 
 function refreshLssAsiFeatPanel(mode = "quick") {
+  if (mode === "quick") refreshCreationSkills();
   const id = mode === "edit" ? "lssEditAsiFeatPanel" : "lssQuickAsiFeatPanel";
   const panel = getSection(id);
   if (!panel) return;
   const temp = document.createElement("div");
   temp.innerHTML = renderLssAsiFeatPanel(mode).trim();
+  if (mode === "quick") {
+    for (const input of panel.querySelectorAll("input[type=hidden]")) {
+      const replacement = temp.querySelector("#"+input.id);
+      if (replacement) replacement.value = input.value;
+    }
+  }
   const next = temp.firstElementChild;
   if (next) panel.replaceWith(next);
+  if(mode==="quick"&&next){
+    const ctx=getCurrentAsiContext(mode);
+    const ids=["lssQuickAppliedAsiRecords","lssQuickSelectedFeats"];
+    const inputs=ids.map(id=>getSection(id));
+    const picked=inputs.flatMap(input=>safeParseJsonArray(input.value,[])).find(r=>r.class_id===ctx.classGuide?.id && Number(r.level)===ctx.level);
+    if(picked){
+      const label=picked.name||formatStatBonusMap(picked.bonuses);
+      next.replaceChildren(...inputs);
+      const note=document.createElement("p");
+      note.textContent="✓ Уровень "+ctx.level+" · "+label;
+      const undo=document.createElement("button");
+      undo.type="button";undo.className="btn btn-secondary";undo.textContent="Изменить выбор";
+      undo.onclick=()=>{
+        for(const [key,n] of Object.entries(picked.bonuses||{})) setCurrentFormStatValue("quick",key,getCurrentFormStatValue("quick",key)-Number(n));
+        for(const input of inputs) input.value=JSON.stringify(safeParseJsonArray(input.value,[]).filter(r=>r.source_key!==picked.source_key));
+        applyQuickDexDefaults();
+        refreshLssAsiFeatPanel("quick");
+      };
+      next.append(note,undo);
+    }
+  }
+  const feat=getSection("lssQuickFeatChoice");
+  if(mode==="quick"&&feat&&!feat.dataset.featPreviewBound){
+    feat.dataset.featPreviewBound="1";
+    feat.addEventListener("change",()=>refreshLssSelectedFeatPreview("lssQuick"));
+  }
   bindLssConstructorRuleButtons();
 }
 
@@ -4956,6 +5403,16 @@ function applyAsiFeatToForm(mode = "quick") {
   const stat2 = getSection(`${prefix}AsiStat2`)?.value || "dex";
   const sourceKey = `${ctx.classGuide?.id || ctx.className || "class"}:level-${ctx.level}:asi-feat`;
 
+  if(mode==="quick"){
+    const used=quickUpgrades();
+    if(!ctx.available||used.some(r=>r.class_id===ctx.classGuide?.id&&Number(r.level)===ctx.level)){
+      showToast("На этом уровне нет свободного улучшения");return;
+    }
+    if(choice==="asi-split"&&stat1===stat2){showToast("Выберите две разные характеристики");return;}
+    if(choice==="feat"&&getSelectedMechanicsGuides("quick").start?.feat_id===getSection("lssQuickFeatChoice")?.value){
+      showToast("Эта черта уже выбрана при старте");return;
+    }
+  }
   if (choice === "feat") {
     const feat = getLssFeatByValue(getSection(`${prefix}FeatChoice`)?.value || "");
     if (!feat) {
@@ -5043,6 +5500,7 @@ function applyQuickSourceAbilityBonuses() {
     applied_at: new Date().toISOString(),
   };
   LSS_STATE.quickAppliedAbilityBonusKey = key;
+  refreshLssSourceBonusesPanel("quick");
   applyQuickDexDefaults();
   showToast(`Бонусы применены и привязаны к источникам: ${formatStatBonusMap(bonuses)}`);
 }
@@ -5408,7 +5866,7 @@ function applyRaceGuideToProfile(profile, options = {}) {
   };
 
   const currentSize = String(unwrapValue(profile.info.size, "") || "").trim();
-  if (!currentSize || currentSize.toLowerCase() === "medium") {
+  if (!currentSize || (options.source!=="quick-create" && currentSize.toLowerCase() === "medium")) {
     setLssValue(profile, "info.size", guide.size, "size");
   }
 
@@ -5449,6 +5907,100 @@ function applySubraceGuideToProfile(profile, options = {}) {
   return profile;
 }
 
+function creationSkillPlan(guides, level, feats, choices) {
+  const sources = new Map(), groups = [], review = new Set();
+  const all = Object.keys(SKILL_LABELS);
+  const number = {один:1, одним:1, два:2, три:3, четыре:4};
+  function grant(key, label) {
+    if (!all.includes(key)) return;
+    if (!sources.has(key)) sources.set(key, new Set());
+    sources.get(key).add(label);
+  }
+  function group(id,label,count,options) {
+    if (count && options.length >= count) groups.push({id,label,count,options});
+    else review.add(label);
+  }
+  const cls = guides.classGuide;
+  const text = cls?.raw?.proficiencies?.skills_text || "";
+  const match = text.match(/^Выберите (два|три|четыре) (?:любых|навыка из следующих:\s*(.+))/i);
+  if (match) {
+    const options = match[2] ? match[2].replace(/\.$/,"").split(",").map(normalizeSkillKeyFromAny) : all;
+    if (options.some(key=>!all.includes(key))) review.add(cls.label);
+    group("class:"+cls.id,cls.label,number[match[1].toLowerCase()],options.filter(key=>all.includes(key)));
+  } else if (cls) review.add(cls.label);
+  if (guides.start?.trait==="skill") group("start:"+guides.start.kind,guides.start.label,1,all);
+  const sub = cls && level >= getSubclassUnlockLevel(cls.id) ? guides.subclassGuide : null;
+  const entries = [cls,sub,guides.raceGuide,guides.subraceGuide,guides.backgroundGuide,...feats.map(f=>getLssFeatByValue(f.feat_id||f.name))];
+  for (const guide of entries.filter(Boolean)) {
+    const label = guide.label;
+    if (guide === guides.backgroundGuide) for (const key of guide.skills || []) grant(key,label);
+    const descriptions = new Set(guide.shortRules || []);
+    for (const g of getGuideSourceGrants(guide)) {
+      if (Number(g.level || g.min_level || 1)>level) continue;
+      if (lssGrantReviewHint(g)) {
+        if (g.type==="skill_proficiency" || /навык/i.test(g.raw)) review.add(label);
+        continue;
+      }
+      if (g.type==="skill_proficiency") {
+        const key = normalizeSkillKeyFromAny(g.value || g.name);
+        if (all.includes(key)) grant(key,label);
+        else review.add(label);
+      } else if (g.type==="feature" && g.raw) descriptions.add(g.raw);
+    }
+    if (guide === sub) for (const f of getLssSubclassProgressionFeatures(sub,level)) descriptions.add(f.raw);
+    for (const line of descriptions) {
+      const t = String(line).trim().replace(/\.$/,"");
+      if (!/навык/i.test(t)) continue;
+      const fixed = t.match(/^Вы (?:владеете навыком|получаете владение навыком) ([а-яё ]+)$/i);
+      const key = fixed && normalizeSkillKeyFromAny(fixed[1]);
+      if (all.includes(key)) grant(key,label);
+      else if (/^Вы получаете владение одним навыком на ваш выбор$/i.test(t)) group("any:"+guide.id,label,1,all);
+      else review.add(label);
+    }
+  }
+  for (const g of groups) {
+    g.selected = [...new Set(choices[g.id] || [])].filter(key=>g.options.includes(key) && !sources.has(key)).slice(0,g.count);
+    for (const key of g.selected) grant(key,g.label);
+  }
+  return {groups, sources, review};
+}
+
+function refreshCreationSkills() {
+  const root = getSection("lssSkillPlan");
+  if (!root) return;
+
+  const level = getLssFormLevel("quick");
+  const guides = getSelectedMechanicsGuides("quick");
+  const plan = creationSkillPlan(guides,level,startFeatList(guides.start).filter(f=>f.source !== "class_level" || (f.class_id===guides.classGuide?.id && f.level<=level)),root.choices || {});
+  root.choices = Object.fromEntries(plan.groups.map(g=>[g.id,g.selected]));
+  const mod = key => formatSigned(statMod(getCurrentFormStatValue("quick",SKILL_BASE_STATS[key]))+getProficiencyBonusByLevel(level));
+  const selected=new Set(plan.groups.flatMap(g=>g.selected));
+  const owned=[...plan.sources].filter(([key])=>!selected.has(key));
+
+  root.innerHTML = `<div class="skill-choices">
+    ${plan.groups.map((g,i)=>`<fieldset><legend>${escapeHtml(g.label)} <span>${g.selected.length} из ${g.count}</span></legend>
+      <div>${g.options.map(key=>{
+        const active=g.selected.includes(key);
+        const taken=!active&&plan.sources.has(key);
+        return `<div class="skill-pair"><span>${renderSkillLabel(key,escapeHtml,mod(key))}<small>${taken?"Уже есть":STAT_LABELS[SKILL_BASE_STATS[key]]}</small></span>
+          <button type="button" data-group="${i}" data-skill="${key}" aria-label="${active?"Снять":"Выбрать"} · ${SKILL_LABELS[key]}" aria-pressed="${active}" ${taken||(!active&&g.selected.length>=g.count)?"disabled":""}>${active?"✓":taken?"—":""} <b>${mod(key)}</b></button></div>`;
+      }).join("")}</div></fieldset>`).join("")}
+    </div>
+    ${owned.length?`<aside><h4>Уже получено</h4><div class="lss-known">${owned.map(([key,labels])=>`<div><span>${renderSkillLabel(key,escapeHtml,mod(key))}<small>${escapeHtml([...labels].join(" · "))}</small></span><b>${mod(key)}</b></div>`).join("")}</div></aside>`:""}
+    <details class="skill-help"><summary>Что дают эти навыки?</summary>${[...new Set(plan.groups.flatMap(g=>g.options))].map(key=>`<p><b>${SKILL_LABELS[key]}</b> · ${escapeHtml(findRule(key)?.[3]||"")}</p>`).join("")}</details>
+    ${plan.review.size ? `<small>Проверьте дополнительные условия в описании • ${escapeHtml([...plan.review].join(", "))}</small>` : ""}
+    ${!owned.length && !plan.groups.length ? "Выберите класс или предысторию для подсказок." : ""}`;
+  root.onclick = e=>{
+    const button = e.target.closest("button[data-skill]");
+    if (!button || button.disabled) return;
+    const g = plan.groups[button.dataset.group], key = button.dataset.skill;
+    root.choices[g.id] = g.selected.includes(key) ? g.selected.filter(k=>k!==key) : [...g.selected,key];
+    refreshCreationSkills();
+    root.querySelector(`[data-group="${button.dataset.group}"][data-skill="${key}"]`)?.focus({preventScroll:true});
+  };
+  return plan;
+}
+
 function applyBackgroundGuideToProfile(profile, options = {}) {
   const guide = getLssBackgroundGuide(unwrapValue(profile?.info?.background, ""));
   if (!profile || !guide) return profile;
@@ -5461,12 +6013,13 @@ function applyBackgroundGuideToProfile(profile, options = {}) {
   };
 
   (guide.skills || []).forEach((skillKey) => {
-    const baseStat = SKILL_BASE_STATS[skillKey] || "int";
+    if (!Object.hasOwn(SKILL_BASE_STATS, skillKey)) return;
+    const baseStat = SKILL_BASE_STATS[skillKey];
     profile.skills[skillKey] = {
       ...(profile.skills[skillKey] || {}),
       baseStat,
       name: skillKey,
-      isProf: 1,
+      isProf: Math.max(1,profile.skills[skillKey]?.isProf || 0),
       source: profile.skills[skillKey]?.source || "background",
     };
   });
@@ -5488,18 +6041,35 @@ function getSkillBaseStat(skillKey, profile = null) {
   return getNested(profile, `skills.${skillKey}.baseStat`, SKILL_BASE_STATS[skillKey] || "int");
 }
 
-function toggleSkillProficiency(skillKey, enabled) {
-  if (!skillKey) return;
-  updateLssProfile((profile) => {
-    profile.skills = profile.skills || {};
+function setSkillRank(skillKey, rank) {
+  if (!Object.hasOwn(SKILL_BASE_STATS, skillKey) || ![0, 1, 2].includes(rank)) return;
+  updateLssProfile(profile => {
+    profile.skills ??= {};
     const prev = profile.skills[skillKey] || {};
     profile.skills[skillKey] = {
-      ...prev,
-      baseStat: prev.baseStat || getSkillBaseStat(skillKey, profile),
-      isProf: enabled ? 1 : 0,
-      source: enabled ? (prev.source || "manual") : prev.source,
+      ...prev, baseStat: prev.baseStat || getSkillBaseStat(skillKey, profile),
+      isProf: rank, source: prev.source || "manual",
     };
-  }, enabled ? "Владение навыком включено" : "Владение навыком отключено");
+  });
+}
+
+function rollSheetSkill(button) {
+  const panel = button.closest(".lss-skill-panel");
+  const key = button.dataset.skillRoll;
+  const mode = panel.querySelector("select[name=rollMode]");
+  const dice = [rollDieSize(20)];
+  if (mode.value !== "normal") dice.push(rollDieSize(20));
+  const kept = mode.value === "low" ? Math.min(...dice) : Math.max(...dice);
+  const bonus = getSkillModifier(LSS_STATE.profile, key);
+  const formula = dice.length === 2 ? `(${dice.join(", ")}) → ${kept}` : String(kept);
+  const result = `${SKILL_LABELS[key]} · ${mode.selectedOptions[0].textContent} · ${formula} ${formatSigned(bonus)} = ${kept + bonus}`;
+  const row = button.closest(".lss-skill-choice");
+  panel.querySelector(".lss-check-result")?.remove();
+  const line = document.createElement("small");
+  line.className = "lss-check-result";
+  line.setAttribute("role", "status");
+  line.textContent = result;
+  row.append(line);
 }
 
 function getSkillsByStat(profile, statKey) {
@@ -5536,26 +6106,7 @@ function getSpellcastingAbilityCode(profile) {
     : "int";
 }
 
-function getSpellcastingAbility(profile) {
-  const map = {
-    str: "Сила",
-    dex: "Ловкость",
-    con: "Телосложение",
-    int: "Интеллект",
-    wis: "Мудрость",
-    cha: "Харизма",
-  };
-  return map[getSpellcastingAbilityCode(profile)] || "Интеллект";
-}
 
-function getSpellAttackBonus(profile) {
-  const abilityCode = getSpellcastingAbilityCode(profile);
-  return getStatModifier(profile, abilityCode) + getProficiencyBonus(profile);
-}
-
-function getSpellSaveDc(profile) {
-  return 8 + getSpellAttackBonus(profile);
-}
 
 function getSpellSlots(profile) {
   const spells = profile?.spells || {};
@@ -5943,10 +6494,10 @@ function calculateLssArmorAc(profile, source) {
   const armor = source?.armor;
   if (!armor || normalizeLssItemSlot(source?.equip?.slot, source) === "off_hand") return null;
   const dex = getStatModifier(profile, "dex");
-  if (Number.isFinite(Number(armor.armor_class))) return Number(armor.armor_class);
+  if (Number.isFinite(Number(armor.armor_class)) && Number(armor.armor_class)>0) return Number(armor.armor_class);
   const text = String(armor.armor_class_text || "").replace(/ё/g, "е").toLowerCase();
   const base = Number((text.match(/\d+/) || [])[0]);
-  if (!Number.isFinite(base)) return null;
+  if (!Number.isFinite(base) || base<=0) return null;
   if (/модификатор\s+лов/.test(text)) {
     const dexPart = /макс\.?\s*2|max\.?\s*2/.test(text) ? Math.min(2, dex) : dex;
     return base + dexPart;
@@ -6579,8 +7130,10 @@ function getLssSafeSourceBonusMap(profile) {
   const info = profile?.info || {};
   const className = unwrapValue(info.charClass, "");
   const raceName = unwrapValue(info.race, "");
+  const raceGuide=getLssRaceGuide(raceName);
+  const start=profile.starting_origin;
   const sources = [
-    ["race", getLssRaceGuide(raceName)],
+    ["race", startRace(raceGuide,start && start.kind===startKind({raceGuide,subraceName:unwrapValue(info.subrace,"")}) ? start : null,unwrapValue(info.subrace,""))],
     ["subrace", getLssSubraceGuide(raceName, unwrapValue(info.subrace, ""))],
     ["background", getLssBackgroundGuide(unwrapValue(info.background, ""))],
     ["subclass", getLssSubclassGuide(className, unwrapValue(info.charSubclass, ""))],
@@ -7316,24 +7869,7 @@ function hydrateLssCompiledProfile(profile, rawProfile = null) {
   return profile;
 }
 
-function repairLssDeterministicRules() {
-  if (!LSS_STATE.profile) return;
-  const profile = cloneData(LSS_STATE.profile);
-  const classContract = getLssClassProgressionContract(profile);
-  const level = clampNumber(classContract.total_level || unwrapValue(profile?.info?.level, 1), 1, 20, 1);
-  const starting = classContract.rows[0];
-  const classGuide = getLssClassGuideByAny(starting?.class_id || starting?.class_name || unwrapValue(profile?.info?.charClass, ""));
-  if (!classGuide) {
-    showToast("Сначала сопоставь стартовый класс с rules JSON");
-    return;
-  }
-  profile.proficiency = getProficiencyBonusByLevel(level);
-  profile.proficiency_override = false;
-  profile.info = profile.info || {};
-  profile.info.level = preserveValueNode(profile.info.level, level, "level");
-  profile.class_progression = classContract.rows.map((row, index) => ({ ...row, is_starting_class: index === 0 }));
-  applyClassGuideToProfile(profile, { source: "deterministic-repair" });
-  const expectedSlots = getExpectedSpellSlotsForProgression(classContract);
+function applyProgressionSlots(profile,expectedSlots) {
   profile.spells = profile.spells && typeof profile.spells === "object" ? profile.spells : {};
   Object.keys(profile.spells).filter((key) => /^slots-\d+$/.test(key)).forEach((key) => {
     const slotLevel = Number(key.replace("slots-", ""));
@@ -7361,6 +7897,27 @@ function repairLssDeterministicRules() {
   } else {
     profile.spellsPact = {};
   }
+}
+
+function repairLssDeterministicRules() {
+  if (!LSS_STATE.profile) return;
+  const profile = cloneData(LSS_STATE.profile);
+  const classContract = getLssClassProgressionContract(profile);
+  const level = clampNumber(classContract.total_level || unwrapValue(profile?.info?.level, 1), 1, 20, 1);
+  const starting = classContract.rows[0];
+  const classGuide = getLssClassGuideByAny(starting?.class_id || starting?.class_name || unwrapValue(profile?.info?.charClass, ""));
+  if (!classGuide) {
+    showToast("Сначала сопоставь стартовый класс с rules JSON");
+    return;
+  }
+  profile.proficiency = getProficiencyBonusByLevel(level);
+  profile.proficiency_override = false;
+  profile.info = profile.info || {};
+  profile.info.level = preserveValueNode(profile.info.level, level, "level");
+  profile.class_progression = classContract.rows.map((row, index) => ({ ...row, is_starting_class: index === 0 }));
+  applyClassGuideToProfile(profile, { source: "deterministic-repair" });
+  const expectedSlots = getExpectedSpellSlotsForProgression(classContract);
+  applyProgressionSlots(profile,expectedSlots);
   profile.__lssDeterministicRepair = {
     version: LSS_MODULE_VERSION,
     repaired_at: new Date().toISOString(),
@@ -7599,7 +8156,7 @@ function applyBasicFormToProfile(formData) {
   setLssValue(profile, "info.level", Math.max(1, toNumber(formData.level, unwrapValue(getNested(profile, "info.level", 1)))), "level");
   setLssValue(profile, "info.background", safeText(formData.background, unwrapValue(getNested(profile, "info.background", ""))), "background");
   setLssValue(profile, "info.race", safeText(formData.race, unwrapValue(getNested(profile, "info.race", ""))), "race");
-  setLssValue(profile, "info.alignment", normalizeAlignment(safeText(formData.alignment, unwrapValue(getNested(profile, "info.alignment", "")))), "alignment");
+  setLssValue(profile, "info.alignment", normalizeAlignment(formData.alignment ?? unwrapValue(getNested(profile, "info.alignment", ""))), "alignment");
   setLssValue(profile, "info.size", normalizeSize(formData.size || unwrapValue(getNested(profile, "info.size", "medium"))), "size");
   setLssValue(profile, "info.experience", Math.max(0, toNumber(formData.experience, unwrapValue(getNested(profile, "info.experience", 0)))), "experience");
   setLssValue(profile, "info.statsMethod", normalizeStatsMethod(formData.statsMethod || unwrapValue(getNested(profile, "info.statsMethod", "manual"))), "statsMethod");
@@ -7667,19 +8224,15 @@ function applyBasicFormToProfile(formData) {
   });
 
   profile.portrait = safeText(formData.portrait, profile.portrait || "");
-  profile.appearance = safeText(formData.appearance, profile.appearance || "");
-  profile.background = safeText(formData.backgroundText, profile.background || "");
-  profile.personality = safeText(formData.personality, profile.personality || "");
-  profile.ideals = safeText(formData.ideals, profile.ideals || "");
-  profile.bonds = safeText(formData.bonds, profile.bonds || "");
-  profile.flaws = safeText(formData.flaws, profile.flaws || "");
-  profile.equipment = safeText(formData.equipment, profile.equipment || "");
-  profile.prof = safeText(formData.proficiencies, profile.prof || "");
-  profile.allies = safeText(formData.allies, profile.allies || "");
-  profile.quests = safeText(formData.goals, profile.quests || "");
-  profile.attacks = safeText(formData.features, profile.attacks || "");
-  profile["notes-1"] = safeText(formData.notes1, profile["notes-1"] || "");
-  profile["notes-2"] = safeText(formData.notes2, profile["notes-2"] || "");
+  for (const [key, value] of Object.entries(formData.sheetEntries || {})) {
+    if (key.startsWith("custom-") || key === "traits" || key === "features" || profile.text?.[key] != null) {
+      profile.text ??= {};
+      profile.text[key] = { value };
+      if (typeof profile[key] === "string") profile[key] = value;
+    } else {
+      profile[key] = value;
+    }
+  }
 
   applyClassGuideToProfile(profile, { source: "edit" });
   applySubclassGuideToProfile(profile, { source: "edit" });
@@ -7737,25 +8290,16 @@ function collectEditFormData() {
     "coin_sp",
     "coin_cp",
     "portrait",
-    "appearance",
-    "backgroundText",
-    "personality",
-    "ideals",
-    "bonds",
-    "flaws",
-    "equipment",
-    "proficiencies",
-    "allies",
-    "goals",
-    "features",
-    "notes1",
-    "notes2",
   ];
 
   const result = { saves: {}, skills: {} };
   fields.forEach((key) => {
     result[key] = safeText(getSection(`lssEdit_${key}`)?.value, "");
   });
+  result.sheetEntries = {};
+  for (const field of document.querySelectorAll("#lssEditPanel [data-sheet-entry]")) {
+    if (field.value !== field.defaultValue) result.sheetEntries[field.dataset.sheetEntry] = field.value;
+  }
   result.multiclassEnabled = Boolean(getSection("lssEdit_multiclassEnabled")?.checked);
   result.classProgression = collectLssMulticlassRowsFromDom();
   result.multiclass = result.classProgression.map((row) => `${row.class_name}${row.subclass_name ? ` (${row.subclass_name})` : ""} ${row.level}`).join(" / ");
@@ -7848,27 +8392,26 @@ function renderTopToolbar() {
       </div>
 
       <div class="lss-ref-top-actions">
-        ${characterPool.length ? `
-          <div class="lss-ref-character-pool">
-            <label for="lssCharacterPoolSelect">Персонаж</label>
-            <select id="lssCharacterPoolSelect">
-              ${characterPool.map((entry) => `
-                <option value="${escapeHtml(String(entry.id))}" ${String(LSS_STATE.selectedCharacterId || "") === String(entry.id) ? "selected" : ""}>
-                  ${escapeHtml(entry.name || "Персонаж")}${entry.class_name ? ` • ${escapeHtml(entry.class_name)}` : ""}${entry.level ? ` • ур. ${escapeHtml(String(entry.level))}` : ""}
-                </option>
-              `).join("")}
-            </select>
-            <button class="btn btn-secondary" type="button" id="lssApplyCharacterPoolBtn">Взять</button>
-          </div>
-        ` : ""}
-        <button class="btn btn-primary" type="button" id="lssToggleImportBtn">${sheetIcon("M2 19V5h7l3 3h10v11z M2 11h20")}${LSS_STATE.importPanelOpen ? "Скрыть JSON" : "Загрузить"}</button>
-        <button class="btn btn-secondary" type="button" id="lssToggleEditBtn">${sheetIcon("M4 16 17 3l4 4L8 20l-5 1z M14 6l4 4")}${LSS_STATE.editPanelOpen ? "К листу" : hasProfile ? "Конструктор" : "Создать"}</button>
-        <button class="btn btn-secondary" type="button" id="lssDiceToggleBtn" ${hasProfile ? "" : "disabled"}>${sheetIcon("M12 2 22 7v10l-10 5-10-5V7z M2 7l10 5 10-5 M12 12v10 M7 13v1 M17 13v1 M12 7h.1")}${LSS_STATE.dicePanelOpen ? "Скрыть кубы" : "Кубы"}</button>
-        ${hasProfile ? `<button class="btn btn-success" type="button" id="lssSaveNowBtn">${sheetIcon("M3 3h14l4 4v14H3z M7 3v6h9V3 M7 21v-8h10v8")} Сохранить</button>` : ""}
+        ${hasProfile ? `<button type="button" class="btn btn-primary" id="lssNewHero">＋ Создать<span> персонажа</span></button>` : ""}
+        ${characterPool.length ? `<button type="button" class="btn btn-secondary" id="lssRosterBtn">Мои герои · ${characterPool.length}</button>
+          <dialog id="lssRoster" aria-labelledby="lssRosterTitle">
+            <form method="dialog"><strong id="lssRosterTitle">Мои персонажи</strong><button class="btn btn-secondary" aria-label="Закрыть">✕</button></form>
+            ${characterPool.map((hero,index) => `<article>
+              <div><strong>${escapeHtml(hero.name || "Без имени")}</strong>
+              <small>${escapeHtml([hero.class_name, hero.race, "Ур. "+hero.level].filter(Boolean).join(" · "))}</small></div>
+              ${hasProfile && Number(hero.id) === Number(LSS_STATE.profile.character_id || LSS_STATE.profile.__dndTraderCharacterId) ? "<b>Открыт</b>" : `<button type="button" class="btn btn-secondary" data-open-hero="${index}">Открыть</button>`}
+              ${index ? `<button type="button" class="btn btn-danger" data-delete-hero="${index}">Удалить</button>` : "<small>Основной лист связан с инвентарём. Его можно переименовать.</small>"}
+            </article>`).join("")}
+            <p role="alert"></p>
+          </dialog>` : ""}
+        <button class="btn btn-primary" type="button" title="Загрузить JSON" aria-label="Загрузить JSON" id="lssToggleImportBtn">${sheetIcon("M2 19V5h7l3 3h10v11z M2 11h20")}<span>${LSS_STATE.importPanelOpen ? "Скрыть JSON" : "Загрузить"}</span></button>
+        <button class="btn btn-secondary" type="button" id="lssToggleEditBtn">${sheetIcon("M4 16 17 3l4 4L8 20l-5 1z M14 6l4 4")}${LSS_STATE.editPanelOpen ? "К листу" : hasProfile ? "Изменить" : "Пустой лист"}</button>
+        <button class="btn btn-secondary" type="button" title="Кубы" aria-label="Кубы" id="lssDiceToggleBtn" ${hasProfile ? "" : "disabled"}>${sheetIcon("M12 2 22 7v10l-10 5-10-5V7z M2 7l10 5 10-5 M12 12v10 M7 13v1 M17 13v1 M12 7h.1")}<span>${LSS_STATE.dicePanelOpen ? "Скрыть кубы" : "Кубы"}</span></button>
+        ${hasProfile ? `<button class="btn btn-success" type="button" title="Сохранить" aria-label="Сохранить" id="lssSaveNowBtn">${sheetIcon("M3 3h14l4 4v14H3z M7 3v6h9V3 M7 21v-8h10v8")}<span> Сохранить</span></button>` : ""}
         <details class="lss-ref-sheet-options">
           <summary>Ещё</summary>
           ${hasProfile ? `<button class="btn btn-secondary" type="button" id="lssSaveAsNewBtn">Новая копия</button>
-            <button class="btn btn-danger" type="button" id="lssClearDataBtn">Очистить</button>` : ""}
+            <button class="btn btn-danger" type="button" id="lssClearDataBtn">Убрать локальную копию</button>` : ""}
           <div class="lss-ref-source-pill" title="${escapeHtml(LSS_STATE.constructorRulesSource || "")}">Источник: ${escapeHtml(sourceLabel)} • ${escapeHtml(rulesLabel)}</div>
         </details>
       </div>
@@ -8014,9 +8557,89 @@ function renderAbilityFormulaHint(profile) {
   `;
 }
 
+const POINT_COSTS = [0,1,2,3,4,5,7,9];
+
+function creationBonuses() {
+  const result = {...LSS_STATE.quickAppliedAbilityBonusRecord?.bonuses};
+  const records = JSON.parse(getSection("lssQuickAppliedAsiRecords")?.value || "[]");
+  for (const record of records) {
+    for (const [key, bonus] of Object.entries(record.bonuses || {})) {
+      result[key] = Number(result[key] || 0) + Number(bonus);
+    }
+  }
+  return result;
+}
+
+function creationScores() {
+  const bonuses = creationBonuses();
+  return STAT_DEFS.map(({key}) => {
+    const field = getSection("lssQuickCreateStat_" + key);
+    const total = Number(field.value);
+    const bonus = Number(bonuses[key] || 0);
+    const base = total - bonus;
+    return {key,field,total,base,bonus,cost:POINT_COSTS[base-8]};
+  });
+}
+
+function updateCreationStats() {
+  const method = getSection("lssQuickCreateStatsMethod")?.value;
+  const panel = getSection("lssPoints");
+  if (!panel) return;
+  const guide = getLssClassGuide(getSection("lssQuickCreateClass")?.value);
+  const scores = creationScores();
+  if (panel.offsetWidth) showRelatedSkills(scores);
+  const buy = method === "point-buy";
+  const remaining = 27 - scores.reduce((sum,row) => sum + row.cost,0);
+  const valid = scores.map(s=>s.base).sort((a,b)=>b-a).join() === LSS_STANDARD_ARRAY.join();
+  panel.textContent = buy ? (Number.isNaN(remaining) ? "База должна быть от 8 до 15" : remaining < 0 ? "Перерасход · " + (-remaining) : "Осталось " + remaining + " из 27")
+    : method === "standard-array" ? (valid ? "Набор распределён" : "Распределите " + LSS_STANDARD_ARRAY.join(", "))
+    : method === "roll-4d6" ? "Из четырёх кубиков складываем три лучших" : "Свои значения по договорённости с мастером";
+  panel.classList.toggle("over",buy && !(remaining>=0));
+  getSection("lssQuickApplyStatsBtn").hidden = !buy && method !== "standard-array";
+  getSection("lssQuickRollStatsBtn").hidden = method !== "roll-4d6";
+  getSection("lssPriority").textContent = guide?.primaryStats?.length
+    ? guide.label + " · в приоритете " + guide.primaryStats.map(key=>STAT_LABELS[key]).join(", ") : "Выберите класс для рекомендаций";
+  for (const {key,field,total,base,bonus,cost} of scores) {
+    const box = field.closest(".lss-score");
+    box.classList.toggle("priority",!!guide?.primaryStats?.includes(key));
+    box.querySelector("strong").textContent = field.value ? formatSigned(statMod(total)) : "—";
+    box.querySelector("small").textContent = [bonus ? "База " + base + " " + formatSigned(bonus) : "",buy ? "Цена · " + (cost ?? "—") : ""].filter(Boolean).join(" · ");
+  }
+}
+
+function renderCreationStats(method) {
+  return `<div class="lss-method">
+    <select aria-label="Метод распределения" id="lssQuickCreateStatsMethod">${getStatsMethodOptionsHtml(method)}</select>
+    <output id="lssPoints" aria-live="polite"></output>
+    <button class="btn btn-secondary" type="button" id="lssQuickApplyStatsBtn">Распределить по классу</button>
+    <button class="btn btn-secondary" type="button" id="lssQuickRollStatsBtn">Бросить 4к6 для всех</button>
+  </div><p id="lssPriority"></p>
+  <details class="lss-play-tip"><summary>Как читать числа и навыки?</summary>
+  <p>Крупное число — значение характеристики. Рядом указан модификатор. Например, Мудрость 15 даёт +2 к Восприятию. Если вы владеете навыком, на первом уровне прибавьте ещё +2. В строке навыка уже показан итог.</p>
+  <p>Золотая рамка отмечает важные для класса характеристики. «Цена» показывает расход очков до бонусов. Источник владения указан под навыком.</p></details><button id="lssStatsOrigin" type="button" class="btn btn-secondary" hidden></button>
+  <div class="lss-score-grid">${STAT_DEFS.map(({key,label})=>`
+    <div class="lss-score">
+      <div>${ruleLabel(label,escapeHtml,key)}</div>
+      <input id="lssQuickCreateStat_${key}" aria-label="${escapeHtml(label)}" ${numericInputAttrs(1,30)} value="10">
+      <strong></strong><small></small><details class="lss-linked" ${window.matchMedia("(min-width:951px)").matches ? "open":""}><summary></summary><section></section></details>
+    </div>`).join("")}</div>`;
+}
+
+function bindCreationStats() {
+  const panel = getSection("lssPoints")?.closest("[data-create-panel]");
+  if (!panel || panel.dataset.statsBound) return;
+  panel.dataset.statsBound = "1";
+  getSection("lssStatsOrigin").addEventListener("click",applyQuickSourceAbilityBonuses);
+  panel.addEventListener("input", updateCreationStats);
+  getSection("lssQuickCreateStatsMethod").addEventListener("change", updateCreationStats);
+  getSection("lssQuickCreateClass").addEventListener("change", updateCreationStats);
+  updateCreationStats();
+}
+
 function renderStatsRulePanel(profile, mode = "edit") {
   const p = profile || {};
   const method = getStatMethodValue(p);
+  if (mode === "quick") return renderCreationStats(method);
   const targetPrefix = mode === "quick" ? "lssQuick" : "lssEdit";
   return `
     <div class="lss-editor-checks-block" style="margin:10px 0 12px; padding:10px 12px; border:1px solid rgba(117,203,198,.16); border-radius:14px; background:rgba(5,12,18,.28);">
@@ -8033,7 +8656,7 @@ function renderStatsRulePanel(profile, mode = "edit") {
       <div class="profile-grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:8px;">
         <div class="filter-group"><label>Метод</label><select id="${mode === "quick" ? "lssQuickCreateStatsMethod" : "lssEdit_statsMethod"}">${getStatsMethodOptionsHtml(method)}</select></div>
         <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Стандарт:</strong>&nbsp;15, 14, 13, 12, 10, 8 — кнопка раскидывает по важным статам класса.</div>
-        <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Покупка очков:</strong>&nbsp;пока сохраняем метод и даём безопасный шаблон; полный бюджет 27 отдельным data-pass.</div>
+        <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Покупка очков:</strong>&nbsp;бюджет 27 очков до бонусов. В готовом листе указаны итоговые значения.</div>
         <div class="meta-item" style="white-space:normal; align-items:flex-start;"><strong>Броски:</strong>&nbsp;4к6, убрать меньшую, сумма трёх. Результат сразу попадает в поля.</div>
       </div>
     </div>
@@ -8212,14 +8835,14 @@ function renderEditPanel(profile) {
     <div class="cabinet-block lss-editor-shell" id="lssEditPanel" style="${LSS_STATE.editPanelOpen ? "" : "display:none;"} margin-bottom:12px;">
       <h3>Редактор персонажа</h3>
       <nav class="lss-jump-rail" aria-label="Разделы редактора">
-        ${[["Identity", "Основа"], ["Vitals", "Бой"], ["Portrait", "Портрет"], ["Story", "История"],
+        ${[["Identity", "Основа"], ["Origins", "Происхождение"], ["Vitals", "Бой"], ["Portrait", "Портрет"], ["Story", "История"],
           ["Loadout", "Снаряжение"], ["Notes", "Заметки"], ["Actions", "К сохранению"]]
           .map(([id, title]) => `<button class="btn btn-secondary" type="button" data-lss-jump="lssEdit${id}">${title}</button>`).join("")}
       </nav>
       ${renderLssSheetChecklist(p)}
 
       <div class="lss-editor-grid">
-        <details class="lss-editor-section" id="lssEditIdentity" open>
+        <details class="lss-editor-section" name="lss-edit-section" id="lssEditIdentity" open>
           <summary>Основа персонажа</summary>
           <div class="profile-grid">
             <div class="filter-group"><label for="lssEdit_name">Имя</label><input id="lssEdit_name" type="text" maxlength="60" data-lss-text="name" value="${escapeHtml(safeText(unwrapValue(p.name, ""), ""))}" /></div>
@@ -8234,23 +8857,30 @@ function renderEditPanel(profile) {
               </select>
             </div>
             <div class="filter-group"><label>Уровень</label><input id="lssEdit_level" ${numericInputAttrs(1, 20)} value="${escapeHtml(safeText(unwrapValue(info.level, "1"), "1"))}" /></div>
-            <div class="filter-group"><label>Раса</label><select id="lssEdit_race" data-lss-text="short">${getLssRaceSelectOptionsHtml(unwrapValue(info.race, ""))}</select></div>
-            <div class="filter-group"><label>Подраса / вариант</label><select id="lssEdit_subrace" data-lss-text="short">${getLssSubraceSelectOptionsHtml(unwrapValue(info.race, ""), unwrapValue(info.subrace, ""))}</select><div id="lssEditSubraceHint">${renderLssSubraceHint(unwrapValue(info.race, ""), unwrapValue(info.subrace, ""))}</div></div>
-            ${renderDraconicAncestryField("lssEdit_draconicAncestry", unwrapValue(info.race, ""), unwrapValue(info.subrace, ""), unwrapValue(info.draconicAncestry, ""))}
-            <div class="filter-group"><label>Предыстория</label><select id="lssEdit_background" data-lss-text="short">${getLssBackgroundSelectOptionsHtml(unwrapValue(info.background, ""))}</select></div>
-            <div class="filter-group lss-ref-field-main"><label>Мировоззрение</label>${renderLssAlignmentGrid("lssEdit_alignment", unwrapValue(info.alignment, ""))}</div>
-            <div class="filter-group"><label>Размер</label><select id="lssEdit_size">${getSizeOptionsHtml(unwrapValue(info.size, "medium"))}</select></div>
-            <div class="filter-group"><label>Опыт</label><input id="lssEdit_experience" ${numericInputAttrs(0)} value="${escapeHtml(safeText(unwrapValue(info.experience, "0"), "0"))}" /></div>
           </div>
+          <details class="lss-guide-fold"><summary>Сравнить классы</summary>${classPicker("edit")}</details>
           <details class="lss-guide-fold" ${unwrapValue(info.multiclassEnabled, false) ? "open" : ""}>
             <summary>Мультикласс</summary>
             ${renderMulticlassPanel(p)}
           </details>
           <details class="lss-guide-fold"><summary>Источники бонусов</summary>${renderLssMechanicsSources(p)}</details>
-          <details class="lss-guide-fold"><summary>Подсказки по классу</summary>${renderLssClassGuidanceCard(unwrapValue(info.charClass, ""), { mode: "edit" })}</details>
+          <details class="lss-guide-fold"><summary>Владения и подробности класса</summary>${renderLssClassGuidanceCard(unwrapValue(info.charClass, ""), { mode: "edit" })}</details>
           <details class="lss-guide-fold"><summary>Особенности по уровням</summary>${renderLssRulesProgressionPanel("edit")}</details>
           ${renderLssAsiFeatPanel("edit")}
 
+        </details>
+        <details class="lss-editor-section" name="lss-edit-section" id="lssEditOrigins">
+          <summary>Происхождение и внешность</summary>
+          <div class="profile-grid">
+            <div class="filter-group"><label>Раса</label><select id="lssEdit_race" data-lss-text="short">${getLssRaceSelectOptionsHtml(unwrapValue(info.race, ""))}</select></div>
+            <div class="filter-group"><label>Подраса / вариант</label><select id="lssEdit_subrace" data-lss-text="short">${getLssSubraceSelectOptionsHtml(unwrapValue(info.race, ""), unwrapValue(info.subrace, ""))}</select><div id="lssEditSubraceHint">${renderLssSubraceHint(unwrapValue(info.race, ""), unwrapValue(info.subrace, ""))}</div></div>
+            ${renderDraconicAncestryField("lssEdit_draconicAncestry", unwrapValue(info.race, ""), unwrapValue(info.subrace, ""), unwrapValue(info.draconicAncestry, ""))}
+            <div class="filter-group"><label>Предыстория</label><select id="lssEdit_background" data-lss-text="short">${getLssBackgroundSelectOptionsHtml(unwrapValue(info.background, ""))}</select></div>
+            <div class="filter-group"><label>Размер</label><select id="lssEdit_size">${getSizeOptionsHtml(unwrapValue(info.size, "medium"))}</select></div>
+            <div class="filter-group"><label>Опыт</label><input id="lssEdit_experience" ${numericInputAttrs(0)} value="${escapeHtml(safeText(unwrapValue(info.experience, "0"), "0"))}" /></div>
+          </div>
+          ${originOverview("edit")}
+            <div class="filter-group lss-ref-field-main"><label>Мировоззрение</label>${renderLssAlignmentGrid("lssEdit_alignment", unwrapValue(info.alignment, ""))}</div>
           <div class="profile-grid" style="margin-top:12px;">
             <div class="filter-group"><label>Возраст</label><input id="lssEdit_age" type="text" inputmode="numeric" value="${escapeHtml(safeText(unwrapValue(subInfo.age, ""), ""))}" /></div>
             <div class="filter-group"><label>Рост</label><input id="lssEdit_height" type="text" inputmode="decimal" value="${escapeHtml(safeText(unwrapValue(subInfo.height, ""), ""))}" /></div>
@@ -8261,7 +8891,7 @@ function renderEditPanel(profile) {
           </div>
         </details>
 
-        <details class="lss-editor-section" id="lssEditVitals">
+        <details class="lss-editor-section" name="lss-edit-section" id="lssEditVitals">
           <summary>Бой и характеристики</summary>
           <div class="profile-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));">
             <div class="filter-group"><label>HP текущие</label><input id="lssEdit_hpCurrent" ${numericInputAttrs(0)} value="${escapeHtml(safeText(unwrapValue(vitality["hp-current"], "0"), "0"))}" /></div>
@@ -8332,7 +8962,7 @@ function renderEditPanel(profile) {
           </div>
         </details>
 
-        <details class="lss-editor-section" id="lssEditPortrait">
+        <details class="lss-editor-section" name="lss-edit-section" id="lssEditPortrait">
           <summary>Портрет</summary>
           <div class="profile-grid" style="align-items:start;">
             <div>
@@ -8369,35 +8999,39 @@ function renderEditPanel(profile) {
           </div>
         </details>
 
-        <details class="lss-editor-section" id="lssEditStory">
+        <details class="lss-editor-section" name="lss-edit-section" id="lssEditStory">
           <summary>История и личность</summary>
-          <div class="filter-group"><label>Внешность</label><textarea id="lssEdit_appearance" rows="4">${escapeHtml(safeText(p.appearance, ""))}</textarea></div>
-          <div class="filter-group" style="margin-top:12px;"><label>Предыстория / лор</label><textarea id="lssEdit_backgroundText" rows="4">${escapeHtml(safeText(p.background, ""))}</textarea></div>
-          <div class="profile-grid" style="margin-top:12px;">
-            <div class="filter-group"><label>Личность</label><textarea id="lssEdit_personality" rows="4">${escapeHtml(safeText(p.personality, ""))}</textarea></div>
-            <div class="filter-group"><label>Идеалы</label><textarea id="lssEdit_ideals" rows="4">${escapeHtml(safeText(p.ideals, ""))}</textarea></div>
-            <div class="filter-group"><label>Привязанности</label><textarea id="lssEdit_bonds" rows="4">${escapeHtml(safeText(p.bonds, ""))}</textarea></div>
-            <div class="filter-group"><label>Изъяны</label><textarea id="lssEdit_flaws" rows="4">${escapeHtml(safeText(p.flaws, ""))}</textarea></div>
+          <div class="profile-grid">
+            ${entryEditor(p, "appearance", "Внешность")}
+            ${entryEditor(p, "background", "Предыстория", "backgroundText")}
+            ${entryEditor(p, "personality", "Характер")}
+            ${entryEditor(p, "ideals", "Идеалы")}
+            ${entryEditor(p, "bonds", "Привязанности")}
+            ${entryEditor(p, "flaws", "Слабости")}
           </div>
         </details>
-
-        <details class="lss-editor-section" id="lssEditLoadout">
+        <details class="lss-editor-section" name="lss-edit-section" id="lssEditLoadout">
           <summary>Снаряжение и особенности</summary>
           <div class="profile-grid">
-            <div class="filter-group"><label>Снаряжение</label><textarea id="lssEdit_equipment" rows="4">${escapeHtml(safeText(p.equipment, ""))}</textarea></div>
-            <div class="filter-group"><label>Владения / языки</label><textarea id="lssEdit_proficiencies" rows="4">${escapeHtml(safeText(p.prof, ""))}</textarea></div>
-            <div class="filter-group"><label>Союзники</label><textarea id="lssEdit_allies" rows="4">${escapeHtml(safeText(p.allies, ""))}</textarea></div>
-            <div class="filter-group"><label>Цели / задачи</label><textarea id="lssEdit_goals" rows="4">${escapeHtml(safeText(p.quests, ""))}</textarea></div>
+            ${entryEditor(p, "equipment", "Снаряжение")}
+            ${entryEditor(p, "prof", "Владения и языки", "proficiencies")}
+            ${entryEditor(p, "allies", "Союзники")}
+            ${entryEditor(p, "quests", "Цели и задачи", "goals")}
+            ${entryEditor(p, "features", "Свои особенности")}
+            ${entryEditor(p, "traits", "Свои черты")}
+            ${entryEditor(p, "attacks", "Боевые заметки")}
           </div>
-          <div class="filter-group" style="margin-top:12px;"><label>Особенности / классовые черты</label><textarea id="lssEdit_features" rows="4">${escapeHtml(safeText(p.attacks, ""))}</textarea></div>
         </details>
-
-        <details class="lss-editor-section" id="lssEditNotes">
-          <summary>Заметки</summary>
+        <details class="lss-editor-section" name="lss-edit-section" id="lssEditNotes">
+          <summary>Заметки и свои правила</summary>
+          <p>Эти записи видны в листе. Броски и эффекты в бою рассчитываются отдельно.</p>
           <div class="profile-grid">
-            <div class="filter-group"><label>Заметка 1</label><textarea id="lssEdit_notes1" rows="4">${escapeHtml(safeText(p["notes-1"], ""))}</textarea></div>
-            <div class="filter-group"><label>Заметка 2</label><textarea id="lssEdit_notes2" rows="4">${escapeHtml(safeText(p["notes-2"], ""))}</textarea></div>
+            ${entryEditor(p, "custom-skills", "Свои навыки")}
+            ${entryEditor(p, "custom-spells", "Свои заклинания")}
+            ${entryEditor(p, "custom-conditions", "Свои состояния и условия")}
+            ${journalKeys(p).map(key => entryEditor(p, key, "Заметка " + key.slice(6))).join("")}
           </div>
+          <button type="button" class="btn btn-secondary" id="lssAddJournalEntry">Добавить заметку</button>
         </details>
       </div>
 
@@ -8586,7 +9220,7 @@ function applyQuickClassDefaults() {
   const classChanged = currentClass && currentClass !== previousClass;
 
   const canTouchHp = (el) => {
-    if (!el) return false;
+    if (!el || hpMode !== "average") return false;
     const value = String(el.value || "").trim();
     return classChanged || value === "" || value === "10" || value === String(el.dataset.autoValue || "");
   };
@@ -8604,6 +9238,8 @@ function applyQuickClassDefaults() {
 }
 
 function applyQuickDexDefaults() {
+  updateCreationStats();
+  if (getSection("lssSkillPlan")?.offsetWidth) refreshCreationSkills();
   const dexInput = getSection("lssQuickCreateStat_dex");
   const initiativeInput = getSection("lssQuickCreateInitiative");
   if (!dexInput || !initiativeInput) return;
@@ -8657,6 +9293,7 @@ function setFormHpValues(mode = "quick", hpMax, hpMode = "average") {
   if (hpMaxInput) hpMaxInput.value = String(Math.max(1, toNumber(hpMax, 1)));
   if (hpInput) hpInput.value = String(Math.max(1, toNumber(hpMax, 1)));
   if (hpModeSelect) hpModeSelect.value = normalizeHpMode(hpMode, "average");
+  if (!isEdit) refreshCombatHelp();
   if (isEdit) applyEditFormLive(hpMode === "roll" ? "HP увеличены броском" : "HP пересчитаны по среднему");
 }
 
@@ -8669,6 +9306,12 @@ function applyAverageHpToForm(mode = "quick") {
 function rollHpGrowthToForm(mode = "quick") {
   const ctx = getFormHpContext(mode);
   const dieSize = toNumber(String(ctx.hitDie).replace("d", ""), 8);
+  if(mode==="quick"){
+    let hp=Math.max(1,dieSize+ctx.conMod);
+    for(let n=1;n<ctx.level;n++) hp+=Math.max(1,rollDieSize(dieSize)+ctx.conMod);
+    setFormHpValues(mode,hp,"roll");
+    return;
+  }
   const currentMaxInput = getSection(mode === "edit" ? "lssEdit_hpMax" : "lssQuickCreateHpMax");
   const current = Math.max(1, toNumber(currentMaxInput?.value, getAverageHpForLevel(ctx.hitDie, Math.max(1, ctx.level - 1), ctx.conMod)));
   const roll = rollDieSize(dieSize);
@@ -8679,9 +9322,10 @@ function rollHpGrowthToForm(mode = "quick") {
 
 function setStatsFields(mode = "quick", stats = {}, method = "standard-array") {
   const isEdit = mode === "edit";
+  const bonuses = isEdit ? {} : creationBonuses();
   STAT_DEFS.forEach(({ key }) => {
     const input = getSection(isEdit ? `lssEdit_stat_${key}` : `lssQuickCreateStat_${key}`);
-    if (input && stats[key]) input.value = String(stats[key]);
+    if (input && stats[key]) input.value = String(stats[key] + Number(bonuses[key] || 0));
   });
   const methodSelect = getSection(isEdit ? "lssEdit_statsMethod" : "lssQuickCreateStatsMethod");
   if (methodSelect) methodSelect.value = normalizeStatsMethod(method, "standard-array");
@@ -8701,6 +9345,20 @@ function rollStatsToForm(mode = "quick") {
 }
 
 function bindLssConstructorRuleButtons() {
+  const quickChoice=getSection("lssQuickAsiChoice");
+  if(quickChoice&&!quickChoice.dataset.linked){
+    quickChoice.dataset.linked="1";
+    const panel=quickChoice.closest(".lss-asi-feat-panel");
+    const sync=()=>{
+      panel.dataset.choice=quickChoice.value;
+      for(const b of panel.querySelectorAll("[data-upgrade]")) b.setAttribute("aria-pressed",String(b.dataset.upgrade===quickChoice.value));
+      getSection("lssQuickApplyAsiFeatBtn").textContent=quickChoice.value==="feat"?"Взять черту":"Повысить характеристики";
+    };
+    for(const b of panel.querySelectorAll("[data-upgrade]")) b.onclick=()=>{quickChoice.value=b.dataset.upgrade;sync()};
+    quickChoice.closest(".filter-group").hidden=true;
+    quickChoice.addEventListener("change",sync);
+    sync();
+  }
   const pairs = [
     ["lssQuickApplyAverageHpBtn", () => applyAverageHpToForm("quick")],
     ["lssEditApplyAverageHpBtn", () => applyAverageHpToForm("edit")],
@@ -8861,6 +9519,46 @@ function bindLssInputGuards() {
   bindAutoInitiative("lssEdit_stat_dex", "lssEdit_initiative", "lssEdit_initiativeAuto");
 }
 
+function reviewCreation(showStep) {
+  const root=getSection("lssFinalReview");
+  const kit=creationLoadout();
+  const manual=getSection("lssManualGear").checked;
+  const ctx=getCurrentAsiContext();
+  const improvement=quickUpgrades().find(r=>r.class_id===ctx.classGuide?.id && Number(r.level)===ctx.level);
+  const links=[];
+  const row=(step,title,value,pending,target,pane)=>{
+    links.push({step,target,pane});
+    return `<button type="button" data-review="${links.length-1}" class="${pending?"pending":""}">
+      <strong>${escapeHtml(title)}</strong><span>${escapeHtml(value)}</span></button>`;
+  };
+  const rows=[];
+  const plan=refreshCreationSkills();
+  const left=plan.groups.reduce((n,g)=>n+Math.max(0,g.count-g.selected.length),0);
+  rows.push(row(4,"Навыки",left?"Осталось выбрать · "+left:"Владений · "+plan.sources.size,left,"#lssSkillPlan"));
+  if(ctx.available) rows.push(row(4,"Улучшение · ур. "+ctx.level,improvement?.name || (improvement?"Характеристики повышены":"Выберите черту или повысьте характеристики"),!improvement,".upgrade-options"));
+  const remaining=kit.spellChoices.filter(v=>v.left>0);
+  if(kit.spells.length || remaining.length) rows.push(row(5,"Магия · "+kit.spells.length,
+    remaining.length?"Можно добавить · "+remaining.map(v=>v.label+" ("+v.left+")").join(", "):"Открыть книгу",remaining.length,".kit-magic","magic"));
+  rows.push(row(5,"Снаряжение",manual?"Вручную":kit.missing.length?"Выберите · "+kit.missing[0]:kit.inventory.length+" поз. · "+kit.gold+" зм",!manual&&kit.missing.length,".kit-gear","gear"));
+  root.innerHTML=`<h4>Перед сохранением</h4><div>${rows.join("")}</div>`;
+  root.onclick=e=>{
+    const button=e.target.closest("[data-review]");
+    if(!button)return;
+    const {step,target,pane}=links[button.dataset.review];
+    showStep(step);
+    if(pane)getSection("lssLoadout").querySelector("button[data-pane="+pane+"]").click();
+    const block=document.querySelector("#cabinet-lss "+target);
+    block?.scrollIntoView({block:"center"});
+    block?.querySelector("select:enabled,button:enabled")?.focus({preventScroll:true});
+  };
+  const optional=[ctx.available&&!improvement?"улучшение уровня":"",remaining.length?"заклинания":""].filter(Boolean);
+  return optional.length?"Остались доступные варианты — "+optional.join(", ")+". Сохранить героя без них?":"";
+}
+
+function quickUpgrades(){
+  return ["SelectedFeats","AppliedAsiRecords"].flatMap(id=>safeParseJsonArray(getSection("lssQuick"+id)?.value,[]));
+}
+
 function validateQuickCreateForm(onFirstError) {
   const errors = [];
   function report(id, message) {
@@ -8878,10 +9576,28 @@ function validateQuickCreateForm(onFirstError) {
   if (level < 1 || level > 20) report("lssQuickCreateLevel", "уровень должен быть 1–20");
   if (ac < 1 || ac > 40) report("lssQuickCreateAc", "КБ должна быть в разумном диапазоне");
 
+  if (getSection("lssQuickCreateStatsMethod")?.value === "point-buy") {
+    const rows = creationScores();
+    const bad = rows.find(row=>row.cost === undefined);
+    if (bad) report(bad.field.id, "Базовая характеристика должна быть от 8 до 15");
+    else if (rows.reduce((sum,row)=>sum+row.cost,0)>27) report("lssQuickCreateStatsMethod", "На характеристики можно потратить до 27 очков");
+  }
+  const start=getSelectedMechanicsGuides("quick").start;
+  if (start) {
+    if (!hasAbilityBonuses(start.bonuses)) report("lssStartB","Выберите две разные характеристики");
+    if (!start.feat_id) report("lssStartFeatChoice","Выберите стартовую черту");
+    else if (startFeatList(start).slice(1).some(f=>f.feat_id===start.feat_id)) report("lssStartFeatChoice","Эта черта уже выбрана при повышении уровня");
+  }
+  if([...getSection("lssLanguages").querySelectorAll("select")].some(el=>!el.value)) report("lssLanguages","Выберите недостающие языки");
+  const kit=creationLoadout();
+  if(!getSection("lssManualGear").checked && kit?.missing.length) { if(!errors.length) getSection("lssLoadout").dataset.pane="gear"; report("lssLoadout","Снаряжение · "+kit.missing[0]); }
+  const skillPlan = refreshCreationSkills();
+  const missing = skillPlan?.groups.find(g=>g.selected.length < g.count && g.options.some(k=>!skillPlan.sources.has(k)));
+  if (missing) report("lssSkillPlan", missing.label + " · осталось выбрать навыков — " + (missing.count-missing.selected.length));
   const expectedSourceBonuses = getCurrentSourceAbilityBonuses("quick");
   const expectedSourceKey = getSourceBonusKey("quick");
   if (hasAbilityBonuses(expectedSourceBonuses) && LSS_STATE.quickAppliedAbilityBonusRecord?.selection_key !== expectedSourceKey) {
-    report("lssQuickApplySourceBonusesBtn", "примени показанные бонусы расы/подрасы кнопкой «Применить бонусы к статам»");
+    report("lssQuickApplySourceBonusesBtn", "Нажмите «Применить бонусы» на шаге «Навыки и бонусы»");
   }
 
   STAT_DEFS.forEach(({ key, label }) => {
@@ -9094,6 +9810,30 @@ async function saveCurrentLssProfile(options = {}) {
 }
 
 function bindLssSpellCatalogActions() {
+  const filters = getSection("lssBookFilters");
+  if (filters && !filters.dataset.bound) {
+    filters.dataset.bound = "1";
+    const update = () => {
+      const fields = filters.elements;
+      let count = 0;
+      for (const card of getSection("lssBookCards").children) {
+        card.hidden = (fields.prepared.checked && !card.dataset.prepared)
+          || (fields.focusOnly.checked && !card.dataset.focus)
+          || (fields.circle.value !== "" && fields.circle.value !== card.dataset.level);
+        if (!card.hidden) count++;
+      }
+      getSection("lssNoMatches").hidden = count !== 0;
+    };
+    filters.addEventListener("change", update);
+    filters.addEventListener("reset", event => {
+      event.preventDefault();
+      filters.elements.circle.value = "";
+      filters.elements.prepared.checked = false;
+      filters.elements.focusOnly.checked = false;
+      update();
+    });
+    update();
+  }
   const search = getSection("lssSpellCatalogSearch");
   if (search && search.dataset.bound !== "1") {
     search.dataset.bound = "1";
@@ -9253,15 +9993,14 @@ function bindLssActions(previousSlot) {
   const saveNowBtn = getSection("lssSaveNowBtn");
   const saveAsNewBtn = getSection("lssSaveAsNewBtn");
   const saveAsNewBottomBtn = getSection("lssSaveAsNewBottomBtn");
-  const characterPoolSelect = getSection("lssCharacterPoolSelect");
-  const applyCharacterPoolBtn = getSection("lssApplyCharacterPoolBtn");
+
 
   const pickImageBtn = getSection("lssPickImageBtn");
   const applyPortraitBtn = getSection("lssApplyPortraitBtn");
   const clearImageBtn = getSection("lssClearImageBtn");
   const imageFileInput = getSection("lssImageFileInput");
   const quickCreateBtn = getSection("lssQuickCreateBtn");
-  const emptyImportBtn = getSection("lssEmptyImportBtn");
+
 
   if (quickCreateBtn && quickCreateBtn.dataset.bound !== "1") {
     quickCreateBtn.dataset.bound = "1";
@@ -9270,11 +10009,33 @@ function bindLssActions(previousSlot) {
     const steps = [...formRoot.querySelectorAll("[data-create-step]")];
     const back = formRoot.querySelector("[data-create-back]");
     const next = formRoot.querySelector("[data-create-next]");
+    const menu=formRoot.querySelector(".step-menu");
+    menu.onclick=()=>menu.setAttribute("aria-expanded",String(menu.getAttribute("aria-expanded")!=="true"));
     let current = 0;
     function showStep(index) {
       if (!panels[index]) return;
       current = index;
+      menu.setAttribute("aria-expanded","false");
+      menu.innerHTML=`<span>Шаг ${index+1} из ${panels.length}</span> ${CREATION_STEPS[index][0]} ${sheetIcon("M6 9l6 6 6-6")}`;
+      if(index===4) {refreshCreationSkills();refreshLssSourceBonusesPanel("quick");}
+      const [, title, hint] = CREATION_STEPS[index];
+      formRoot.querySelector(".lss-create-intro h3").textContent = title;
+      formRoot.querySelector(".lss-create-intro p").textContent = hint;
       panels.forEach((panel, i) => { panel.hidden = i !== index; });
+      if(index===1) refreshLanguages();
+      if(index===5) creationLoadout();
+      if(index===6){
+        const hpMode=getSection("lssQuickCreateHpMode");
+        if(hpMode.value==="average") applyAverageHpToForm("quick");
+        else refreshCombatHelp();
+        panels[index].oninput=e=>{
+          if(["lssQuickCreateHp","lssQuickCreateHpMax"].includes(e.target.id)) hpMode.value="manual";
+          if(e.target.id==="lssQuickCreateHitDie" && hpMode.value==="average") applyAverageHpToForm("quick");
+          else refreshCombatHelp();
+        };
+        reviewCreation(showStep);
+      }
+      if(index===3) updateCreationStats();
       steps.forEach((step, i) => {
         if (i === index) step.setAttribute("aria-current", "step");
         else step.removeAttribute("aria-current");
@@ -9282,7 +10043,8 @@ function bindLssActions(previousSlot) {
       back.hidden = index === 0;
       next.hidden = index === panels.length - 1;
       quickCreateBtn.hidden = !next.hidden;
-      steps[index].focus({ preventScroll: true });
+      next.textContent = CREATION_STEPS[index + 1] ? "Далее · " + CREATION_STEPS[index + 1][0] : "Далее";
+      (menu.offsetWidth?menu:steps[index]).focus({ preventScroll: true });
       formRoot.scrollIntoView({ block: "start" });
     }
     steps.forEach((step, i) => step.addEventListener("click", () => showStep(i)));
@@ -9292,6 +10054,8 @@ function bindLssActions(previousSlot) {
       const quickErrors = validateQuickCreateForm(field => {
         const panel = field?.closest("[data-create-panel]");
         if (panel) showStep(panels.indexOf(panel));
+        const fold=field?.closest("details");
+        if(fold) fold.open=true;
         field?.focus();
       });
       if (quickErrors.length) {
@@ -9299,6 +10063,8 @@ function bindLssActions(previousSlot) {
         return;
       }
 
+      const warning=reviewCreation(showStep);
+      if(warning && !window.confirm(warning)) return;
       const name = sanitizePlainText(getSection("lssQuickCreateName")?.value || "", { max: 60, allowNumbers: false });
       if (!name) {
         showToast("Сначала дай персонажу имя");
@@ -9330,7 +10096,12 @@ function bindLssActions(previousSlot) {
         speed: getSection("lssQuickCreateSpeed")?.value,
         size: getSection("lssQuickCreateSize")?.value || "medium",
         abilityImprovements: getSection("lssQuickAppliedAsiRecords")?.value || "[]",
-        feats: getSection("lssQuickSelectedFeats")?.value || "[]",
+        skillSources: refreshCreationSkills()?.sources,
+        languages: refreshLanguages(),
+        loadout: creationLoadout(),
+        manualGear: getSection("lssManualGear").checked,
+        startingOrigin: getSelectedMechanicsGuides("quick").start,
+        feats: JSON.stringify(startFeatList(getSelectedMechanicsGuides("quick").start)),
         sourceAbilityBonuses: JSON.stringify(LSS_STATE.quickAppliedAbilityBonusRecord ? [LSS_STATE.quickAppliedAbilityBonusRecord] : []),
       };
       STAT_DEFS.forEach(({ key }) => {
@@ -9338,7 +10109,7 @@ function bindLssActions(previousSlot) {
       });
 
       let profile = normalizeLssProfileForSave(buildStarterProfileFromForm(form));
-      const syncResult = await syncLssCharacterToAccount(profile, { makeActive: true });
+      const syncResult = await syncLssCharacterToAccount(profile, { makeActive: true, createNew: true });
       profile = normalizeLssProfileForSave(syncResult.profile || profile);
 
       setLssData(profile, { persistLocal: true, source: "manual" });
@@ -9351,73 +10122,89 @@ function bindLssActions(previousSlot) {
     });
   }
 
-  if (emptyImportBtn && emptyImportBtn.dataset.bound !== "1") {
-    emptyImportBtn.dataset.bound = "1";
-    emptyImportBtn.addEventListener("click", () => {
-      LSS_STATE.importPanelOpen = true;
-      renderLSS();
-      setTimeout(() => getSection("lssImportPanel")?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
-    });
+  const starter = quickCreateBtn?.closest(".lss-ref-starter-card");
+  const editing = getSection("lssEditPanel");
+  const controls = root => root ? JSON.stringify([...root.querySelectorAll("input,textarea,select")].map(el =>
+    [el.id, el.type === "checkbox" || el.type === "radio" ? el.checked : el.value])) : "";
+  const initialControls = controls(editing || starter);
+  const starterChanged = () => initialControls !== controls(starter);
+  const allowLeave = () => !LSS_STATE.editPanelOpen || initialControls === controls(editing)
+    || window.confirm("В редакторе есть несохранённые изменения. Выйти и сбросить их?");
+  const leaveSheet = () => LSS_STATE.editPanelOpen ? allowLeave() : (starter ? !starterChanged() : !LSS_STATE.profile)
+    || (window.confirm("Сначала сохраните нужные изменения. Продолжить без сохранения?"));
+  function startFresh() {
+    clearLssData({persistLocal:false});
+    Object.assign(LSS_STATE,{selectedCharacterId:"",editPanelOpen:false,importPanelOpen:false,dicePanelOpen:false,
+      quickAppliedAbilityBonusRecord:null,quickAppliedAbilityBonusKey:""});
+    renderLSS();
+    getSection("lssQuickCreateName")?.focus();
   }
-
-  if (characterPoolSelect && characterPoolSelect.dataset.bound !== "1") {
-    characterPoolSelect.dataset.bound = "1";
-    characterPoolSelect.addEventListener("change", () => {
-      LSS_STATE.selectedCharacterId = String(characterPoolSelect.value || "").trim();
-    });
-  }
-
-  if (applyCharacterPoolBtn && applyCharacterPoolBtn.dataset.bound !== "1") {
-    applyCharacterPoolBtn.dataset.bound = "1";
-    applyCharacterPoolBtn.addEventListener("click", async () => {
-      const character = getLssCharacterPool().find((entry) => String(entry?.id || "") === String(LSS_STATE.selectedCharacterId || ""));
-      if (!character) {
-        showToast("Сначала выбери персонажа из пула");
+  getSection("lssNewHero")?.addEventListener("click",()=>{if(leaveSheet()) startFresh();});
+  const heroes=getLssCharacterPool();
+  const roster=getSection("lssRoster");
+  getSection("lssRosterBtn")?.addEventListener("click",()=>roster.showModal());
+  roster?.addEventListener("click",async event=>{
+    const button=event.target.closest("[data-open-hero],[data-delete-hero]");
+    if(!button || roster.dataset.busy) return;
+    const removing=button.hasAttribute("data-delete-hero");
+    const hero=heroes[button.dataset.deleteHero ?? button.dataset.openHero];
+    if(!hero) return;
+    const current=Number(LSS_STATE.profile?.character_id || LSS_STATE.profile?.__dndTraderCharacterId)===Number(hero.id);
+    const url="/account/characters/"+Number(hero.id);
+    const alert=roster.querySelector("[role=alert]");
+    alert.textContent="";
+    roster.dataset.busy="1";
+    try {
+      if(removing){
+        if(!confirm(`Удалить «${hero.name}» из аккаунта вместе с листом и записями? Восстановить их нельзя.`)) return;
+        await apiDelete(url);
+        LSS_STATE.characterPool=getLssCharacterPool().filter(h=>h!==hero);
+        if(current) { clearLocalLssRaw(); startFresh(); }
+        else {
+          if(Number(tryLoadFromLocal()?.character_id)===Number(hero.id)) clearLocalLssRaw();
+          button.closest("article").remove(); getSection("lssRosterBtn").textContent="Мои герои · "+getLssCharacterPool().length;}
+        showToast("Персонаж удалён");
         return;
       }
-
-      const nextProfile = LSS_STATE.profile
-        ? cloneData(LSS_STATE.profile)
-        : buildBlankProfileFromCharacter(character);
-
-      nextProfile.__dndTraderCharacterId = Number(character.id || 0) || nextProfile.__dndTraderCharacterId;
-      nextProfile.character_id = Number(character.id || 0) || nextProfile.character_id;
-      nextProfile.name = character.name || nextProfile.name || "Персонаж";
-      nextProfile.info = nextProfile.info || {};
-      nextProfile.info.charClass = { ...(nextProfile.info.charClass || {}), name: "charClass", value: character.class_name || "" };
-      nextProfile.info.level = { ...(nextProfile.info.level || {}), name: "level", value: Math.max(1, toNumber(character.level, 1)) };
-      nextProfile.info.race = { ...(nextProfile.info.race || {}), name: "race", value: character.race || "" };
-      nextProfile.info.alignment = { ...(nextProfile.info.alignment || {}), name: "alignment", value: character.alignment || "" };
-
-      setLssData(normalizeLssProfileForSave(nextProfile), { persistLocal: true, source: "manual" });
-      try {
-        await updateAccount({ active_character_id: Number(character.id) });
-      } catch (_) {}
+      if(!leaveSheet()) return;
+      const {character,sheet}=await apiGet(url+"/sheet");
+      const next=sheet || buildBlankProfileFromCharacter(character);
+      await updateAccount({active_character_id:Number(hero.id)});
+      next.character_id=next.__dndTraderCharacterId=Number(hero.id);
+      Object.assign(LSS_STATE,{selectedCharacterId:String(hero.id),editPanelOpen:false,importPanelOpen:false,dicePanelOpen:false,activeTab:"overview"});
+      setLssData(next,{persistLocal:true,source:"api"});
       renderLSS();
-      showToast("Персонаж из пула подставлен в LSS");
-    });
-  }
-
+    } catch(error) {
+      alert.textContent=error.message || "Не удалось выполнить действие";
+    } finally {delete roster.dataset.busy;}
+  });
   if (toggleImportBtn && toggleImportBtn.dataset.bound !== "1") {
     toggleImportBtn.dataset.bound = "1";
     toggleImportBtn.addEventListener("click", () => {
       LSS_STATE.importPanelOpen = !LSS_STATE.importPanelOpen;
-      renderLSS();
+      getSection("lssImportPanel").style.display = LSS_STATE.importPanelOpen ? "" : "none";
+      if (LSS_STATE.importPanelOpen && !jsonTextarea.value) jsonTextarea.value = getPrettyRawPreview();
+      toggleImportBtn.querySelector("span").textContent = LSS_STATE.importPanelOpen ? "Скрыть JSON" : "Загрузить";
+      toggleImportBtn.setAttribute("aria-expanded", String(LSS_STATE.importPanelOpen));
+      toggleImportBtn.setAttribute("aria-label", LSS_STATE.importPanelOpen ? "Скрыть JSON" : "Загрузить JSON");
     });
   }
 
   if (toggleEditBtn && toggleEditBtn.dataset.bound !== "1") {
     toggleEditBtn.dataset.bound = "1";
     toggleEditBtn.addEventListener("click", () => {
+      if (!allowLeave()) return;
       if (!LSS_STATE.profile) {
+        if (starterChanged() && !window.confirm("Открыть пустой лист и сбросить ввод мастера создания?")) return;
         const nextProfile = buildStarterProfileFromForm({ name: "Новый персонаж", level: 1, hpCurrent: 10, hpMax: 10, ac: 10, speed: "30" });
-        setLssData(nextProfile, { persistLocal: true, source: "manual" });
+        setLssData(nextProfile, {persistLocal:true,source:"manual"});
       }
       LSS_STATE.editPanelOpen = !LSS_STATE.editPanelOpen;
       renderLSS();
       if (LSS_STATE.editPanelOpen) {
         setTimeout(() => {
-          getSection("lssEditPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          const panel = getSection("lssEditPanel");
+          if (!panel?.contains(document.activeElement)) panel?.scrollIntoView({ behavior: "smooth", block: "start" });
         }, 0);
       }
     });
@@ -9426,8 +10213,9 @@ function bindLssActions(previousSlot) {
   if (clearBtn && clearBtn.dataset.bound !== "1") {
     clearBtn.dataset.bound = "1";
     clearBtn.addEventListener("click", () => {
-      const ok = confirm("Очистить текущие LSS-данные?");
+      const ok = confirm("Убрать лист с этого устройства? Сохранённый герой останется в аккаунте.");
       if (!ok) return;
+      LSS_STATE.selectedCharacterId="";
       clearLssData();
       LSS_STATE.importPanelOpen = false;
       LSS_STATE.editPanelOpen = false;
@@ -9538,16 +10326,7 @@ function bindLssActions(previousSlot) {
   [getSection("lssQuickEditBtn"), getSection("lssQuickEditBtnCompact")].forEach((quickEditBtn) => {
     if (!quickEditBtn || quickEditBtn.dataset.bound === "1") return;
     quickEditBtn.dataset.bound = "1";
-    quickEditBtn.addEventListener("click", () => {
-      if (!LSS_STATE.profile) return;
-      LSS_STATE.editPanelOpen = !LSS_STATE.editPanelOpen;
-      renderLSS();
-      if (LSS_STATE.editPanelOpen) {
-        setTimeout(() => {
-          getSection("lssEditPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        }, 0);
-      }
-    });
+    quickEditBtn.addEventListener("click", () => toggleEditBtn?.click());
   });
 
   document.querySelectorAll("[data-lss-hp-action]").forEach((btn) => {
@@ -9561,18 +10340,29 @@ function bindLssActions(previousSlot) {
     });
   });
 
+  const featureFilters = document.querySelector("#cabinet-lss .lss-feature-filters");
+  if (featureFilters && !featureFilters.dataset.bound) {
+    featureFilters.dataset.bound = "1";
+    featureFilters.addEventListener("click", event => {
+      const selected = event.target.closest("[data-feature-filter]");
+      if (!selected) return;
+      const type = selected.dataset.featureFilter;
+      for (const button of featureFilters.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(button === selected));
+      }
+      for (const row of featureFilters.parentElement.querySelectorAll("[data-feature-source]")) {
+        row.hidden = type !== "all" && row.dataset.featureSource !== type;
+      }
+    });
+  }
+
   document.querySelectorAll("[data-lss-tab]").forEach((btn) => {
     if (btn.dataset.bound === "1") return;
     btn.dataset.bound = "1";
     btn.addEventListener("click", () => {
       LSS_STATE.activeTab = btn.dataset.lssTab || "overview";
-      const scrollLeft = btn.closest(".lss-ref-tabs")?.scrollLeft || 0;
       renderLSS();
-      const tabs = document.querySelector("#cabinet-lss .lss-ref-tabs");
-      if (tabs) {
-        tabs.scrollLeft = scrollLeft;
-        tabs.querySelector('[aria-current="page"]')?.focus({ preventScroll: true });
-      }
+      getSection("lssTabsSection")?.querySelector('[aria-current="page"]')?.focus({ preventScroll: true });
     });
   });
 
@@ -9609,12 +10399,68 @@ function bindLssActions(previousSlot) {
     });
   });
 
+  const entries = document.querySelector("#cabinet-lss :is(.lss-goals,.lss-journal)");
+  if (entries && !entries.dataset.bound) {
+    entries.dataset.bound = "1";
+    if (entries.classList.contains("lss-journal")) bindSheetJournal(entries);
+    entries.addEventListener("click", event => {
+      const button = event.target.closest("[data-entry-edit]");
+      if (!button) return;
+      const key = button.dataset.entryEdit;
+      if (!LSS_STATE.editPanelOpen) toggleEditBtn.click();
+      requestAnimationFrame(() => {
+        let input = getSection("lssEdit_" + key);
+        if (key === "new-note") {
+          const notes = getSection("lssEditNotes");
+          input = [...notes.querySelectorAll('[data-sheet-entry^="notes-"]')].find(field => !field.value.trim());
+          if (!input) {
+            getSection("lssAddJournalEntry").click();
+            input = notes.querySelector(".profile-grid > :last-child textarea");
+          }
+        }
+        if (!input) return;
+        input.closest("details").open = true;
+        input.focus({ preventScroll: true });
+        input.scrollIntoView({ block: "center", behavior: "instant" });
+      });
+    });
+  }
+
+  const addEntry = getSection("lssAddJournalEntry");
+  if (addEntry && !addEntry.dataset.bound) {
+    addEntry.dataset.bound = "1";
+    addEntry.addEventListener("click", () => {
+      const grid = addEntry.previousElementSibling;
+      const n = Number(grid.lastElementChild.querySelector("textarea").dataset.sheetEntry.slice(6)) + 1;
+      grid.insertAdjacentHTML("beforeend", entryEditor({}, "notes-" + n, "Заметка " + n));
+      grid.lastElementChild.querySelector("textarea").focus();
+    });
+  }
+
+  const checks = document.querySelector("#cabinet-lss .lss-skill-panel");
+  if (checks && !checks.dataset.bound) {
+    checks.dataset.bound = "1";
+    checks.addEventListener("click", event => {
+      const edit = event.target.closest("[data-edit-ranks]");
+      if (edit) {
+        const editing = checks.classList.toggle("editing-ranks");
+        edit.setAttribute("aria-pressed", String(editing));
+        edit.textContent = editing ? "Готово" : "Изменить владения";
+        return;
+      }
+      const button = event.target.closest("[data-skill-roll]");
+      if (button) rollSheetSkill(button);
+    });
+  }
+
   document.querySelectorAll("[data-lss-skill-prof]").forEach((input) => {
     if (input.dataset.bound === "1") return;
     input.dataset.bound = "1";
     input.addEventListener("change", () => {
       const skillKey = input.dataset.lssSkillProf || "";
-      toggleSkillProficiency(skillKey, Boolean(input.checked));
+      setSkillRank(skillKey, Number(input.value));
+      document.querySelector("#cabinet-lss [data-edit-ranks]")?.click();
+      document.querySelector(`[data-lss-skill-prof="${CSS.escape(skillKey)}"]`)?.focus({preventScroll:true});
     });
   });
 
@@ -9674,53 +10520,157 @@ function bindLssActions(previousSlot) {
 // ------------------------------------------------------------
 // 🎨 SMALL RENDER HELPERS
 // ------------------------------------------------------------
+// Editorial advice only. Never used to compute or persist character stats.
+// Role, learning curve, reason, then melee / defence / magic / support / control.
+const CLASS_ADVICE = {
+  bard: ["Поддержка и переговоры", 3, "Выбираете, кого вдохновить и когда сохранить ячейку для контроля.", [2,2,5,5,4]],
+  barbarian: ["Передняя линия", 1, "Входите в ярость и удерживайте противников рядом с собой.", [5,5,1,1,2]],
+  fighter: ["Оружие и защита", 1, "Сначала освойте позицию и атаки. Стиль боя поможет специализироваться.", [5,5,1,2,2]],
+  wizard: ["Магия и контроль", 5, "Нужно готовить заклинания из книги и выбирать безопасное место для колдовства.", [1,2,5,3,5]],
+  druid: ["Природа и превращения", 5, "Придётся освоить и заклинания, и возможности разных звериных форм.", [3,3,5,4,5]],
+  cleric: ["Поддержка и защита", 3, "Решайте, когда лечить, когда усилить союзника и какое заклинание поддерживать.", [3,4,5,5,3]],
+  artificer: ["Усиление снаряжения", 4, "Подбирайте инфузии и заклинания под снаряжение отряда.", [3,4,3,4,3]],
+  warlock: ["Магические атаки", 3, "Ячеек мало. Между сильными заклинаниями опирайтесь на заговоры.", [2,3,4,2,4]],
+  monk: ["Мобильный ближний бой", 3, "Следите за дистанцией и решайте, когда потратить ци на атаку или защиту.", [5,3,1,1,4]],
+  paladin: ["Защитник отряда", 2, "Выбирайте между усилением удара, лечением и защитой союзников.", [5,5,3,4,2]],
+  rogue: ["Разведка и точные удары", 2, "Ищите возможность для скрытой атаки и оставляйте себе путь отхода.", [4,2,1,2,2]],
+  ranger: ["Разведка и охота", 3, "Сочетайте атаки оружием, выбор позиции и заклинания охотника.", [4,3,3,3,3]],
+  sorcerer: ["Гибкая атакующая магия", 4, "Нужно выбирать известные заклинания и распределять единицы чародейства.", [1,2,5,2,4]],
+};
+
+function classAdvicePanel(guide, subclass, level) {
+  if (!guide) return "";
+  const advice = CLASS_ADVICE[guide.id];
+  const stats = (guide.primaryStats || []).map(key => ruleLabel(STAT_LABELS[key] || key, escapeHtml, key)).join(" ");
+  const available = getSubclassUnlockLevel(guide.id);
+  const features = getLssProgressionFeatures(guide, level);
+  const special = subclass && level >= available ? getLssSubclassProgressionFeatures(subclass, level) : [];
+  const rows = items => items.map(item => `<li><small>Ур. ${item.level}</small> ${ruleText(item.name, escapeHtml)}</li>`).join("");
+  const axes = ["Ближний бой", "Защита", "Магия", "Поддержка", "Контроль"];
+  return `<div class="lss-class-info">
+    <div class="lss-class-heading"><h4>${ruleLabel(guide.label, escapeHtml, guide.id)}</h4>
+      ${advice ? `<span>${advice[0]}</span>` : ""}</div>
+    ${advice ? `<div class="lss-style-guide">
+      <div><strong>Сложность освоения · ${advice[1]}/5</strong><p>${advice[2]}</p>
+      <small>Ориентир для базового класса. Зависит от сборки.</small></div>
+      <div>${axes.map((name,i) => `<div class="lss-class-rating"><span>${name}</span>
+        <span aria-label="${advice[3][i]} из 5">${Array.from({length:5},(_,n)=>`<i class="${n < advice[3][i] ? "lit":""}"></i>`).join("")}</span></div>`).join("")}</div>
+    </div>` : ""}
+    <div class="lss-class-facts">${stats}<span>Кость хитов · к${escapeHtml(String(guide.hitDie))}</span></div>
+    ${subclass ? `<h5>${escapeHtml(subclass.label)}</h5>
+      ${level < available ? `Выбор с ${available}-го уровня` : special.length ? `<ul>${rows(special)}</ul>` : "Для этого уровня в справочнике нет описаний."}` : ""}
+    ${features.length ? `<details class="lss-class-unlocks" ${level === 1 ? "open" : ""}><summary>Особенности класса до ${level}-го уровня</summary><ul>${rows(features)}</ul></details>` : ""}
+  </div>`;
+}
+
+function bindClassPicker(mode) {
+  const edit = mode === "edit";
+  const control = getSection(edit ? "lssEdit_charClass" : "lssQuickCreateClass");
+  const sub = getSection(edit ? "lssEdit_charSubclass" : "lssQuickCreateSubclass");
+  const level = getSection(edit ? "lssEdit_level" : "lssQuickCreateLevel");
+  const root = getSection(edit ? "lssEditPicker" : "lssQuickPicker");
+  if (!root || !control || !level || !sub || root.dataset.bound) return;
+  root.dataset.bound = "1";
+  const cards = root.querySelector(".lss-class-cards");
+  const panel = root.querySelector(".lss-class-preview");
+  cards.innerHTML = [...control.options].filter(o => o.value).map(o => {
+    const guide = getLssClassGuide(o.value);
+    const icon = findRule(guide?.id || o.value)?.[5];
+    return `<button type="button" data-pick-class="${escapeHtml(o.value)}">${icon ? sheetIcon(icon) : ""}${escapeHtml(o.text)}</button>`;
+  }).join("");
+  if (!edit && cards.childElementCount) control.closest(".filter-group").hidden = true;
+  const update = () => {
+    for (const card of cards.children) card.setAttribute("aria-pressed", String(card.dataset.pickClass === control.value));
+    const guide = getLssClassGuide(control.value);
+    const chosen = getLssSubclassGuide(control.value, sub.value);
+    panel.innerHTML = guide ? classAdvicePanel(guide, chosen, clampNumber(level.value,1,20,1)) :
+      '<p class="muted">Выберите класс, чтобы увидеть его роль, сложность и особенности.</p>';
+  };
+  cards.addEventListener("click", event => {
+    const card = event.target.closest("[data-pick-class]");
+    if (!card || card.dataset.pickClass === control.value) return;
+    control.value = card.dataset.pickClass;
+    control.dispatchEvent(new Event("change", { bubbles:true }));
+  });
+  control.addEventListener("change", update);
+  sub.addEventListener("change", update);
+  level.addEventListener("input", update);
+  update();
+}
+
+function classPicker(mode) {
+  return `<div class="lss-class-picker" id="${mode === "edit" ? "lssEditPicker" : "lssQuickPicker"}">
+    <div class="lss-class-cards" role="group" aria-label="Выбор класса"></div>
+    <div class="lss-class-preview" aria-live="polite"></div>
+  </div>`;
+}
+
+const CREATION_STEPS = [
+  ["Класс", "Кем вы хотите играть?", "Выберите стартовый уровень и сравните классы."],
+  ["Происхождение", "Откуда ваш герой?", "Раса и подраса определяют врождённые особенности. Предыстория описывает жизнь до приключений."],
+  ["Мировоззрение", "Чем руководствуется герой?", "Этот выбор можно отложить."],
+  ["Характеристики", "Распределите характеристики", "Значения влияют на проверки, спасброски и атаки."],
+  ["Навыки и бонусы", "Выберите навыки", "Название открывает подсказку. Нажмите на бонус справа, чтобы выбрать навык. Галочка отмечает выбор."],
+  ["Магия и вещи","Что взять в приключение?","Нажмите на карточку, чтобы сменить выбор. Кнопка ⓘ покажет свойства предмета."],
+  ["Бой", "Готовность к бою", "Проверьте стартовые значения. Поправки мастера можно внести вручную."],
+];
+
 function renderEmptyState() {
   return `
     <div class="cabinet-block lss-ref-empty-state lss-ref-create-state" style="display:block;">
-      <div class="lss-ref-empty-copy" style="max-width:none; padding:14px 18px 10px; border-right:0; border-bottom:1px solid rgba(117,203,198,.12); margin-bottom:14px;">
-        <div class="flex-between"><h3>Новый персонаж</h3>
-        <button class="btn btn-secondary" type="button" id="lssEmptyImportBtn">Загрузить JSON</button></div>
-      </div>
-
       <div class="lss-ref-starter-card" style="max-width:none;">
+        <button type="button" class="step-menu" aria-expanded="false">Шаги создания</button>
         <nav class="lss-create-nav" aria-label="Шаги создания персонажа">
-          ${["Основа", "Параметры", "Бонусы", "Бой"].map((label, index) =>
-            `<button type="button" data-create-step="${index}" ${index === 0 ? 'aria-current="step"' : ""}>${index + 1}. ${label}</button>`
+          ${CREATION_STEPS.map(([label], index) =>
+            `<button type="button" data-create-step="${index}" ${index === 0 ? 'aria-current="step"' : ""}><span>${index + 1}. </span>${label}</button>`
           ).join("")}
         </nav>
+        <div class="lss-create-intro" aria-live="polite">
+          <h3>${CREATION_STEPS[0][1]}</h3><p>${CREATION_STEPS[0][2]}</p>
+        </div>
         <section data-create-panel="0">
 <div class="lss-ref-starter-grid lss-ref-starter-grid-wide" style="align-items:start;">
           <div class="filter-group lss-ref-field-main"><label>Имя персонажа</label><input id="lssQuickCreateName" type="text" autocomplete="off" maxlength="60" data-lss-text="name" placeholder="Например: Торен"></div>
             <div class="filter-group"><label>Уровень</label><input id="lssQuickCreateLevel" ${numericInputAttrs(1, 20)} value="1"></div>
           <div class="filter-group"><label>Класс</label><select id="lssQuickCreateClass" data-lss-text="short">${getLssClassSelectOptionsHtml("")}</select></div>
           <div class="filter-group"><label>Подкласс</label><select id="lssQuickCreateSubclass" data-lss-text="short">${getLssSubclassSelectOptionsHtml("", "")}</select><div id="lssQuickSubclassHint">${renderLssSubclassHint("", "", 1)}</div></div>
+        </div>
+        ${classPicker("quick")}
+        <details class="lss-guide-fold"><summary>Владения и подробности класса</summary>${renderLssClassGuidanceCard("", { mode: "quick" })}</details>
+        </section>
+        <section data-create-panel="1" hidden>
+          <div class="lss-ref-starter-grid lss-ref-starter-grid-wide">
           <div class="filter-group"><label>Раса</label><select id="lssQuickCreateRace" data-lss-text="short">${getLssRaceSelectOptionsHtml("")}</select></div>
           <div class="filter-group"><label>Подраса / вариант</label><select id="lssQuickCreateSubrace" data-lss-text="short">${getLssSubraceSelectOptionsHtml("", "")}</select><div id="lssQuickSubraceHint">${renderLssSubraceHint("", "")}</div></div>
           ${renderDraconicAncestryField("lssQuickDraconicAncestry")}
-          <div class="filter-group"><label>Размер</label><select id="lssQuickCreateSize">${getSizeOptionsHtml("medium")}</select></div>
+          <div class="filter-group"><label>Размер</label><select id="lssQuickCreateSize">${getSizeOptionsHtml("medium")}</select><small id="lssSizeHelp"></small></div>
           <div class="filter-group"><label>Предыстория</label><select id="lssQuickCreateBackground" data-lss-text="short">${getLssBackgroundSelectOptionsHtml("")}</select></div>
         </div>
 
-          <div class="filter-group" style="margin:0;"><label>Мировоззрение</label>${renderLssAlignmentGrid("lssQuickCreateAlignment", "")}</div>        <details class="lss-guide-fold"><summary>Подсказки по классу</summary>${renderLssClassGuidanceCard("", { mode: "quick" })}</details>
-        </section>
-        <section data-create-panel="1" hidden>
-${renderStatsRulePanel({ info: { statsMethod: { value: "standard-array" } } }, "quick")}
-
-        <div class="lss-ref-starter-stats">
-          ${STAT_DEFS.map(({ key, label }) => `
-            <div class="filter-group">
-              <label>${escapeHtml(label)}</label>
-              <input id="lssQuickCreateStat_${escapeHtml(key)}" ${numericInputAttrs(1, 30)} value="10">
-            </div>
-          `).join("")}
-        </div>
+        <div id="lssLanguages" class="lss-pick-panel"></div><div id="lssStart" hidden></div>
+        ${originOverview("quick")}
         </section>
         <section data-create-panel="2" hidden>
-${renderLssSourceBonusesPanel("quick")}        ${renderLssAsiFeatPanel("quick")}        <details class="lss-guide-fold"><summary>Особенности по уровням</summary>${renderLssRulesProgressionPanel("quick")}</details>
+          <div class="filter-group" style="margin:0;"><label>Мировоззрение</label>${renderLssAlignmentGrid("lssQuickCreateAlignment", "")}</div>
         </section>
         <section data-create-panel="3" hidden>
+${renderStatsRulePanel({ info: { statsMethod: { value: "standard-array" } } }, "quick")}
+
+        </section>
+        <section data-create-panel="4" hidden>
+<div id="lssSkillPlan" tabindex="-1"></div>
+${renderLssSourceBonusesPanel("quick")}        ${renderLssAsiFeatPanel("quick")}        <details class="lss-guide-fold"><summary>Особенности по уровням</summary>${renderLssRulesProgressionPanel("quick")}</details>
+        </section>
+        <section data-create-panel="5" hidden>
+          <div class="lss-pick-panel" id="lssLoadout" tabindex="-1"></div>
+          <label><input type="checkbox" id="lssManualGear"> Собрать снаряжение вручную без выдачи вещей и монет</label>
+        </section>
+        <section data-create-panel="6" hidden>
+          <div id="lssBattleHelp"></div>
+          <div class="battle-tools"><button class="btn btn-secondary" type="button" id="lssQuickApplyAverageHpBtn">Хиты по среднему</button><button class="btn btn-secondary" type="button" id="lssQuickRollHpBtn">Перебросить хиты за уровни 2+</button></div>
+          <details class="lss-guide-fold"><summary>Изменить значения вручную</summary>
 <div class="lss-create-numbers">            <div class="filter-group"><label>Опыт</label><input id="lssQuickCreateExperience" ${numericInputAttrs(0)} value="0"></div>
-            <div class="filter-group"><label>Бонус владения</label><input id="lssQuickCreateProficiency" ${numericInputAttrs(0)} value="2"></div>
+            <div class="filter-group"><label>Бонус владения</label><input id="lssQuickCreateProficiency" readonly ${numericInputAttrs(0)} value="2"></div>
             <div class="filter-group"><label>Хиты сейчас</label><input id="lssQuickCreateHp" ${numericInputAttrs(1)} value="10"></div>
             <div class="filter-group"><label>Максимум хитов</label><input id="lssQuickCreateHpMax" ${numericInputAttrs(1)} value="10"></div>
             <div class="filter-group"><label>Временные хиты</label><input id="lssQuickCreateHpTemp" ${numericInputAttrs(0)} value="0"></div>
@@ -9729,11 +10679,13 @@ ${renderLssSourceBonusesPanel("quick")}        ${renderLssAsiFeatPanel("quick")}
             <div class="filter-group"><label>КД</label><input id="lssQuickCreateAc" ${numericInputAttrs(1)} value="10"></div>
             <div class="filter-group"><label>Инициатива <small>авто от Ловкости</small></label><input id="lssQuickCreateInitiative" type="number" inputmode="numeric" value="0" data-auto-value="0"><small class="muted">Можно править вручную.</small></div>
             <div class="filter-group"><label>Скорость, фт.</label><input id="lssQuickCreateSpeed" ${numericInputAttrs(0)} value="30"></div>
-</div>        ${renderHpRulePanel({ info: { level: { value: 1 } }, vitality: { "hit-die": { value: "d8" }, "hp-mode": { value: "average" }, "hp-max": { value: 10 } }, stats: { con: { score: 10 } } }, "quick")}
+<div class="filter-group"><label>Расчёт хитов</label><select id="lssQuickCreateHpMode">${getHpModeOptionsHtml("average")}</select></div>
+</div></details>
+          <aside id="lssFinalReview"></aside>
         </section>
         <div class="modal-actions lss-ref-starter-actions">
           <button type="button" class="btn btn-secondary" data-create-back hidden>Назад</button>
-          <button type="button" class="btn btn-primary" data-create-next>Далее</button>
+          <button type="button" class="btn btn-primary" data-create-next>Далее · ${CREATION_STEPS[1][0]}</button>
           <button type="button" class="btn btn-success" id="lssQuickCreateBtn" hidden>Создать и сохранить</button>
         </div>
       </div>
@@ -9774,6 +10726,27 @@ function renderDiceDock() {
       ${renderSheetDice()}
     </div>
   `;
+}
+
+function renderSheetHeader(profile, expanded) {
+  const tab = LSS_STATE.activeTab || "overview";
+  if (tab === "equipment") return "";
+  const hero = `<div id="lssHeroSection">${renderHero(profile)}</div>`;
+  if (tab === "overview") return hero;
+
+  const read = field => String(unwrapValue(field, "") ?? "").trim();
+  const ac = read(profile.vitality?.ac);
+  const hp = read(profile.vitality?.["hp-current"]);
+  const max = read(profile.vitality?.["hp-max"]);
+  const level = read(profile.info?.level);
+  const badges = [level && `Ур. ${level}`, ac && `КД ${ac}`, hp && `ОЗ ${hp}${max ? " / " + max : ""}`]
+    .filter(value => value && !value.includes("—"));
+  return `<details class="lss-compact-header" ${expanded ? "open" : ""}>
+    <summary><strong>${escapeHtml(read(profile.name) || "Персонаж")}</strong>
+      ${badges.map(value => `<span>${escapeHtml(value)}</span>`).join("")}
+    </summary>
+    ${hero}
+  </details>`;
 }
 
 function renderHero(profile) {
@@ -9983,7 +10956,7 @@ function renderWeapons(profile) {
                 .join("")}
             </div>
           `
-          : `<p>Оружие не заполнено.</p>`
+          : `<p>В листе пока нет записанных атак.</p>`
       }
     </div>
   `;
@@ -9992,27 +10965,36 @@ function renderWeapons(profile) {
 function renderFeatures(profile) {
   const compiled = profile?.__lssCompiled || compileLssRuntimeProfile(profile, profile?.__lssRoot || null);
   const progression = compiled?.progression || {};
-  const groups = new Map();
-  function addFeature(group, name, level, descriptions) {
+  const sources = {
+    class: ["Класс", "M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z M12 2v20"],
+    subclass: ["Подкласс", "M12 22V10L5 3M12 10l7-7M3 9V2h7M14 2h7v7"],
+    race: ["Раса", "M20 3C8 3 2 9 5 19c11 3 15-6 15-16ZM3 22 15 9"],
+    subrace: ["Подраса", "M12 22V12Q2 12 2 3Q12 3 12 12Q12 3 22 3Q22 12 12 12"],
+    feat: ["Выбранные черты", LSS_TAB_DEFS.find(tab => tab.key === "abilities").icon],
+  };
+  const rows = [];
+  function addFeature(type, source, name, level, descriptions) {
     if (!name) return;
-    if (!groups.has(group)) groups.set(group, []);
     const body = [...new Set(descriptions.filter(text => typeof text === "string" && text.trim() && text !== name))];
-    const title = `<span>${escapeHtml(String(name))}</span>${level ? `<small>ур. ${escapeHtml(String(level))}</small>` : ""}`;
-    groups.get(group).push(body.length
-      ? `<details><summary>${title}</summary>${body.map(text => `<p>${escapeHtml(text)}</p>`).join("")}</details>`
-      : `<div class="lss-feature-line">${title}</div>`);
+    rows.push({ type, source, name, level, body });
   }
-
+  for (const feature of progression.class_features || []) {
+    addFeature("class", feature.source_name, feature.name, feature.level, [feature.raw]);
+  }
+  for (const feature of progression.subclass_features || []) {
+    addFeature("subclass", feature.source_name, feature.name, feature.level, [feature.raw]);
+  }
   for (const feat of progression.feats || []) {
-    addFeature("Выбранные черты", feat.name, feat.level,
-      (feat.effects || []).map(effect => effect.raw || effect.name));
+    addFeature("feat", "", feat.name, feat.level, (feat.effects || []).map(effect => effect.raw || effect.name));
   }
-  for (const feature of [...(progression.class_features || []), ...(progression.subclass_features || [])]) {
-    addFeature(feature.source_name || "Класс и подкласс", feature.name, feature.level, [feature.raw]);
-  }
+  const references = [];
   const shownBonuses = new Set();
   for (const effect of compiled?.combat?.source_effects?.all || []) {
     if (!["race", "subrace"].includes(effect.source_type)) continue;
+    if (effect.type?.endsWith("_candidate") || ["guess", "low", "display_only"].includes(effect.confidence)) {
+      references.push(effect);
+      continue;
+    }
     const stat = STAT_LABELS[effect.ability];
     let name = effect.name;
     if (stat && effect.type === "ability_bonus" && Number.isFinite(effect.value)) {
@@ -10021,21 +11003,42 @@ function renderFeatures(profile) {
       shownBonuses.add(key);
       name = `${stat} ${formatSigned(effect.value)}`;
     }
-    addFeature(effect.source_name || "Раса и подраса", name, effect.level, [effect.raw]);
+    addFeature(effect.source_type, effect.source_name, name, effect.level, [effect.raw]);
   }
-  const notes = renderRichText(profile?.attacks, "");
-  return `<div class="lss-features">
-    ${Array.from(groups, ([name, rows]) => `<section class="cabinet-block">
-      <h4>${escapeHtml(name)}</h4>${rows.slice(0, 7).join("")}
-      ${rows.length > 7 ? `<details class="lss-feature-more"><summary>Ещё особенностей · ${rows.length - 7}</summary>${rows.slice(7).join("")}</details>` : ""}
-    </section>`).join("") || "<p>В листе нет распознанных особенностей.</p>"}
-    ${notes && notes !== "<p></p>" ? `<details class="cabinet-block lss-feature-notes" ${groups.size ? "" : "open"}>
-      <summary>Заметки из листа</summary><div class="lss-rich-block">${notes}</div>
+
+  const filters = [["all", "Все", rows.length]];
+  for (const [type, [label]] of Object.entries(sources)) {
+    const count = rows.filter(row => row.type === type).length;
+    if (count) filters.push([type, label, count]);
+  }
+  return `<section class="cabinet-block lss-features">
+    <h4>Черты и особенности</h4>
+    ${filters.length > 2 ? `<div class="lss-feature-filters" role="group" aria-label="Источник особенности">
+      ${filters.map(([type, label, count]) => `<button type="button" data-feature-filter="${type}" aria-pressed="${type === "all"}">${label} <b>${count}</b></button>`).join("")}
+    </div>` : ""}
+    <div class="lss-feature-list">
+      ${rows.map(({type, source, name, level, body}) => {
+        const [label, icon] = sources[type];
+        const origin = type === "feat" ? "Выбранная черта" : label;
+        const caption = [origin, source && source !== type && source !== origin ? source : "", Number(level) > 0 ? "Ур. " + level : ""].filter(Boolean).join(" · ");
+        const heading = `<span class="lss-feature-icon">${sheetIcon(icon)}</span>
+          <span><strong>${escapeHtml(String(name))}</strong><small>${escapeHtml(caption)}</small></span>`;
+        return body.length
+          ? `<details data-feature-source="${type}"><summary>${heading}</summary>${body.map(text => `<p>${ruleText(text, escapeHtml)}</p>`).join("")}</details>`
+          : `<div data-feature-source="${type}" class="lss-feature-line">${heading}</div>`;
+      }).join("") || "<p>В листе нет распознанных особенностей.</p>"}
+    </div>
+    ${references.length ? `<details class="lss-lineage-reference">
+      <summary>Справка о происхождении · ${references.length}</summary>
+      <p>В описании расы встречаются эти сведения. Часть из них может относиться к другим подрасам.</p>
+      ${references.map(effect => `<p><strong>${escapeHtml(effect.source_name || sources[effect.source_type][0])}</strong> · ${ruleText(effect.raw || effect.name || "", escapeHtml)}</p>`).join("")}
     </details>` : ""}
-  </div>`;
+  </section>`;
 }
 
 function renderPersonality(profile) {
+  const portrait = getPortraitUrl(profile);
+  const identity = ["race", "charClass"].map(key => unwrapValue(profile.info?.[key], "")).filter(Boolean).join(" · ");
   const appearance = [
     ["age", "Возраст"], ["height", "Рост"], ["weight", "Вес"],
     ["eyes", "Глаза"], ["skin", "Кожа"], ["hair", "Волосы"],
@@ -10044,24 +11047,27 @@ function renderPersonality(profile) {
     return `<div><dt>${label}</dt><dd>${escapeHtml(String(value ?? "").trim() || "—")}</dd></div>`;
   }).join("");
 
-  const traits = [["ideals", "Идеалы"], ["bonds", "Привязанности"], ["flaws", "Изъяны"]]
-    .map(([key, label]) => `<div><dt>${label}</dt><dd>${renderRichText(profile?.[key], "—")}</dd></div>`)
+  const traits = [["ideals", "Идеалы"], ["bonds", "Привязанности"], ["flaws", "Слабости"]]
+    .map(([key, label]) => `<div><dt>${label}</dt><dd>${renderSheetText(sheetEntry(profile, key), "—")}</dd></div>`)
     .join("");
 
   return `<div class="lss-personality">
     <section class="cabinet-block">
-      <h4>Внешность</h4>
+      ${portrait ? `<div class="lss-story-portrait"><img alt="" src="${escapeHtml(portrait)}">
+        ${identity ? `<span>${escapeHtml(identity)}</span>` : ""}</div>` : ""}
+      <h4>${sheetIcon("M3 12Q12 -1 21 12Q12 25 3 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0")}Внешность</h4>
       <dl class="lss-appearance-facts">${appearance}</dl>
-      ${renderRichText(profile?.appearance, "")}
+      ${renderSheetText(sheetEntry(profile, "appearance"), "")}
     </section>
     <section class="cabinet-block">
-      <h4>Характер</h4>
-      ${renderRichText(profile?.personality, "")}
+      <h4>${sheetIcon("M12 21 3 12C-2 4 8 1 12 7c4-6 14-3 9 5Z")}Характер</h4>
+      ${renderSheetText(sheetEntry(profile, "personality"), "")}
       <dl class="lss-trait-list">${traits}</dl>
     </section>
     <section class="cabinet-block lss-life-story">
-      <h4>Предыстория</h4>
-      ${renderSheetText(profile?.background, "Предыстория не заполнена.")}
+      <h4>${sheetIcon(LSS_TAB_DEFS.find(tab => tab.key === "spells").icon)}Предыстория</h4>
+      ${unwrapValue(profile.info?.background, "") ? `<p class="lss-origin">${escapeHtml(String(unwrapValue(profile.info.background, "")))}</p>` : ""}
+      ${renderSheetText(sheetEntry(profile, "background"), "Предыстория не заполнена.")}
     </section>
   </div>`;
 }
@@ -10078,25 +11084,34 @@ function renderSheetText(value, fallback) {
   </details>`;
 }
 
-function renderJournalSections(sections) {
-  return `<div class="lss-journal">${sections.map(({ title, value }) => `
-    <section class="cabinet-block">
-      <h4>${escapeHtml(title)}</h4>
-      ${renderSheetText(value, "Не заполнено")}
-    </section>`).join("")}</div>`;
-}
-
 function renderAlliesAndGoals(profile) {
-  return renderJournalSections([
-    { title: "Цели и задачи", value: profile?.quests },
-    { title: "Союзники и организации", value: profile?.allies },
-    { title: "Владения и языки", value: profile?.prof },
-  ]);
+  function panel(key, editor, title, icon, prompt) {
+    const value = sheetEntry(profile, key);
+    const filled = entryPlainText(value).trim().length > 0;
+    return `<section class="cabinet-block lss-goal-${key}">
+      <header>
+        <h4>${sheetIcon(icon)}${title}</h4>
+        <button type="button" class="btn btn-secondary" data-entry-edit="${editor}"
+          aria-label="${filled ? "Изменить" : "Добавить"} · ${title}">
+          ${filled ? sheetIcon("M4 16 17 3l4 4L8 20l-5 1z M14 6l4 4") : "+ Добавить"}
+        </button>
+      </header>
+      <div class="lss-goal-body">${filled ? renderSheetText(value, "") : `<p class="muted">${prompt}</p>`}</div>
+    </section>`;
+  }
+  return `<div class="lss-goals">
+    ${panel("quests", "goals", "Мои цели", LSS_TAB_DEFS.find(tab => tab.key === "goals").icon,
+      "Чего хочет добиться персонаж? Запишите ближайшую цель и первый шаг.")}
+    <div class="lss-goal-side">
+      ${panel("allies", "allies", "Союзники и организации", "M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M1 21a7 7 0 0 1 14 0M16 5a4 4 0 0 1 0 8M17 15q5 1 5 6",
+        "Кто готов помочь вашему персонажу?")}
+    </div>
+  </div>`;
 }
 
 const LSS_TAB_DEFS = [
   { key: "overview", label: "Обзор", icon: "M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z M12 2v20" },
-  { key: "attacks", label: "Бой", icon: ATTACK_ICON },
+  { key: "attacks", label: "Атаки", icon: ATTACK_ICON },
   { key: "equipment", label: "Снаряжение", icon: "M8 3Q12 10 16 3l6 4-3 5-2-1v10H7V11l-2 1-3-5Z" },
   { key: "spells", label: "Заклинания", icon: "M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15" },
   { key: "abilities", label: "Черты", icon: "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3Z" },
@@ -10138,40 +11153,50 @@ function renderStatsCompact(profile) {
 }
 
 
-function renderSkillsFlat(profile) {
-  let hasExpertise = false;
-  const skillRows = Object.entries(SKILL_BASE_STATS).map(([skillKey]) => {
-    const skillLabel = SKILL_LABELS[skillKey] || capitalizeRu(skillKey);
-    const value = getSkillModifier(profile, skillKey);
-    const prof = isSkillProficient(profile, skillKey);
-    const baseStat = getSkillBaseStat(skillKey, profile);
-    const statLabel = getStatShortLabel(baseStat);
-    const source = getNested(profile, `skills.${skillKey}.source`, prof ? "manual" : "");
-    const expert = Number(profile.skills?.[skillKey]?.isProf) === 2;
-    if (expert) hasExpertise = true;
-    const sourceTitle = prof ? getProficiencySourceLabel(source) : "";
-    return `
-      <div class="lss-skill-choice">
-        <label class="skill-toggle"><input type="checkbox" aria-label="Владение навыком ${escapeHtml(skillLabel)}" data-lss-skill-prof="${escapeHtml(skillKey)}" ${prof ? "checked" : ""}></label>
-        <span>
-          ${renderSkillLabel(skillKey, escapeHtml, formatSigned(value), baseStat, skillLabel)}
-          <small>${escapeHtml(statLabel)}${prof ? " · " + escapeHtml(sourceTitle) : ""}${expert ? `<span class="lss-skill-expert"> · Компетентность ×2</span>` : ""}</small>
-        </span>
-        <strong>${escapeHtml(formatSigned(value))}</strong>
-      </div>
-    `;
-  }).join("");
-
-  return `
-    <div class="cabinet-block lss-skill-panel">
-      <h4>Навыки</h4>
-      <p class="muted">Название открывает подсказку. Галочка меняет владение.</p>
-      ${hasExpertise ? `<p class="lss-skill-expert">Если снять галочку у навыка ×2, повторный выбор вернёт только обычное владение.</p>` : ""}
-      <div class="lss-skill-options">${skillRows}</div>
+function renderSkillRow(profile, key, stat) {
+  const name = SKILL_LABELS[key] || key;
+  const rank = Number(profile.skills?.[key]?.isProf || 0);
+  const source = profile.skills?.[key]?.source;
+  const bonus = formatSigned(getSkillModifier(profile, key));
+  const ranks = ["Нет владения", "Владение", "Компетентность"];
+  return `<div class="lss-skill-choice" data-rank="${rank}">
+    <div>${renderSkillLabel(key, escapeHtml, bonus, stat, name)}
+      ${rank && source ? `<small>${escapeHtml(getProficiencySourceLabel(source))}</small>` : ""}
     </div>
-  `;
+    <span class="lss-rank">${rank ? ranks[rank] : ""}</span>
+    <select aria-label="Владение навыком ${escapeHtml(name)}" data-lss-skill-prof="${escapeHtml(key)}">
+      ${ranks.map((label, index) => `<option value="${index}" ${index === rank ? "selected" : ""}>${label}</option>`).join("")}
+    </select>
+    <strong>${bonus}</strong>
+    <button type="button" class="btn btn-secondary" data-skill-roll="${escapeHtml(key)}" aria-label="Бросить d20 · ${escapeHtml(name)} ${bonus}">d20</button>
+  </div>`;
 }
 
+function renderSkillsFlat(profile) {
+  const groups = new Map();
+  for (const key of Object.keys(SKILL_BASE_STATS)) {
+    const stat = getSkillBaseStat(key, profile) || SKILL_BASE_STATS[key];
+    if (!groups.has(stat)) groups.set(stat, []);
+    groups.get(stat).push(key);
+  }
+  return `<div class="lss-skill-panel">
+    <div class="cabinet-block lss-check-controls">
+      <h4>Навыки · ${Object.keys(SKILL_BASE_STATS).length}</h4>
+      <span>Мастерство ${formatSigned(getProficiencyBonus(profile))}</span>
+      <button type="button" class="btn btn-secondary" aria-pressed="false" data-edit-ranks>Изменить владения</button>
+      <select name="rollMode" aria-label="Режим броска">
+        <option value="normal">Обычный</option><option value="high">Преимущество</option><option value="low">Помеха</option>
+      </select>
+    </div>
+    <div class="lss-skill-options">
+      ${Array.from(groups, ([stat, keys]) => `<section class="cabinet-block">
+        <h4>${ruleLabel(STAT_LABELS[stat] || stat, escapeHtml, stat)} ${formatSigned(getStatModifier(profile, stat))}</h4>
+        ${keys.map(key => renderSkillRow(profile, key, stat)).join("")}
+      </section>`).join("")}
+      ${renderPassiveSenses(profile)}
+    </div>
+  </div>`;
+}
 
 function renderPassiveSenses(profile) {
   return `
@@ -10217,7 +11242,7 @@ function renderProfAndLanguages(profile) {
   return `
     <div class="cabinet-block" style="padding:12px; min-height:auto;">
       <h4 style="margin:0 0 10px 0;">Владения и языки</h4>
-      <div class="lss-rich-block" style="padding:10px 12px;">${renderRichText(profile?.prof, "Не заполнено")}</div>
+      <div class="lss-rich-block" style="padding:10px 12px;">${renderRichText(sheetEntry(profile, "prof"), "Не заполнено")}</div>
     </div>
   `;
 }
@@ -10281,25 +11306,24 @@ function renderActiveLssTab(profile) {
             ${renderWeapons(profile)}
             <details class="cabinet-block lss-attacks">
               <summary>Боевые заметки</summary>
-              <div class="lss-rich-block">${renderRichText(profile?.attacks, "Нет дополнительных заметок по атакам.")}</div>
+              <div class="lss-rich-block">${renderRichText(sheetEntry(profile, "attacks"), "Нет дополнительных заметок по атакам.")}</div>
             </details>
           </div>
           <aside class="lss-battle-side">
-            ${LSS_STATE.dicePanelOpen ? "" : `<section class="cabinet-block lss-fast-roll">
-              <h4>Быстрый бросок</h4>
-              ${renderSheetDice()}
-            </section>`}
             ${renderSheetResources(profile)}
+            ${renderPersonalEntry(profile, "custom-conditions", "Свои состояния и условия")}
           </aside>
         </div>
       `;
     case "skills":
       return `
         ${renderSkillsFlat(profile)}
-        ${renderPassiveSenses(profile)}
+        ${renderPersonalEntry(profile, "custom-skills", "Свои навыки")}
       `;
     case "abilities":
-      return renderFeatures(profile);
+      return `${renderFeatures(profile)}
+        ${renderPersonalEntry(profile, "features", "Свои особенности")}
+        ${renderPersonalEntry(profile, "traits", "Свои черты")}`;
     case "equipment":
       return renderEquipment(profile);
     case "personality":
@@ -10311,6 +11335,7 @@ function renderActiveLssTab(profile) {
     case "spells":
       return `
         ${renderSpellcasting(profile)}
+        ${renderPersonalEntry(profile, "custom-spells", "Свои заклинания")}
         ${renderSpellCards(profile)}
       `;
     case "overview":
@@ -10524,7 +11549,7 @@ function renderLssItemCatalog(profile) {
 }
 
 function renderEquipment(profile) {
-  const equipment = profile?.equipment;
+  const equipment = sheetEntry(profile, "equipment");
   const inventory = getLssInventory(profile);
   return `
     <div class="lss-gear">
@@ -10549,43 +11574,92 @@ function renderEquipment(profile) {
   `;
 }
 
-function getNoteBlocks(profile) {
-  return Object.keys(profile || {})
-    .filter((key) => /^notes-\d+$/.test(key))
-    .sort((a, b) => Number(a.split("-")[1]) - Number(b.split("-")[1]))
-    .map((key) => ({
-      key,
-      title: `Заметка ${key.split("-")[1]}`,
-      value: profile[key],
-    }))
-    .filter((entry) => entry.value);
+function bindSheetJournal(root) {
+  const list = root.querySelector("details");
+  if (!list) return;
+  const search = list.querySelector("input");
+  const buttons = [...list.querySelectorAll("[data-note-key]")];
+  const pages = [...root.querySelectorAll("article")];
+  const contents = pages.map(page => page.textContent.toLowerCase());
+  const compact = () => root.clientWidth < 740;
+  list.open = !compact();
+  function select(index) {
+    buttons.forEach((button, i) => {
+      button.setAttribute("aria-pressed", String(i === index));
+      pages[i].hidden = i !== index;
+    });
+    root.querySelector(".lss-note-empty").hidden = index >= 0;
+  }
+  buttons.forEach((button, i) => button.addEventListener("click", () => {
+    select(i);
+    if (compact()) {
+      list.open = false;
+      list.querySelector("summary").focus({preventScroll:true});
+      list.scrollIntoView({block:"nearest"});
+    }
+  }));
+  search.addEventListener("input", () => {
+    const query = search.value.toLowerCase().trim();
+    buttons.forEach((button, i) => {
+      button.hidden = !contents[i].includes(query);
+    });
+    const first = buttons.findIndex(button => !button.hidden);
+    select(first);
+    list.querySelector("output").textContent = String(buttons.filter(button => !button.hidden).length);
+  });
 }
 
-
 function renderNotes(profile) {
-  const notes = getNoteBlocks(profile);
-  return notes.length ? renderJournalSections(notes)
-    : `<div class="cabinet-block lss-journal-empty">Заметок пока нет. Их можно добавить в редакторе персонажа.</div>`;
+  const notes = journalKeys(profile).map(key => {
+    const value = sheetEntry(profile, key);
+    const text = entryPlainText(value).trim();
+    const [first, ...rest] = text.split(/\r?\n/);
+    const heading = !extractTipTapDoc(value) && rest.length && first.length <= 80;
+    return {
+      key, number: key.slice(6), first, text,
+      title: heading ? first : "Заметка " + key.slice(6),
+      body: heading ? rest.join("\n").trim() : value,
+    };
+  }).filter(note => note.text);
+  const add = `<button class="btn btn-success" type="button" data-entry-edit="new-note">＋ Новая заметка</button>`;
+  if (!notes.length) return `<div class="lss-journal"><section class="cabinet-block"><h4>Заметки персонажа</h4>${add}</section></div>`;
+  return `<div class="lss-journal">
+    <section class="cabinet-block lss-note-index">
+      <details open>
+        <summary>Заметки <output>${notes.length}</output></summary>
+        <input type="search" class="input" placeholder="Поиск по записям" aria-label="Поиск по записям">
+        ${notes.map((note,i) => `<button type="button" data-note-key="${note.key}" aria-pressed="${i===0}">
+          <span>${note.number}</span><b>${escapeHtml(note.first)}</b></button>`).join("")}
+      </details>
+      ${add}
+    </section>
+    ${notes.map((note,i) => `<article class="cabinet-block" ${i ? "hidden" : ""}>
+      <div class="lss-note-title">
+        <h4>${escapeHtml(note.title)}</h4>
+        <button type="button" class="btn btn-secondary" data-entry-edit="${note.key}" aria-label="Редактировать заметку ${note.number}">
+          ${sheetIcon("M4 16 17 3l4 4L8 20l-5 1z M14 6l4 4")}</button>
+      </div>
+      <div class="lss-note-body">${renderRichText(note.body, "")}</div>
+    </article>`).join("")}
+    <p class="lss-note-empty" hidden>Ничего не найдено. Попробуйте другое слово.</p>
+  </div>`;
 }
 
 function renderSpellcasting(profile) {
-  const ability = getSpellcastingAbility(profile);
-  const attack = getSpellAttackBonus(profile);
-  const saveDc = getSpellSaveDc(profile);
-  const slots = getSpellSlots(profile);
+  const { ability, attack, saveDc, slots } = getSpellQuickSummary(profile);
 
   return `
     <div class="cabinet-block" style="padding:12px;">
       <h4 style="margin:0 0 10px;">Заклинания</h4>
 
       <div class="lss-casting-stats">
-        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">База</div><div style="font-size:17px;font-weight:800; margin-top:6px;">${escapeHtml(ability)}</div></div>
+        <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">База</div><div style="font-size:17px;font-weight:800; margin-top:6px;">${ruleLabel(ability, escapeHtml)}</div></div>
         <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">Атака</div><div style="font-size:17px;font-weight:800; margin-top:6px;">${escapeHtml(formatSigned(attack))}</div></div>
         <div class="stat-box" style="padding:10px; min-height:auto;"><div class="muted">СЛ</div><div style="font-size:17px;font-weight:800; margin-top:6px;">${escapeHtml(String(saveDc))}</div></div>
       </div>
 
       <div style="margin-top:12px;">
-        <div style="font-weight:800; margin-bottom:8px;">Осталось ячеек</div>
+        <div style="font-weight:800; margin-bottom:8px;">${ruleText("Осталось ячеек заклинаний", escapeHtml)}</div>
         ${
           slots.length
             ? `
@@ -10686,7 +11760,7 @@ function renderParsedSpellCatalog(profile) {
       ? `базовый набор · ${indexes.entries.length}`
       : LSS_STATE.parsedSpellCatalogStatus === "loading" ? "каталог загружается…" : "каталог не найден";
   return `
-    <details class="cabinet-block" id="lssParsedSpellCatalogPanel" open style="padding:12px; margin-top:12px;">
+    <details class="cabinet-block" id="lssParsedSpellCatalogPanel" ${getSection("lssParsedSpellCatalogPanel")?.open ? "open" : ""} style="padding:12px; margin-top:12px;">
       <summary style="cursor:pointer; font-weight:900; color:var(--gold,#d6b36a);">Каталог заклинаний <span class="muted" style="font-weight:600;">• ${escapeHtml(statusLabel)}</span></summary>
       <div style="margin-top:10px;">
         <input id="lssSpellCatalogSearch" class="input" type="search" autocomplete="off" placeholder="Название, школа, класс…" value="${escapeHtml(LSS_STATE.spellCatalogQuery || "")}" style="width:100%; margin-bottom:10px;">
@@ -10702,12 +11776,8 @@ function findProfileSpellCard(profile, id) {
   return getSpellCardsExpanded(profile).find((card) => [card.id, card.catalog_id, card.external_id, card._id].map(String).includes(raw)) || null;
 }
 
-function addCatalogSpellToProfile(spellId, prepared = false) {
-  const indexes = getLssSpellCatalogIndexes();
-  const spell = indexes.byId.get(String(spellId)) || indexes.entries.find((entry) => String(entry.id) === String(spellId));
-  if (!spell || !LSS_STATE.profile) return false;
-  const profile = cloneData(LSS_STATE.profile);
-  const card = normalizeCatalogSpellForLss(spell, { prepared, sourceKind: "parsed-spell-catalog", confidence: "catalog-selected" });
+function appendCatalogSpell(profile,spell,prepared,sourceKind="parsed-spell-catalog") {
+  const card = normalizeCatalogSpellForLss(spell, { prepared, sourceKind, confidence: "catalog-selected" });
   profile.spellsMeta = profile.spellsMeta && typeof profile.spellsMeta === "object" ? profile.spellsMeta : {};
   const cards = getSpellCardsExpanded(profile).map((item) => ({ ...item }));
   const lookup = normalizeLssSpellLookup(card.name);
@@ -10719,6 +11789,14 @@ function addCatalogSpellToProfile(spellId, prepared = false) {
   profile.spellsMeta = { ...profile.spellsMeta, cards, bookExpanded: cards, preparedExpanded: cards.filter((item) => item.prepared || preparedIds.includes(String(item.catalog_id || item.id))), book, prepared: preparedIds };
   profile.spellCards = cards;
   profile.spellsExpanded = cards;
+}
+
+function addCatalogSpellToProfile(spellId, prepared = false) {
+  const indexes = getLssSpellCatalogIndexes();
+  const spell = indexes.byId.get(String(spellId)) || indexes.entries.find((entry) => String(entry.id) === String(spellId));
+  if (!spell || !LSS_STATE.profile) return false;
+  const profile = cloneData(LSS_STATE.profile);
+  appendCatalogSpell(profile,spell,prepared);
   setLssData(profile, { persistLocal: true, source: "manual" });
   return true;
 }
@@ -10730,9 +11808,18 @@ function toggleProfileSpellPrepared(spellId) {
   if (!card) return;
   profile.spellsMeta = profile.spellsMeta && typeof profile.spellsMeta === "object" ? profile.spellsMeta : {};
   const canonicalId = String(card.catalog_id || card.id || card.external_id || spellId);
-  const prepared = new Set((profile.spellsMeta.prepared || []).map(String));
-  const isPrepared = prepared.has(canonicalId) || Boolean(card.prepared);
-  if (isPrepared) prepared.delete(canonicalId); else prepared.add(canonicalId);
+  const prepared = new Set(getPreparedSpellIds(profile).map(String));
+  const aliases = [canonicalId, card.id, card.external_id].filter(Boolean).map(String);
+  const isPrepared = Boolean(card.prepared) || aliases.some(id => prepared.has(id));
+  // Keep the original export's existing lists in sync when it uses external IDs.
+  for (const root of [profile.spells, profile.__lssRoot?.spells, profile.externalSpells]) {
+    if (!Array.isArray(root?.prepared)) continue;
+    root.prepared = root.prepared.filter(id => !aliases.includes(String(id)));
+    if (!isPrepared) root.prepared.push(card.external_id || canonicalId);
+  }
+  if (isPrepared) aliases.forEach(id => prepared.delete(id));
+  else prepared.add(String(card.external_id || canonicalId));
+  if (Array.isArray(profile.preparedSpellIds)) profile.preparedSpellIds = [...prepared];
   const cards = getSpellCardsExpanded(profile).map((item) => {
     const itemId = String(item.catalog_id || item.id || item.external_id || "");
     return itemId === canonicalId ? { ...item, prepared: !isPrepared } : item;
@@ -10778,24 +11865,28 @@ function renderSpellCards(profile) {
     notes: card?.notes ?? importedNotes.get(String(card?.catalog_id || card?.id)) ?? card?.meta ?? "",
   }));
   const prepared = getPreparedSpellIds(profile).map(String);
-  const book = getBookSpellIds(profile).map(String);
-  const bridge = profile?.spellsMeta?.externalBridge || {};
-  const unresolvedCount = Array.isArray(bridge.unresolved_ids) ? bridge.unresolved_ids.length : 0;
-  const bridgeStatus = (bridge.external_count || bridge.hint_count)
-    ? `<div class="lss-rich-block" style="padding:9px 11px; margin-bottom:10px; border-style:dashed;">
-         <strong>Совместимость с оригинальным LSS:</strong> ${escapeHtml(String(bridge.resolved_count || 0))} карточек восстановлено.
-         <div class="muted" style="margin-top:5px;">Внешних ID: ${escapeHtml(String(bridge.external_count || 0))} • читаемых подсказок: ${escapeHtml(String(bridge.hint_count || 0))} • наш каталог: ${escapeHtml(String(bridge.catalog_count || getLssSpellCatalogIndexes().entries.length))}.</div>
-         ${unresolvedCount ? `<div class="muted" style="margin-top:5px;">Не сопоставлено ID: ${escapeHtml(String(unresolvedCount))}. Они сохранены, но не показываются как названия.</div>` : ""}
-       </div>`
-    : "";
-
+  const unresolvedCount = profile?.spellsMeta?.externalBridge?.unresolved_ids?.length || 0;
+  const previous = getSection("lssBookFilters")?.elements;
+  const levels = [...new Set(expanded.map(card => String(card.level ?? "")))]
+    .filter(level => /^[0-9]$/.test(level)).sort();
   const cardsBlock = expanded.length ? `
-    <div class="lss-spell-grid">
+    <form id="lssBookFilters" aria-label="Фильтры книги">
+      <select class="input" name="circle" aria-label="Круг заклинания">
+        <option value="">Все круги</option>
+        ${levels.map(level => `<option value="${level}" ${previous?.circle.value === level ? "selected" : ""}>${level === "0" ? "Заговоры" : level + "-й круг"}</option>`).join("")}
+      </select>
+      <label><input type="checkbox" name="prepared" ${previous?.prepared.checked ? "checked" : ""}> Подготовленные</label>
+      <label><input type="checkbox" name="focusOnly" ${previous?.focusOnly.checked ? "checked" : ""}> Концентрация</label>
+      <button class="btn btn-secondary" type="reset">Сбросить</button>
+    </form>
+    <p id="lssNoMatches" hidden>В книге нет заклинаний с такими параметрами.</p>
+    <div class="lss-spell-grid" id="lssBookCards">
       ${expanded.map((spell) => {
         const canonicalId = String(spell.catalogId || spell.id || spell.externalId);
-        const isPrepared = spell.prepared || prepared.includes(canonicalId) || (spell.externalId && prepared.includes(String(spell.externalId)));
+        const isPrepared = spell.prepared || [canonicalId, spell.id, spell.externalId].some(id => id && prepared.includes(String(id)));
         return `
-          <div class="lss-rich-block lss-spell-card">
+          <div class="lss-rich-block lss-spell-card" data-level="${escapeHtml(String(spell.level))}"
+               data-prepared="${isPrepared ? "1" : ""}" data-focus="${spell.concentration || /концентрац|concentration/i.test(spell.duration) ? "1" : ""}">
             <div class="flex-between" style="align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
               <h4 style="margin:0; overflow-wrap:anywhere;">${escapeHtml(String(spell.name))}</h4>
               ${isPrepared ? `<span class="quality-badge" style="padding:2px 7px; min-height:auto;">подготовлено</span>` : `<span class="meta-item" style="padding:2px 7px; min-height:auto;">в книге</span>`}
@@ -10803,33 +11894,26 @@ function renderSpellCards(profile) {
             <div class="inv-item-details" style="margin-bottom:8px; gap:6px;">
               ${spell.level !== "" ? `<span>${Number(spell.level) === 0 ? "Заговор" : `Круг: ${escapeHtml(String(spell.level))}`}</span>` : ""}
               ${spell.school ? `<span>${escapeHtml(String(spell.school))}</span>` : ""}
-              ${spell.time ? `<span>${escapeHtml(String(spell.time))}</span>` : ""}
+              ${spell.time ? `<span>${ruleText(String(spell.time), escapeHtml)}</span>` : ""}
               ${spell.range ? `<span>${escapeHtml(String(spell.range))}</span>` : ""}
-              ${spell.concentration && !/концентрац|concentration/i.test(spell.duration) ? `<span class="lss-focus-tag">Концентрация</span>` : ""}
-              ${spell.duration ? `<span>${escapeHtml(String(spell.duration))}</span>` : ""}
+              ${spell.concentration && !/концентрац|concentration/i.test(spell.duration) ? `<span class="lss-focus-tag">${ruleText("Концентрация", escapeHtml)}</span>` : ""}
+              ${spell.duration ? `<span>${ruleText(String(spell.duration), escapeHtml)}</span>` : ""}
             </div>
             ${spell.components ? `<div class="muted" style="margin-bottom:8px; font-size:12px;">${escapeHtml(String(spell.components))}</div>` : ""}
             ${spell.description ? renderCardDescription(spell.description, "Описание заклинания") : `<div class="muted">Нет описания.</div>`}
-            ${spell.notes ? `<div class="muted" style="margin-top:8px; font-size:11px;">${escapeHtml(String(spell.notes))}</div>` : ""}
+            ${spell.notes ? `<div class="muted" style="margin-top:8px; font-size:14px;">${escapeHtml(String(spell.notes))}</div>` : ""}
             <div style="display:flex; gap:7px; flex-wrap:wrap; margin-top:10px;">
               <button class="btn btn-secondary" type="button" data-lss-spell-toggle-prepared="${escapeHtml(canonicalId)}">${isPrepared ? "Снять подготовку" : "Подготовить"}</button>
               <button class="btn btn-secondary" type="button" data-lss-spell-remove="${escapeHtml(canonicalId)}">Удалить</button>
             </div>
           </div>`;
       }).join("")}
-    </div>` : `<div class="muted">Карточек пока нет. Ниже можно восстановить читаемые названия из оригинального листа или добавить заклинания из нашего parsed-каталога.</div>`;
+    </div>` : `<div class="muted">Книга пока пуста. Откройте каталог ниже, чтобы добавить заклинание.</div>`;
 
   return `
     <div class="cabinet-block" style="padding:12px;">
-      <div class="flex-between" style="align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-        <h4 style="margin:0;">Книга заклинаний</h4>
-        <div class="trader-meta" style="gap:6px;">
-          <span class="meta-item">Карточек: ${escapeHtml(String(expanded.length))}</span>
-          <span class="meta-item">Подготовлено: ${escapeHtml(String(prepared.length))}</span>
-          <span class="meta-item">В книге: ${escapeHtml(String(book.length))}</span>
-        </div>
-      </div>
-      ${bridgeStatus}
+      <h4 style="margin:0 0 10px;">${sheetIcon(LSS_TAB_DEFS.find(tab => tab.key === "spells").icon)} Книга заклинаний · ${expanded.length}</h4>
+      ${unresolvedCount ? `<p class="muted">Не удалось определить заклинания при импорте (${unresolvedCount}). Записи сохранены.</p>` : ""}
       ${cardsBlock}
     </div>
     ${renderParsedSpellCatalog(profile)}
@@ -10845,6 +11929,8 @@ export function renderLSS() {
 
   const profile = LSS_STATE.profile;
 
+  const expanded = Boolean(container.querySelector(".lss-compact-header[open]"));
+  const tabOffset = container.querySelector(".lss-ref-tabs")?.scrollLeft || 0;
   const previousSlot = container.querySelector(".gear-slot[aria-pressed=true]")?.dataset.gearSlot || "";
   container.innerHTML = `
     ${renderTopToolbar()}
@@ -10854,9 +11940,9 @@ export function renderLSS() {
     ${
       profile
         ? `
-          <div class="lss-root lss-ref-root">
+          <div class="lss-root lss-ref-root" ${LSS_STATE.editPanelOpen ? "hidden" : ""}>
             <div id="lssTabsSection">${renderLssTabs()}</div>
-            ${LSS_STATE.activeTab === "equipment" ? "" : `<div id="lssHeroSection">${renderHero(profile)}</div>`}
+            ${renderSheetHeader(profile, expanded)}
             <div id="lssActivePanel" class="lss-ref-active-panel">${renderActiveLssTab(profile)}</div>
           </div>
         `
@@ -10864,7 +11950,26 @@ export function renderLSS() {
     }
   `;
 
+  const tabs = container.querySelector(".lss-ref-tabs");
+  if (tabs && tabs.scrollWidth > tabs.clientWidth) {
+    tabs.scrollLeft = tabOffset;
+    const box = tabs.querySelector('[aria-current="page"]')?.getBoundingClientRect();
+    const rail = tabs.getBoundingClientRect();
+    if (box && box.left < rail.left) tabs.scrollLeft += box.left - rail.left - 4;
+    else if (box && box.right > rail.right) tabs.scrollLeft += box.right - rail.right + 4;
+  }
   bindLssActions(previousSlot);
+  bindClassPicker("quick");
+  bindCreationStats();
+  bindStart();
+  const languageRoot=getSection("lssLanguages");
+  if(languageRoot && !languageRoot.dataset.bound) {
+    languageRoot.dataset.bound="1";
+    for(const id of ["Class","Race","Subrace","Background"]) getSection("lssQuickCreate"+id).addEventListener("change",refreshLanguages);
+    refreshLanguages();
+    ensureLssItemCatalogLoaded().then(()=>{if(languageRoot.isConnected) creationLoadout()});
+  }
+  if (LSS_STATE.editPanelOpen) bindClassPicker("edit");
 }
 
 // ------------------------------------------------------------

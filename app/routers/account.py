@@ -720,6 +720,37 @@ def create_account_router(*, get_db, uploads_root: Path | None = None) -> APIRou
             **build_account_payload(db, current_user),
         }
 
+    @router.get("/characters/{character_id}/sheet")
+    def get_character_sheet(character_id: int, current_user: User = Depends(get_current_active_user),
+                            db: Session = Depends(get_db)):
+        hero = db.query(Character).filter_by(user_id=current_user.id, id=character_id).first()
+        if not hero:
+            raise HTTPException(404, "Персонаж не найден")
+        data = hero.data or {}
+        return {"character": {**serialize_character_brief(hero), "stats": hero.stats, "experience": hero.experience},
+                "sheet": data.get("lss") or data.get("lss_profile") or None}
+
+    @router.delete("/characters/{character_id}")
+    def delete_character(character_id: int, current_user: User = Depends(get_current_active_user),
+                         db: Session = Depends(get_db)):
+        owned = db.query(Character).filter_by(user_id=current_user.id)
+        hero = owned.filter_by(id=character_id).with_for_update().first()
+        if not hero:
+            raise HTTPException(404, "Персонаж не найден")
+        base = owned.order_by(Character.id).first()
+        if hero.id == base.id:
+            raise HTTPException(409, "Основной лист связан с инвентарём аккаунта. Его можно переименовать.")
+        if db.query(PartyMembership).filter_by(selected_character_id=hero.id).first():
+            raise HTTPException(409, "Сначала смените персонажа за игровым столом.")
+        if hero.inventory or hero.cart or hero.reserved:
+            raise HTTPException(409, "У персонажа остались вещи, корзина или бронь.")
+        if current_user.active_character_id == hero.id:
+            current_user.active_character_id = base.id
+            db.flush()
+        db.delete(hero)
+        db.commit()
+        return {"status": "ok", "active_character_id": current_user.active_character_id}
+
     @router.patch("/characters/{character_id}")
     def update_account_character(
         character_id: int,

@@ -8,7 +8,11 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import object_session
+from ..services import scene_objects
+from ..services.scene_images import image_path, read_png, save_image
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import or_, update
 from sqlalchemy.orm import Session, joinedload
@@ -45,6 +49,7 @@ class CreateTableRequest(BaseModel):
     notes: str | None = None
     trader_access_mode: str | None = "open"
     shared_battle: bool = False
+    scene_preset: Literal["river-fort", "blank"] = "river-fort"
 
 
 class JoinSharedTableRequest(BaseModel):
@@ -293,6 +298,10 @@ class GridDoor(BaseModel):
 
 
 class CombatGridState(BaseModel):
+    objects: list[scene_objects.SceneObject] = Field(default_factory=list, max_length=100)
+    merchants: dict[str, int] = Field(default_factory=dict, max_length=50)
+    starts: dict[str, CombatCell] = Field(default_factory=dict, max_length=250)
+    backdrop: Literal["river-fort"] | None = None
     doors: list[GridDoor] = Field(default_factory=list, max_length=100)
     traps: dict[str, RuneTrap] = Field(default_factory=dict, max_length=500)
     surfaces: dict[str, Literal["mud", "shallows", "water", "rapids"]] = Field(default_factory=dict, max_length=2000)
@@ -312,6 +321,32 @@ class CombatGridState(BaseModel):
     walls: list[CombatMapWall] | None = Field(default=None, max_length=200)
 
 
+def river_fort_grid():
+    # Coordinates in five-foot cells, measured against river-fort.png.
+    segments = [
+        # Gatehouse with north and south entrances
+        (3.5,.5,5.5,.5),(6.5,.5,8.5,.5),(3.5,.5,3.5,5.5),(8.5,.5,8.5,5.5),
+        (3.5,5.5,5.5,5.5),(6.5,5.5,8.5,5.5),
+        # Broken watchtower, entrance to the south
+        (26.5,1.5,29.5,1.5),(26.5,1.5,26.5,2.5),(29.5,1.5,29.5,2.5),
+        (25.5,2.5,26.5,2.5),(29.5,2.5,30.5,2.5),(25.5,2.5,25.5,5.5),
+        (30.5,2.5,30.5,5.5),(25.5,5.5,27.5,5.5),(28.5,5.5,30.5,5.5),
+        # Low ruins and large rocks
+        (7.5,11.5,10.5,11.5),(7.5,11.5,7.5,13.5),(23.5,7.5,26.5,7.5),
+        (22.5,12.5,22.5,13.5),(22.5,13.5,24.5,13.5),(24.5,13.5,24.5,14.5),
+    ]
+    for x,y in [(7,10),(13,11),(20,7),(22,11),(19,14),(12,2)]:
+        segments.extend([(x-.5,y-.5,x+.5,y-.5),(x-.5,y+.5,x+.5,y+.5),
+                         (x-.5,y-.5,x-.5,y+.5),(x+.5,y-.5,x+.5,y+.5)])
+    walls = [CombatMapWall(id=f"fort-{i}", x1=a*5,y1=b*5,x2=c*5,y2=d*5,
+                           height=12 if i<15 else 3, blocks_vision=i<15)
+             for i,(a,b,c,d) in enumerate(segments)]
+    river = {f"{x},{y}":"water" for x in range(15,18) for y in range(17) if y not in (4,12)}
+    return CombatGridState(backdrop="river-fort",width=160,height=80,grid_size_ft=5,
+        movement_rules="basic_grid",opportunity_attacks=True,vision_radius_ft=60,
+        surfaces=river,elevations={k:-5 for k in river},walls=walls).model_dump(exclude_none=True)
+
+
 class SharedActionCostRequest(BaseModel):
     expected_revision: int = Field(ge=0)
     cost: Literal["action", "bonus_action"] = "action"
@@ -322,7 +357,24 @@ class CombatStabilizeRequest(BaseModel):
     target_entry_id: str = Field(min_length=1, max_length=160)
 
 
+def invisible_ambush_targets(entries):
+    """Optional table rule. The GM confirms that no other warning was given."""
+    result = set()
+    for viewer in entries:
+        opponents = [row for row in entries if row["entry_type"] != viewer["entry_type"]]
+        if opponents and all(
+            "invisible" in (row.get("condition_keys") or [])
+            and viewer["entry_id"] not in ((row.get("scene_state") or {}).get("detected_by") or [])
+            and viewer["entry_id"] not in (row.get("stealth_spotted_by") or [])
+            for row in opponents
+        ):
+            result.add(viewer["entry_id"])
+    return result
+
+
 class CombatBootstrapRequest(BaseModel):
+    scene_preset: Literal["river-fort"] | None = None
+    auto_invisible_surprise: bool = False
     surprised_entry_ids: list[str] = Field(default_factory=list, max_length=100)
     roll_initiative: bool = False
 
@@ -364,6 +416,13 @@ class EquipmentSyncRequest(BaseModel):
     expected_revision: int = Field(ge=0)
     sheet_ac: int = Field(gt=0)
     free_hand: bool
+
+
+class ReactionPreference(BaseModel):
+    expected_revision: int = Field(ge=0)
+    entry_id: str = Field(min_length=1, max_length=160)
+    key: str = Field(min_length=1, max_length=200)
+    mode: Literal["auto", "ask", "off"]
 
 
 class CombatDefenseDecision(BaseModel):
@@ -585,6 +644,7 @@ class CombatEntryRuntimeUpdate(BaseModel):
 
 
 class UpdateCombatStateRequest(BaseModel):
+    scene_preset: Literal["river-fort"] | None = None
     active: bool | None = None
     round: int | None = Field(default=None, ge=1, le=999)
     turn_index: int | None = Field(default=None, ge=0, le=999)
@@ -793,6 +853,47 @@ def create_gm_router(*, get_db) -> APIRouter:
             "is_active": bool(user.is_active),
         }
 
+    sheet_sections = ("stats", "skills", "spells", "inventory", "equipment", "features", "story", "quests", "notes")
+
+    def sheet_access(member):
+        hidden = member.hidden_sections or {}
+        saved = hidden.get("player_access", {})
+        if not isinstance(saved, dict) or saved.get("character_id") != member.selected_character_id:
+            saved = {}
+        return {key: saved[key] if saved.get(key) in ("party", "gm") else "self" for key in sheet_sections}
+
+    def shared_mode(table):
+        return bool((((table.settings or {}).get("combat") or {}).get("scene_grid") or {}).get("opportunity_attacks"))
+
+    def shared_sections(member, viewer_id, manager):
+        root = get_character_lss_root(member.selected_character)
+        text = root.get("text") if isinstance(root.get("text"), dict) else {}
+        def plain(key):
+            return parse_rich_text_to_plain(root.get(key) or text.get(key))
+        def names(rows, field="name"):
+            return [str(unwrap_lss_value(row.get(field)) or "").strip() for row in rows
+                    if isinstance(row, dict) and row.get(field)] if isinstance(rows, list) else []
+        data = extract_character_sheet_payload(member.selected_character, member)
+        items = [r for r in (root.get("inventory") or []) if isinstance(r, dict)]
+        meta = root.get("spellsMeta") or {}
+        skills = root.get("skills") or {}
+        data.update({
+            "inventory": {"items": names([r for r in items if not r.get("equipped")]), "coins": data["inventory"]["coins"]},
+            "equipment": names([r for r in items if r.get("equipped") is True]),
+            "quests": plain("quests"),
+            "notes": [plain(f"notes-{n}") for n in range(1, 7) if plain(f"notes-{n}")],
+            "features": names(root.get("feats")) + ([plain("features")] if plain("features") else []),
+            "skills": [k for k, v in skills.items() if isinstance(v, dict) and v.get("isProf")] if isinstance(skills, dict) else [],
+        })
+        if isinstance(meta, dict):
+            cards = meta.get("cards") or meta.get("bookExpanded")
+            data["spells"]["names"] = names(cards, "ru_name") or names(cards)
+        for key in ("notes", "quests", "equipment", "features"):
+            data["story"].pop(key, None)
+        access = sheet_access(member)
+        return {k: data[k] for k, scope in access.items()
+                if member.user_id == viewer_id or scope == "party" or (manager and scope == "gm")}
+
     def serialize_membership(
         entry: PartyMembership,
         *,
@@ -807,6 +908,10 @@ def create_gm_router(*, get_db) -> APIRouter:
             for section, value in character_sheet.items()
             if section == "portrait_url" or section == "identity" or can_view_scope(visibility_matrix.get(section, "owner_only"), viewer_user_id=viewer_user_id, membership=entry, can_manage=can_manage)
         }
+        if shared_mode(entry.table):
+            # Private sections are fetched on demand, never cached in the table list.
+            visible_sheet = {key: value for key, value in visible_sheet.items()
+                             if key in ("identity", "portrait_url", "combat")}
         resolved_name, name_source, lss_name = resolve_character_name(entry.selected_character, entry)
         return {
             "id": entry.id,
@@ -817,14 +922,14 @@ def create_gm_router(*, get_db) -> APIRouter:
             "selected_character_name": resolved_name,
             "selected_character_name_source": name_source,
             "selected_character_lss_name": lss_name,
-            "notes": entry.notes or "",
-            "hidden_sections": entry.hidden_sections or {},
+            "notes": (entry.notes or "") if can_manage else "",
+            "hidden_sections": (entry.hidden_sections or {}) if can_manage else {},
             "visibility_matrix": visibility_matrix,
             "character_sheet": visible_sheet,
             "status": entry.status,
             "joined_at": entry.joined_at.isoformat() if entry.joined_at else now_iso(),
             "nickname": user.nickname if user else "",
-            "email": user.email if user else "",
+            "email": user.email if user and (can_manage or entry.user_id == viewer_user_id) else "",
             "display_name": user.display_name if user else "",
         }
 
@@ -1755,6 +1860,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             or (f"member:{membership_id}" if membership_id > 0 else f"enemy:{index + 1}")
         ).strip()
         return {
+            "reaction_modes": dict(row.get("reaction_modes") or {}),
             "entry_id": entry_id,
             "entry_type": entry_type,
             "size": normalize_combat_size(row.get("size")),
@@ -1860,6 +1966,29 @@ def create_gm_router(*, get_db) -> APIRouter:
                 if coerce_int(row.get("membership_id"), 0) == int(membership_id):
                     return row
         return None
+
+    def merchant_allowed(table, trader_id):
+        return table.trader_access_mode != "restricted" or any(
+            row.trader_id == trader_id and row.is_enabled for row in table.trader_accesses)
+
+    def visible_merchants(table, grid, viewer, manage, active):
+        locations = grid.get("merchants") or {}
+        db = object_session(table)
+        if not locations or not db or not manage and (not active or not viewer):
+            return []
+        rows = db.query(Trader.id,Trader.name,Trader.type).filter(Trader.id.in_(locations.values()))
+        names = {row.id:row for row in rows}
+        result = []
+        for key, tid in locations.items():
+            trader = names.get(tid)
+            if not trader or not manage and not merchant_allowed(table,tid):
+                continue
+            x,y = map(int,key.split(","))
+            step = grid["grid_size_ft"]
+            point = dict(x=x*step,y=y*step,z=grid.get("elevations",{}).get(key,0))
+            if manage or point_is_visible(grid,viewer,point):
+                result.append(dict(cell=[x,y],id=tid,name=trader.name,type=trader.type))
+        return result
 
     def serialize_combat(entry: PartyTable, *, viewer_user_id: int, can_manage: bool) -> dict[str, Any]:
         settings = entry.settings if isinstance(entry.settings, dict) else {}
@@ -2024,13 +2153,27 @@ def create_gm_router(*, get_db) -> APIRouter:
                         preview["conscious"] = row["hp_current"] > 0 and "unconscious" not in row["condition_keys"]
                     preview["dead"] = is_dead_for_healing(row)
                 normalized["attack_preview"] = preview
+            normalized.pop("reaction_modes", None)
+            if raw.get("active") and (
+                (can_manage and row["entry_type"] == "enemy") or row is viewer
+            ):
+                normalized["reaction_options"] = reaction_options(row, grid)
             hydrated_entries.append(normalized)
-        logs = [
-            normalize_combat_log_entry(item, index)
-            for index, item in enumerate(raw.get("log") if isinstance(raw.get("log"), list) else [])
-            if can_manage
-            or normalize_visibility_scope((item if isinstance(item, dict) else {}).get("visibility")) != "gm_only"
-        ][-80:]
+        logs = []
+        if not shared_player_view:
+            raw_log = raw.get("log")
+            for index, item in enumerate(raw_log if isinstance(raw_log, list) else []):
+                if not isinstance(item, dict):
+                    continue
+                event = normalize_combat_log_entry(item, index)
+                if not can_manage:
+                    scope = str(item.get("visibility") or "").strip().lower()
+                    author = membership_map.get(event["membership_id"])
+                    own = author and author.user_id == viewer_user_id and author.status == "active"
+                    if scope not in {"public", "revealed"} and not (scope == "owner_only" and own):
+                        continue
+                logs.append(event)
+        logs = logs[-80:]
         return {
             "active": bool(raw.get("active", False)),
             "round": max(1, coerce_int(raw.get("round"), 1)),
@@ -2061,7 +2204,10 @@ def create_gm_router(*, get_db) -> APIRouter:
                 if entries and raw.get("active") and (can_manage or entries[active_index] is viewer) else [],
             "disarm_options": list(known_traps(grid, entries[active_index], adjacent=True))
                 if entries and raw.get("active") and (can_manage or entries[active_index] is viewer) else [],
+            "map_image": raw.get("map_image") if can_manage or raw.get("active") else None,
+            "map_merchants": visible_merchants(entry,grid,viewer,can_manage,raw.get("active")),
             "scene_grid": raw.get("scene_grid") if can_manage or not raw.get("scene_grid") else {
+                **visible_movement_limits(grid, viewer),
                 "elevations": visible_grid_layer(grid, viewer),
                 "doors": visible_doors(grid, viewer),
                 "traps": known_traps(grid, viewer),
@@ -2070,7 +2216,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                     point_is_visible(grid, viewer, {"x": x * grid["grid_size_ft"], "y": y * grid["grid_size_ft"]})
                     for x, y in (edge["a"], edge["b"]))],
                 **{key: value for key, value in raw["scene_grid"].items()
-                if key in {"width", "height", "grid_size_ft", "movement_rules", "opportunity_attacks", "vision_radius_ft", "ambient_light"}}
+                if key in {"backdrop", "width", "height", "grid_size_ft", "movement_rules", "opportunity_attacks", "vision_radius_ft", "ambient_light"}}
             },
             "revision": max(0, coerce_int(raw.get("revision"), 0)),
             "movement_reaction": None if raw.get("pending_defense") else serialize_movement_reaction(raw, entry, viewer_user_id, can_manage),
@@ -2098,7 +2244,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 for index, item in enumerate(entries[active_index]["attacks"] if entries and (can_manage or entries[active_index] is viewer) else [])
                 if (attack := normalize_basic_attack(item))
             ] if grid.get("opportunity_attacks") else [],
-            "log": [] if shared_player_view else logs,
+            "log": logs,
             "updated_at": str(raw.get("updated_at") or entry.updated_at.isoformat() if entry.updated_at else now_iso()),
             "members_count": members_count,
         }
@@ -2128,6 +2274,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         if pending_defense and not allow_pending_defense:
             raise HTTPException(status_code=409, detail="Сначала заверши выбор защитной реакции")
         combat = {
+            "map_image": raw.get("map_image"),
             "enemy_loot": raw.get("enemy_loot", {}),
             "zones": raw.get("zones",[]),
             "chests": raw.get("chests", {}),
@@ -2602,7 +2749,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             notes=str(payload.notes or "").strip(),
             trader_access_mode=normalize_access_mode(payload.trader_access_mode),
             status="active",
-            settings={"combat": {"scene_grid": {
+            settings={"combat": {"scene_grid": river_fort_grid() if payload.scene_preset == "river-fort" else {
                 "width": 40, "height": 30, "grid_size_ft": 5,
                 "movement_rules": "basic_grid", "opportunity_attacks": True,
             }}} if payload.shared_battle else {},
@@ -2739,6 +2886,42 @@ def create_gm_router(*, get_db) -> APIRouter:
             "table": serialize_table(table, viewer_user_id=current_user.id, can_manage=True),
         }
 
+    @router.get("/gm/tables/{table_id}/sheets")
+    def party_sheets(table_id: int, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+        table = require_table_membership_access(db, table_id, current_user)
+        if not shared_mode(table):
+            raise HTTPException(404, "Нужен общий стол")
+        manager = can_manage_combat(table, current_user)
+        if not manager and not any(m.user_id == current_user.id and m.status == "active" for m in table.memberships):
+            raise HTTPException(403, "Требуется участие в общем столе")
+        heroes = db.query(Character).filter_by(user_id=current_user.id).order_by(Character.id).all()
+        choices = [{"id": hero.id, "name": resolve_character_name(hero)[0], "level": hero.level} for hero in heroes]
+        return {"heroes": choices, "members": [
+            {"id": m.id, "name": resolve_character_name(m.selected_character, m)[0],
+             "sections": shared_sections(m, current_user.id, manager),
+             **({"access": sheet_access(m), "character_id": m.selected_character_id}
+                if m.user_id == current_user.id else {})}
+            for m in table.memberships if m.status == "active" and m.selected_character_id
+        ]}
+
+    @router.patch("/gm/tables/{table_id}/sheets/me")
+    def share_sheet(table_id: int, payload: dict, current_user: User = Depends(get_current_active_user),
+                    db: Session = Depends(get_db)):
+        table = require_table_membership_access(db, table_id, current_user)
+        member = get_membership_for_user(table, current_user.id)
+        if not shared_mode(table) or not member or member.status != "active":
+            raise HTTPException(403, "Требуется участие в общем столе")
+        if not member.selected_character_id or payload.get("character_id") != member.selected_character_id:
+            raise HTTPException(409, "Персонаж изменился. Откройте настройки заново.")
+        scopes = payload.get("access")
+        if not isinstance(scopes, dict) or set(scopes) != set(sheet_sections) or any(
+                v not in ("self", "gm", "party") for v in scopes.values()):
+            raise HTTPException(422, "Проверьте разделы и права доступа")
+        member.hidden_sections = {**(member.hidden_sections or {}), "player_access": {
+            "character_id": member.selected_character_id, **scopes}}
+        db.commit()
+        return {"status": "ok"}
+
     @router.patch("/gm/tables/{table_id}/members/{membership_id}")
     def update_member(
         table_id: int,
@@ -2767,6 +2950,11 @@ def create_gm_router(*, get_db) -> APIRouter:
                 raise HTTPException(status_code=403, detail="Игрок не может менять visibility preset")
             membership.visibility_preset = normalize_visibility(payload.visibility_preset)
         if payload.selected_character_id is not None:
+            if shared_mode(table) and payload.selected_character_id != membership.selected_character_id:
+                if not is_self or membership.status != "active":
+                    raise HTTPException(403, "Героя выбирает его владелец")
+                if (table.settings.get("combat") or {}).get("active"):
+                    raise HTTPException(409, "Сменить героя можно после боя")
             character = (
                 db.query(Character)
                 .filter(
@@ -2777,6 +2965,8 @@ def create_gm_router(*, get_db) -> APIRouter:
             )
             if not character:
                 raise HTTPException(status_code=404, detail="Персонаж участника не найден")
+            if membership.selected_character_id != character.id:
+                membership.hidden_sections = {k: v for k, v in (membership.hidden_sections or {}).items() if k != "player_access"}
             membership.selected_character_id = character.id
             membership.selected_character_name = resolve_character_name(character)[0]
         if payload.selected_character_name is not None:
@@ -2788,10 +2978,11 @@ def create_gm_router(*, get_db) -> APIRouter:
         if payload.hidden_sections is not None:
             if not can_manage:
                 raise HTTPException(status_code=403, detail="Игрок не может менять visibility matrix")
-            membership.hidden_sections = sanitize_hidden_sections(
-                payload.hidden_sections,
-                membership.visibility_preset,
-            )
+            hidden = sanitize_hidden_sections(payload.hidden_sections, membership.visibility_preset)
+            hidden.pop("player_access", None)
+            if "player_access" in (membership.hidden_sections or {}):
+                hidden["player_access"] = membership.hidden_sections["player_access"]
+            membership.hidden_sections = hidden
 
         db.add(membership)
         db.commit()
@@ -2945,6 +3136,15 @@ def create_gm_router(*, get_db) -> APIRouter:
             "table": serialize_table(table, viewer_user_id=current_user.id, can_manage=True),
         }
 
+    def prepare_fort(combat):
+        old = combat["scene_grid"] or {}
+        if (not old.get("opportunity_attacks") or combat["active"] or old.get("backdrop")
+                or combat.get("chests") or combat.get("ground_items") or combat.get("zones") or old.get("starts") or old.get("objects") or old.get("merchants") or combat.get("map_image")
+                or any(old.get(k) for k in ("doors","traps","surfaces","elevations","climbs","walls",
+                                             "blocked_edges","difficult_cells","lights","light_zones"))):
+            raise HTTPException(status_code=409,detail="Переправа доступна только на пустой карте до начала боя.")
+        combat["scene_grid"] = river_fort_grid()
+
     @router.post("/gm/tables/{table_id}/combat/bootstrap")
     def bootstrap_combat(
         table_id: int,
@@ -3047,25 +3247,45 @@ def create_gm_router(*, get_db) -> APIRouter:
             enemies = [entry for entry in combat["entries"] if entry["entry_type"] == "enemy"]
             prepared = [*entries, *enemies]
             surprised = set(payload.surprised_entry_ids) if payload else set()
+            if payload and payload.auto_invisible_surprise:
+                surprised.update(invisible_ambush_targets(prepared))
             if surprised - {entry["entry_id"] for entry in prepared}:
                 raise HTTPException(status_code=422, detail="Выбранный участник не входит в этот бой")
+            if payload and payload.scene_preset == "river-fort":
+                prepare_fort(combat)
             grid = combat["scene_grid"]
             step = grid["grid_size_ft"]
             columns, rows = int(grid["width"] // step), int(grid["height"] // step)
             reserved = set()
-            for entry in prepared:
+            starts = grid.pop("starts", {})
+            # Reserve explicit positions before placing the rest, preserving initiative order.
+            for entry in sorted(prepared, key=lambda e: e["entry_id"] not in starts):
                 side = combat_footprint(entry)
-                for x in range(1, columns - side + 2):
-                    for y in range(1, rows - side + 2):
+                xs = range(1, columns - side + 2)
+                ys = range(1, rows - side + 2)
+                if grid.get("backdrop") == "river-fort":
+                    home = 19 if entry["entry_type"] == "enemy" else 13
+                    xs = sorted(xs, key=lambda x: abs(x-home))
+                    ys = sorted(ys, key=lambda y: abs(y-4))
+                chosen = starts.get(entry["entry_id"])
+                if chosen is not None:
+                    xs, ys = [chosen[0]], [chosen[1]]
+                for x in xs:
+                    for y in ys:
+                        if chosen is None and grid.get("backdrop") == "river-fort" and (abs(y-4)>2 or x<10 or x+side>23 or
+                                (x<18 and x+side>15) or (x<=12<x+side and y==2)):
+                            continue
                         cells = {(x + dx, y + dy) for dx in range(side) for dy in range(side)}
                         origin = {"x": x * step, "y": y * step}
-                        if not cells & reserved and not footprint_path_blocked(grid, entry, origin, origin["x"], origin["y"], [(x, y)]):
+                        if footprint_fits_map(grid,entry,origin["x"],origin["y"]) and not cells & reserved and not footprint_path_blocked(grid, entry, origin, origin["x"], origin["y"], [(x, y)]):
                             reserved.update(cells)
                             break
                     else:
                         continue
                     break
                 else:
+                    if chosen is not None:
+                        raise HTTPException(status_code=422, detail=f"Проверьте стартовую клетку участника {entry['name']}")
                     raise HTTPException(status_code=422, detail="На карте не хватает свободных клеток для боевого состава")
                 hp_bonus = active_hp_max_bonus(entry)
                 if hp_bonus:
@@ -3108,7 +3328,9 @@ def create_gm_router(*, get_db) -> APIRouter:
                                            "movement_remaining": speed}
             entries = prepared
             combat["round"] = 1
-            combat["zones"] = []
+            combat["zones"] = [zone for zone in combat["zones"] if zone.get("prepared_rounds")]
+            for zone in combat["zones"]:
+                zone["expires"] = [1 + zone.pop("prepared_rounds"), 0]
             combat["turn_index"] = 0
 
         entries.sort(key=lambda row: (-coerce_int(row.get("initiative"), 0), row.get("name", "")))
@@ -3352,6 +3574,8 @@ def create_gm_router(*, get_db) -> APIRouter:
         return False
 
     def grid_path_blocked(grid: dict, origin: dict, x: float, y: float, nodes: list[tuple]) -> bool:
+        if scene_objects.obstructed(grid,nodes):
+            return True
         blocked_edges = {frozenset(map(tuple, edge)) for edge in grid.get("blocked_edges", [])}
         return any(frozenset((a, b)) in blocked_edges for a, b in zip(nodes, nodes[1:])) or any(
             server_grid_wall_blocks(wall, origin, x, y) for wall in effective_walls(grid)
@@ -3448,6 +3672,54 @@ def create_gm_router(*, get_db) -> APIRouter:
                           actor_name=mover["name"], damage=damage, visibility="gm_only",
                           text=f"{mover['name']}: падение с {drop:g} фт., урон {damage}")
 
+    def visible_movement_limits(grid, viewer):
+        if not viewer or not viewer.get("scene_state"):
+            return {}
+        size = grid["grid_size_ft"]
+        seen = {}
+        def visible(cell):
+            if cell not in seen:
+                seen[cell] = point_is_visible(grid, viewer, {"x":cell[0]*size, "y":cell[1]*size})
+            return seen[cell]
+        edges = {tuple(sorted((tuple(a),tuple(b)))) for a,b in grid.get("blocked_edges") or []
+                 if visible(tuple(a)) and visible(tuple(b))}
+        # Project only a blocked crossing at a visible wall face, never the whole wall.
+        for wall in grid.get("walls") or []:
+            if not wall["blocks_movement"]:
+                continue
+            vertical = wall["x1"] == wall["x2"]
+            axis, along = ("x","y") if vertical else ("y","x")
+            cut = wall[axis+"1"]/size
+            if cut.is_integer() or wall[axis+"1"] != wall[axis+"2"]:
+                continue
+            low,high = sorted((wall[along+"1"],wall[along+"2"]))
+            center = viewer["scene_state"][along]
+            radius = grid.get("vision_radius_ft") or 30
+            start = math.ceil(max(low,center-radius,0)/size)
+            stop = min(start+600, math.floor(min(high,center+radius)/size))
+            for n in range(start,stop+1):
+                a,b = (math.floor(cut),n),(math.ceil(cut),n)
+                if not vertical:
+                    a,b = a[::-1],b[::-1]
+                for near in (a,b):
+                    if not visible(near):
+                        continue
+                    face = {along:n*size, axis:wall[axis+"1"]*.999 + near[0 if vertical else 1]*size*.001}
+                    if point_is_visible(grid,viewer,face):
+                        edges.add((a,b))
+                        break
+        # Reveal only the visible tiles of a partially explored object.
+        objects = []
+        for obj in grid.get("objects",[]):
+            footprint = list(scene_objects.cells(obj))
+            exposed = [cell for cell in footprint if visible(cell)]
+            if len(exposed) == len(footprint):
+                objects.append(obj)
+            else:
+                objects.extend(dict(obj,x=x,y=y,width=1,depth=1) for x,y in exposed)
+        return {"objects":objects, "blocked_edges": sorted(edges),
+                "difficult_cells": [cell for cell in grid.get("difficult_cells") or [] if visible(tuple(cell))]}
+
     def visible_grid_layer(grid, viewer, layer="elevations"):
         result = {}
         if viewer and grid.get(layer):
@@ -3473,7 +3745,7 @@ def create_gm_router(*, get_db) -> APIRouter:
 
     def serialize_movement_reaction(combat: dict, table: PartyTable, user_id: int, can_manage: bool) -> dict | None:
         pending = combat.get("movement_reaction")
-        if not pending:
+        if not pending or not pending.get("candidates"):
             return None
         owner = find_combat_entry(combat, entry_id=pending["candidates"][0]["entry_id"])
         mover = find_combat_entry(combat, entry_id=pending["mover_entry_id"])
@@ -3609,7 +3881,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         table = require_table_gm_access(db,table_id,current_user)
         _,combat = mutate_combat_state(db,table,expected_revision=payload.expected_revision,preserve_flurry=True)
         grid = combat["scene_grid"] or {}
-        if not combat["active"] or not grid.get("opportunity_attacks"):
+        if not grid.get("opportunity_attacks"):
             raise HTTPException(status_code=422,detail="Нужен общий бой")
         x,y = payload.cell
         step = grid["grid_size_ft"]
@@ -3625,6 +3897,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             if existing or len(zones)>=50:
                 raise HTTPException(status_code=422,detail="Выбери свободный центр зоны")
             zones.append(dict(cell=payload.cell,kind=payload.kind,radius=payload.radius,affected=[],
+                              prepared_rounds=payload.rounds if not combat["active"] else None,
                               expires=[combat["round"]+payload.rounds,combat["turn_index"]]))
         flag_modified(table,"settings")
         db.commit()
@@ -3680,7 +3953,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                     continue
                 if ground_level(grid, x, y) >= origin["z"] + 5 + (point["z"] - origin["z"]) * t:
                     return False
-        if any(wall_crosses_sight(wall, origin, point) for wall in effective_walls(grid)):
+        if scene_objects.obscured(grid,origin,point) or any(wall_crosses_sight(wall, origin, point) for wall in effective_walls(grid)):
             return False
         light = light_at(grid, point)
         return light in {"bright", "dim"} or (
@@ -3723,7 +3996,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             return light
         for source in grid.get("lights") or []:
             distance = math.hypot(point["x"] - source["x"], point["y"] - source["y"])
-            if distance > source["dim_ft"] or any(
+            if distance > source["dim_ft"] or scene_objects.obscured(grid,source,point) or any(
                     wall_crosses_sight(wall, source, point) for wall in effective_walls(grid)):
                 continue
             if distance <= source["bright_ft"]:
@@ -3764,13 +4037,20 @@ def create_gm_router(*, get_db) -> APIRouter:
         if manual == "full":
             return None
         walls = effective_walls(grid)
-        clear = [point for point in points if not any(
-            wall_crosses_sight(wall, origin, point, flag="blocks_movement") for wall in walls)]
+        clear = []
+        grades = []
+        for point in points:
+            if any(wall_crosses_sight(wall, origin, point, flag="blocks_movement") for wall in walls):
+                continue
+            grade = scene_objects.cover_grade(grid, origin, point)
+            if grade is not None:
+                grades.append(grade)
+                clear.append(point)
         if not clear:
             return None
         # Grid approximation: physical barriers count, darkness alone does not.
         bonus = 5 if 4 * len(clear) <= len(points) else 2 if 2 * len(clear) <= len(points) else 0
-        return max(bonus, {"half": 2, "three_quarters": 5}.get(manual, 0)), clear
+        return max(bonus, min(grades), {"half": 2, "three_quarters": 5}.get(manual, 0)), clear
 
     def direct_line(grid, actor, target):
         points = list(occupied_points(grid, target))
@@ -4566,6 +4846,41 @@ def create_gm_router(*, get_db) -> APIRouter:
     def can_move_while_turned(origin: dict, point: dict, sources: list[dict]) -> bool:
         return all(combat_distance(point, source) > combat_distance(origin, source) for source in sources)
 
+    def reaction_mode(entry, key):
+        default = "auto" if key == "opportunity" else "ask"
+        return entry.get("reaction_modes", {}).get(key, default)
+
+    def reaction_spell_key(spell):
+        return f"spell:{spell.mode}:{spell.level}:{spell.name}"
+
+    def reaction_options(entry, grid):
+        choices = {"opportunity": "Атака по возможности"} if grid.get("opportunity_attacks") else {}
+        for row in entry["spells"]:
+            if row.get("cost") != "reaction":
+                continue
+            selected = normalize_basic_spell(row)
+            if selected and selected[0].mode in ("counter", "effect"):
+                choices[reaction_spell_key(selected[0])] = selected[0].name
+        for rule in entry["class_actions"]:
+            if rule.get("effect") in ("reduce_attack_damage", "damage_reaction"):
+                choices["class:" + rule["id"]] = rule["name"]
+        return [{"key": k, "name": label, "mode": reaction_mode(entry, k)} for k,label in choices.items()]
+
+    @router.post("/gm/tables/{table_id}/combat/reaction-mode")
+    def set_reaction_mode(table_id: int, payload: ReactionPreference,
+                          current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+        table = require_table_membership_access(db, table_id, current_user)
+        manage = can_manage_combat(table, current_user)
+        _, combat = mutate_combat_state(db, table, expected_revision=payload.expected_revision, preserve_flurry=True)
+        row = find_combat_entry(combat, entry_id=payload.entry_id)
+        if not row or not ((manage and row["entry_type"] == "enemy") or user_controls_combatant(table,current_user.id,row)):
+            raise HTTPException(status_code=403, detail="Можно настроить только свои реакции")
+        if not combat["active"] or payload.key not in {item["key"] for item in reaction_options(row, combat["scene_grid"])}:
+            raise HTTPException(status_code=422, detail="Реакция недоступна")
+        row["reaction_modes"][payload.key] = payload.mode
+        db.commit()
+        return serialize_combat(table, viewer_user_id=current_user.id, can_manage=manage)
+
     def simple_opportunity_attacks(combat: dict, mover: dict, x: float, y: float) -> list[dict]:
         grid = combat["scene_grid"]
         origin = mover["scene_state"]
@@ -4575,7 +4890,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         for owner in combat["entries"]:
             position = owner["scene_state"]
             resources = owner["turn_resources"]
-            if (owner["entry_type"] == mover["entry_type"] or owner["hp_current"] <= 0
+            if (reaction_mode(owner,"opportunity") == "off" or owner["entry_type"] == mover["entry_type"] or owner["hp_current"] <= 0
                 or not position or position["z"] != origin["z"] or not resources
                 or not resources.get("reaction_available", True)
                 or "surprised" in owner["condition_keys"]
@@ -4912,6 +5227,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             raise HTTPException(status_code=422, detail="Выбери только рукопашные или только дальнобойные атаки")
         resources.update(action_available=False, flurry_ready=True)
         continue_attack_sequence(combat, actor, sequence, [])
+        settle_reactions(table,combat)
         db.commit()
         return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
 
@@ -5134,7 +5450,12 @@ def create_gm_router(*, get_db) -> APIRouter:
             spell, _ = normalized
             matches_trigger = spell.blocks_projectile_tag == projectile_tag if projectile_tag else bool(spell.ac_bonus)
             if spell.cost == "reaction" and spell.mode == "effect" and matches_trigger and spell.level:
-                if slot_options(target,spell):
+                mode = reaction_mode(target, reaction_spell_key(spell))
+                if mode == "auto" and roll and spell.ac_bonus:
+                    natural = min(roll["rolls"]) if roll["roll_mode"] == "disadvantage" else max(roll["rolls"])
+                    if attack_hits(target, roll["total"] - spell.ac_bonus, natural, roll["cover_bonus"]):
+                        continue
+                if mode != "off" and slot_options(target,spell):
                     combat["pending_defense"] = {"actor_id": actor["entry_id"], "target_id": target["entry_id"],
                                                  "spell": spell.model_dump(), "roll": roll, **context}
                     return True
@@ -5147,7 +5468,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 or "surprised" in combat_conditions(target) or reactions_blocked(target)):
             return False
         rule = next((row for row in target["class_actions"] if row.get("effect") == "reduce_attack_damage"
-                     and row.get("attack_kind") == "ranged_weapon" and row.get("reduction_dice")), None)
+                     and reaction_mode(target,"class:"+row["id"]) != "off" and row.get("attack_kind") == "ranged_weapon" and row.get("reduction_dice")), None)
         if not rule:
             return False
         combat["pending_defense"] = {"kind": "attack_reduction", "actor_id": actor["entry_id"],
@@ -5168,7 +5489,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 continue
             distance = line[0]
             rule = next((row for row in target["class_actions"] if row.get("effect") == "damage_reaction"
-                         and row["remaining"] > 0 and distance <= row["range_ft"] and normalize_damage_dice(row["damage_dice"])), None)
+                         and reaction_mode(target,"class:"+row["id"]) != "off" and row["remaining"] > 0 and distance <= row["range_ft"] and normalize_damage_dice(row["damage_dice"])), None)
             if rule:
                 combat["pending_defense"] = {"kind": "damage_reaction", "actor_id": source["entry_id"], "target_id": target["entry_id"],
                                              "rule_id": rule["id"], "name": rule["name"],
@@ -5306,7 +5627,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 if raw.get("mode")!="counter":
                     continue
                 selected = normalize_basic_spell(raw)
-                if not selected or not reaction_slots(reactor,selected[0],reserve):
+                if not selected or reaction_mode(reactor,reaction_spell_key(selected[0])) == "off" or not reaction_slots(reactor,selected[0],reserve):
                     continue
                 line = direct_line(grid,reactor,actor)
                 if not line or line[0]>min(60,selected[0].range_ft) or not clearly_sees_combatant(grid,reactor,actor):
@@ -5387,26 +5708,56 @@ def create_gm_router(*, get_db) -> APIRouter:
         target = find_combat_entry(combat, entry_id=pending["target_id"])
         if not (can_manage or user_controls_combatant(table, current_user.id, target)):
             raise HTTPException(status_code=403, detail="Этим участником управляет другой пользователь")
+        apply_defense_decision(table,combat,pending,actor,target,payload)
+        settle_reactions(table,combat)
+        db.commit()
+        return serialize_combat(table,viewer_user_id=current_user.id,can_manage=can_manage)
+
+    def settle_reactions(table, combat):
+        # A counterspell or a second attack can immediately offer another reaction.
+        while pending := combat.get("pending_defense"):
+            kind = pending.get("kind")
+            if kind in ("maneuver_contest", "projectile_return"):
+                return
+            target = find_combat_entry(combat,entry_id=pending["target_id"])
+            actor = find_combat_entry(combat,entry_id=pending["actor_id"])
+            level = None
+            if kind in ("attack_reduction","damage_reaction"):
+                key = "class:" + (pending["rule"]["id"] if kind == "attack_reduction" else pending["rule_id"])
+            elif "spell" in pending:
+                spell = CombatSimpleSpell.model_validate(pending["spell"])
+                key = reaction_spell_key(spell)
+                slots = reaction_slots(target,spell,pending.get("reserve"))
+                if not slots:
+                    return
+                level = min(slot["level"] for slot in slots)
+            else:
+                return
+            if reaction_mode(target,key) != "auto":
+                return
+            decision = CombatDefenseDecision(expected_revision=combat["revision"], use_reaction=True, slot_level=level)
+            apply_defense_decision(table,combat,pending,actor,target,decision)
+            if combat.get("pending_defense") is pending:
+                raise HTTPException(status_code=409,detail="Реакция не завершена")
+
+    def apply_defense_decision(table,combat,pending,actor,target,payload):
         if pending.get("kind")=="counter":
             combat["pending_defense"]=None
             resolve_counter_chain(table,combat,pending,target,payload)
             flag_modified(table,"settings")
-            db.commit()
-            return serialize_combat(table,viewer_user_id=current_user.id,can_manage=can_manage)
+            return
         if pending.get("kind") == "maneuver_contest":
             if not payload.contest_skill or payload.target_entry_id:
                 raise HTTPException(status_code=422, detail="Выбери Атлетику или Акробатику")
             outcome = resolve_maneuver(combat, actor, target, pending["maneuver"], payload.contest_skill)
             combat["pending_defense"] = None
             continue_attack_sequence(combat, actor, pending["remaining"], [*pending["outcomes"], outcome])
-            db.commit()
-            return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
+            return
         if payload.contest_skill:
             raise HTTPException(status_code=422, detail="Для этой реакции навык не выбирается")
         if pending.get("kind") == "damage_reaction":
             resolve_damage_reaction(combat, pending, actor, target, payload.use_reaction)
-            db.commit()
-            return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
+            return
         if pending.get("kind") != "projectile_return" and payload.target_entry_id is not None:
             raise HTTPException(status_code=422, detail="Эта реакция не принимает цель")
         if pending.get("kind") == "projectile_return":
@@ -5434,8 +5785,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                     finish_projectile_return(combat, pending, target, recipient, attack, roll)
             else:
                 resume_caught_projectile(combat, pending, actor, target)
-            db.commit()
-            return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
+            return
         if pending.get("kind") == "attack_reduction":
             rule = pending["rule"]
             reduction = 0
@@ -5458,8 +5808,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                     resume_caught_projectile(combat, pending, actor, target)
             else:
                 resume_caught_projectile(combat, pending, actor, target)
-            db.commit()
-            return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
+            return
         roll = dict(pending["roll"]) if pending["roll"] is not None else None
         if payload.use_reaction:
             spell = spend_reaction_spell(combat,target,pending,payload.slot_level)
@@ -5483,14 +5832,13 @@ def create_gm_router(*, get_db) -> APIRouter:
             outcome = apply_basic_attack(combat, actor, pending["attack"], target, weapon_attack=False, roll=roll)
             finish_shared_cast(combat, actor, casting, [(target, 0, 0)], target, outcome)
         elif "opportunity" in pending:
-            finish_opportunity_attack(combat, actor, target, pending["attack"], roll)
+            if not finish_opportunity_attack(combat, actor, target, pending["attack"], roll):
+                advance_movement_reaction(combat, combat["movement_reaction"], target)
         else:
             item, remaining, outcomes = pending["item"], pending["remaining"], pending["outcomes"]
             if (not queue_attack_reduction(combat, actor, target, roll, item, remaining, outcomes)
                     and not offer_smite(combat, actor, item, roll, remaining, outcomes)):
                 finish_weapon_with_reaction(combat, actor, item, target, roll, remaining, outcomes)
-        db.commit()
-        return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
 
     def public_smite_choice(combat: dict, viewer: dict | None, can_manage: bool) -> dict | None:
         pending = combat.get("pending_smite")
@@ -5530,6 +5878,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         combat["pending_smite"] = None
         finish_weapon_with_reaction(combat, actor, pending["item"], target, pending["roll"],
                                     pending["remaining"], pending["outcomes"], dice)
+        settle_reactions(table,combat)
         db.commit()
         return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
 
@@ -5591,6 +5940,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         actor = shared_action_actor(combat, table, current_user, can_manage, cost=None)
         resolve_cast(table,combat,actor,payload,can_manage,[])
         flag_modified(table,"settings")
+        settle_reactions(table,combat)
         db.commit()
         return serialize_combat(table,viewer_user_id=current_user.id,can_manage=can_manage)
 
@@ -5950,7 +6300,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         turn = entry["turn_resources"] or {}
         actions = entry["class_actions"]
         return [
-            {"id": row["id"], "name": row["name"], "remaining": pool["remaining"], "total": pool["total"],
+            {"cost": row["cost"], "id": row["id"], "name": row["name"], "remaining": pool["remaining"], "total": pool["total"],
              "targeted": row["id"] in targeted_ranges, "range_ft": targeted_ranges.get(row["id"]),
              "reset_on": pool["reset_on"], "open_hand": row.get("open_hand", False),
              **({"allocation": healing_allocation_options(combat, entry, row, roster, visible_hp_ids, can_manage)}
@@ -5993,6 +6343,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 apply_area_damage(combat, actor, feature, payload.area_aim)
             pool["remaining"] -= class_action_cost(feature)
             actor["turn_resources"][f"{cost}_available"] = False
+            settle_reactions(table,combat)
             db.commit()
             return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
         if effect in {"dodge", "dash", "disengage"}:
@@ -6006,6 +6357,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             actor["turn_resources"][f"{cost}_available"] = False
             if feature.get("jump_multiplier") == 2:
                 actor["turn_resources"]["jump_multiplier"] = 2
+            settle_reactions(table,combat)
             db.commit()
             return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
         if payload.feature_id == "flurry_of_blows":
@@ -6027,6 +6379,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             actor["turn_resources"].update(bonus_action_available=False, flurry_ready=False)
             pool["remaining"] -= class_action_cost(feature)
             continue_attack_sequence(combat, actor, sequence, [])
+            settle_reactions(table,combat)
             db.commit()
             return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
         if payload.feature_id == "vow_of_enmity":
@@ -6047,6 +6400,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 combat, type="effect", event_type="effect", entry_id=actor["entry_id"], actor_name=actor["name"],
                 target_entry_id=target["entry_id"], visibility="gm_only", text=f"{actor['name']}: {feature['name']}",
             )
+            settle_reactions(table,combat)
             db.commit()
             return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
         if payload.feature_id == "lay_on_hands":
@@ -6077,6 +6431,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             target_entry_id=target["entry_id"], visibility="gm_only", roll_total=rolled,
             text=f"{actor['name']}: {feature['name']}, восстановлено {healed} ХП",
         )
+        settle_reactions(table,combat)
         db.commit()
         return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
 
@@ -6381,25 +6736,25 @@ def create_gm_router(*, get_db) -> APIRouter:
             combat["movement_reaction"] = None
         else:
             pending["candidates"] = pending["candidates"][1:]
-            if payload.choice == "attack":
-                attack = candidate["attack"]
-                line = direct_line(combat["scene_grid"], owner, mover)
-                if not line or line[0] > attack["reach"]:
-                    raise HTTPException(status_code=422, detail="Цель вне досягаемости")
-                cover_bonus = line[1]
-                roll = roll_attack_hit(combat, owner, attack, mover, cover_bonus, "")
-                owner["turn_resources"]["reaction_available"] = False
-                if queue_defense(combat, owner, mover, roll, opportunity=True, attack=attack):
-                    db.commit()
-                    return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
-                finish_opportunity_attack(combat, owner, mover, attack, roll)
-            else:
+            if payload.choice != "attack" or not resolve_opportunity(combat, owner, mover, candidate["attack"]):
                 advance_movement_reaction(combat, pending, mover)
 
+        settle_reactions(table,combat)
         db.commit()
         return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
 
-    def finish_opportunity_attack(combat: dict, owner: dict, mover: dict, attack: dict, roll: dict) -> None:
+    def resolve_opportunity(combat: dict, owner: dict, mover: dict, attack: dict) -> bool:
+        """Spend the reaction before rolling. Return True only when a defense is pending."""
+        line = direct_line(combat["scene_grid"], owner, mover)
+        if not line or line[0] > attack["reach"]:
+            return False
+        owner["turn_resources"]["reaction_available"] = False
+        roll = roll_attack_hit(combat, owner, attack, mover, line[1], "")
+        if queue_defense(combat, owner, mover, roll, opportunity=True, attack=attack):
+            return True
+        return finish_opportunity_attack(combat, owner, mover, attack, roll)
+
+    def finish_opportunity_attack(combat: dict, owner: dict, mover: dict, attack: dict, roll: dict) -> bool:
         outcome = apply_basic_attack(combat, owner, attack, mover, roll=roll)
         hit, damage = outcome["hit"], outcome["damage"]
         append_combat_log(
@@ -6407,27 +6762,36 @@ def create_gm_router(*, get_db) -> APIRouter:
             visibility="gm_only", text=f"{owner['name']}: атака по возможности, {'попадание' if hit else 'промах'}, урон {damage}",
             damage=damage,
         )
-        if not queue_damage_reactions(combat, owner, [(mover, damage)], opportunity=True):
-            advance_movement_reaction(combat, combat["movement_reaction"], mover)
+        return queue_damage_reactions(combat, owner, [(mover, damage)], opportunity=True)
 
     def advance_movement_reaction(combat: dict, pending: dict, mover: dict) -> None:
-        prune_grapples(combat["entries"], combat["scene_grid"])
-        jump = pending.get("jump", False)
-        blocked_jump = jump and (movement_left(mover) < pending["cost"] or combat_conditions(mover) & {
-            "incapacitated", "unconscious", "paralyzed", "stunned", "petrified", "grappled", "restrained",
-        })
-        swimming = bool((pending.get("water") or {}).get("native"))
-        if (not can_act(mover) or "prone" in mover["condition_keys"] or blocked_jump
-                or effective_speed(mover, swimming) <= 0
-                or (not pending.get("bonus_approach") and movement_left(mover, swimming) < pending["cost"])):
-            combat["movement_reaction"] = None
-        elif not pending["candidates"]:
-            commit_basic_step(combat, mover, pending["x"], pending["y"], pending["cost"],
-                              bonus_approach=pending.get("bonus_approach", False), jump=jump,
-                              landing_check=pending.get("landing_check"), climb=pending.get("climb"), water=pending.get("water"))
-            combat["movement_reaction"] = None
-        else:
-            pending["id"] = uuid4().hex
+        while True:
+            prune_grapples(combat["entries"], combat["scene_grid"])
+            jump = pending.get("jump", False)
+            blocked_jump = jump and (movement_left(mover) < pending["cost"] or combat_conditions(mover) & {
+                "incapacitated", "unconscious", "paralyzed", "stunned", "petrified", "grappled", "restrained",
+            })
+            swimming = bool((pending.get("water") or {}).get("native"))
+            if (not can_act(mover) or "prone" in mover["condition_keys"] or blocked_jump
+                    or effective_speed(mover, swimming) <= 0
+                    or (not pending.get("bonus_approach") and movement_left(mover, swimming) < pending["cost"])):
+                combat["movement_reaction"] = None
+                return
+            if not pending["candidates"]:
+                commit_basic_step(combat, mover, pending["x"], pending["y"], pending["cost"],
+                                  bonus_approach=pending.get("bonus_approach", False), jump=jump,
+                                  landing_check=pending.get("landing_check"), climb=pending.get("climb"), water=pending.get("water"))
+                combat["movement_reaction"] = None
+                return
+            candidate = pending["candidates"][0]
+            owner = find_combat_entry(combat, entry_id=candidate["entry_id"])
+            if owner and reaction_mode(owner, "opportunity") == "ask":
+                pending["id"] = uuid4().hex
+                return
+            pending["candidates"].pop(0)
+            if owner and can_act(owner) and owner["turn_resources"].get("reaction_available", True):
+                if resolve_opportunity(combat, owner, mover, candidate["attack"]):
+                    return
 
     @router.post("/gm/tables/{table_id}/combat/stabilize")
     def stabilize_shared_combatant(
@@ -6822,7 +7186,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             raise HTTPException(status_code=422,detail="Нужна карта боя")
         if payload.method=="place":
             x,y = (n*grid["grid_size_ft"] for n in payload.cell)
-            if c or min(payload.cell)<0 or x>grid["width"] or y>grid["height"] or len(chests)>=200:
+            if c or scene_objects.obstructed(grid,[payload.cell]) or min(payload.cell)<0 or x>grid["width"] or y>grid["height"] or len(chests)>=200:
                 raise HTTPException(status_code=422,detail="Выбери свободную клетку на карте")
             items = []
             if payload.name.strip():
@@ -7321,8 +7685,14 @@ def create_gm_router(*, get_db) -> APIRouter:
             raise HTTPException(status_code=422, detail="Токен находится вне узлов сетки")
         destination = (origin[0] + dx * cells, origin[1] + dy * cells)
         path_nodes = [(origin[0] + dx * i, origin[1] + dy * i) for i in range(cells + 1)]
+        solid = {tuple(c["cell"]) for c in (combat.get("chests") or {}).values()}
+        def chest_at(body, px, py):
+            side = combat_footprint(body)
+            return any((round(px/step)+i,round(py/step)+j) in solid for i in range(side) for j in range(side))
+        if chest_at(entry,x,y):
+            raise HTTPException(status_code=422, detail="Клетка занята сундуком")
         if footprint_path_blocked(grid, entry, position, x, y, path_nodes):
-            raise HTTPException(status_code=422, detail="Путь перекрыт стеной")
+            raise HTTPException(status_code=422, detail="Путь перекрыт препятствием")
         rise = level_change(grid, entry, x, y)
         if payload.climb and (jump or payload.bonus_approach or not rise or payload.confirm_fall):
             raise HTTPException(status_code=422, detail="Для лазания нужен отдельный шаг с перепадом высоты")
@@ -7346,7 +7716,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             point = dragged["scene_state"]
             end = drag_destination(dragged, position, x, y)
             tx, ty = round(point["x"] / step), round(point["y"] / step)
-            if (level_change(grid, dragged, end["x"], end["y"]) or not footprint_fits_map(grid, dragged, end["x"], end["y"])
+            if (chest_at(dragged,end["x"],end["y"]) or level_change(grid, dragged, end["x"], end["y"]) or not footprint_fits_map(grid, dragged, end["x"], end["y"])
                     or footprint_path_blocked(grid, dragged, point, end["x"], end["y"], [(tx, ty), (tx+dx, ty+dy)])
                     or occupied_grid_landing(obstacles, dragged, end["x"], end["y"], step)):
                 raise HTTPException(status_code=422, detail="Путь захваченной цели перекрыт")
@@ -7383,13 +7753,52 @@ def create_gm_router(*, get_db) -> APIRouter:
                 "x": x, "y": y, "cost": cost, "candidates": candidates, "bonus_approach": payload.bonus_approach,
                 "jump": jump, "landing_check": landing_check, "climb": climb, "water": water,
             }
+            advance_movement_reaction(combat, combat["movement_reaction"], entry)
         else:
             commit_basic_step(combat, entry, x, y, cost, bonus_approach=payload.bonus_approach, jump=jump, landing_check=landing_check, climb=climb, water=water)
+        settle_reactions(table,combat)
         db.commit()
         return {
-            "status": "waiting" if candidates else "ok",
+            "status": "waiting" if combat.get("pending_defense") or combat.get("movement_reaction") else "ok",
             "table": serialize_table(table, viewer_user_id=current_user.id, can_manage=can_manage),
         }
+
+    @router.get("/gm/tables/{table_id}/map-image")
+    def get_scene_image(table_id:int, version:str, current_user:User=Depends(get_current_active_user),
+                        db:Session=Depends(get_db)):
+        table = require_table_membership_access(db,table_id,current_user)
+        combat = (table.settings or {}).get("combat") or {}
+        if (not re.fullmatch("[a-f0-9]{32}",version) or version != combat.get("map_image")
+                or not combat.get("active") and not can_manage_combat(table,current_user)):
+            raise HTTPException(404,"Фон недоступен")
+        path = image_path(table_id,version)
+        if not path.is_file():
+            raise HTTPException(404,"Фон не найден")
+        return FileResponse(path,media_type="image/png",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+    @router.put("/gm/tables/{table_id}/map-image")
+    async def put_scene_image(table_id:int, request:Request, expected_revision:int, remove:bool=False,
+                              columns:int|None=Query(default=None,ge=4,le=100),
+                              current_user:User=Depends(get_current_active_user), db:Session=Depends(get_db)):
+        table = require_table_gm_access(db,table_id,current_user)
+        data, width, height = (None,0,0) if remove else await read_png(request)
+        _, combat = mutate_combat_state(db,table,expected_revision=expected_revision,preserve_flurry=True)
+        grid = dict(combat.get("scene_grid") or {})
+        if combat["active"] or not grid.get("opportunity_attacks"):
+            raise HTTPException(409,"Менять фон можно до начала общего боя")
+        if columns is not None and not remove:
+            if (grid.get("backdrop") or combat.get("chests") or combat.get("ground_items") or combat.get("zones")
+                or any(grid.get(k) for k in ("doors","traps","surfaces","elevations","climbs","walls",
+                    "blocked_edges","difficult_cells","lights","light_zones","objects","merchants","starts"))):
+                raise HTTPException(409,"На карте есть объекты. Сохраните текущий размер поля.")
+            rows = round(columns * height / width)
+            if not 4 <= rows <= 100:
+                raise HTTPException(422,"Выберите масштаб от 4 до 100 клеток по каждой стороне")
+            grid.update(width=columns*grid["grid_size_ft"],height=rows*grid["grid_size_ft"])
+            combat["scene_grid"] = grid
+        flag_modified(table,"settings")
+        save_image(db,table_id,combat,data)
+        return serialize_combat(table,viewer_user_id=current_user.id,can_manage=True)
 
     @router.patch("/gm/tables/{table_id}/combat")
     def update_combat_state(
@@ -7399,6 +7808,8 @@ def create_gm_router(*, get_db) -> APIRouter:
         db: Session = Depends(get_db),
     ):
         table = require_table_gm_access(db, table_id, current_user)
+        if payload.scene_preset and (payload.expected_revision is None or payload.model_fields_set - {"scene_preset","expected_revision"}):
+            raise HTTPException(status_code=422,detail="Выберите карту отдельным запросом с версией сцены")
         if (payload.scene_grid is not None or payload.entry_runtime is not None) and payload.expected_revision is None:
             raise HTTPException(status_code=422, detail="Для сохранения сцены нужна версия боя")
         # Editing the map is not an intervening action by the active combatant.
@@ -7406,6 +7817,8 @@ def create_gm_router(*, get_db) -> APIRouter:
                     and payload.active is None and payload.round is None and payload.turn_index is None)
         _, combat = mutate_combat_state(db, table, expected_revision=payload.expected_revision, preserve_flurry=map_only)
         entries = combat.get("entries", [])
+        if payload.scene_preset:
+            prepare_fort(combat)
 
         if payload.scene_grid is not None:
             if any(
@@ -7416,6 +7829,49 @@ def create_gm_router(*, get_db) -> APIRouter:
             ):
                 raise HTTPException(status_code=422, detail="Стена должна быть прямой и находиться внутри карты")
             grid = payload.scene_grid
+            occupied = set()
+            solid = set()
+            for item in grid.objects:
+                footprint = set(scene_objects.cells(item.model_dump()))
+                if (occupied & footprint or any(x*grid.grid_size_ft > grid.width or y*grid.grid_size_ft > grid.height
+                                               for x,y in footprint)):
+                    raise HTTPException(422,"Объекты пересекаются или выходят за границу карты")
+                occupied.update(footprint)
+                if item.blocks_movement:
+                    solid.update(footprint)
+            if solid:
+                taken = set(grid.starts.values())
+                taken.update(tuple(c["cell"]) for c in combat["chests"].values())
+                taken.update(tuple(map(int,key.split(","))) for key in grid.merchants if re.fullmatch(r"[0-9]{1,7},[0-9]{1,7}",key))
+                if combat["active"]:
+                    for row in entries:
+                        if row.get("scene_state"):
+                            taken.update((round(pt["x"]/grid.grid_size_ft),round(pt["y"]/grid.grid_size_ft))
+                                         for pt in occupied_points(grid.model_dump(),row))
+                if taken & solid:
+                    raise HTTPException(422,"Клетка занята участником, торговцем или сундуком")
+            if grid.merchants:
+                ids = set(grid.merchants.values())
+                if (len(ids) != len(grid.merchants) or db.query(Trader).filter(Trader.id.in_(ids)).count() != len(ids)):
+                    raise HTTPException(422, "Проверьте выбранного торговца")
+                for key, tid in grid.merchants.items():
+                    if not re.fullmatch(r"(0|[1-9][0-9]{0,6}),(0|[1-9][0-9]{0,6})",key):
+                        raise HTTPException(422,"Некорректная клетка")
+                    x,y = map(int,key.split(","))
+                    if x*grid.grid_size_ft > grid.width or y*grid.grid_size_ft > grid.height:
+                        raise HTTPException(422,"Торговец за пределами карты")
+                    if not merchant_allowed(table,tid) and (combat["scene_grid"].get("merchants") or {}).get(key)!=tid:
+                        raise HTTPException(403,"Торговец закрыт для стола")
+            if grid.starts:
+                allowed = {e["entry_id"] for e in entries if e["entry_type"]=="enemy"}
+                allowed.update(f"member:{m.id}" for m in table.memberships if m.status=="active" and m.role_in_table!="gm")
+                if combat["active"] or not grid.opportunity_attacks or grid.starts.keys() - allowed:
+                    raise HTTPException(status_code=422, detail="Проверьте участников расстановки")
+                if len(set(grid.starts.values())) != len(grid.starts) or any(
+                    min(x,y)<0 or x*grid.grid_size_ft>grid.width or y*grid.grid_size_ft>grid.height
+                    for x,y in grid.starts.values()
+                ):
+                    raise HTTPException(status_code=422, detail="Выберите свободную клетку карты")
             seen_edges = set()
             for edge in [*grid.climbs, *grid.doors]:
                 key = frozenset((edge.a, edge.b))
@@ -7541,6 +7997,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 if row["scene_state"]:
                     update_stealth_detection(combat, row)
 
+        flag_modified(table, "settings")
         db.add(table)
         db.commit()
         table = get_table_with_relations(db, table_id)

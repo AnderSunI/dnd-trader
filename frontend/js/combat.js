@@ -305,9 +305,9 @@ const DICE_PRESETS = ["d4", "d6", "d8", "d10", "d12", "d20", "d100"];
 const LOG_FILTERS = [
   { key: "all", label: "Все" },
   { key: "combat", label: "Бой" },
-  { key: "move", label: "Мувы" },
+  { key: "move", label: "Движение" },
   { key: "attack", label: "Атаки" },
-  { key: "spell", label: "Спеллы" },
+  { key: "spell", label: "Заклинания" },
   { key: "hp", label: "HP" },
   { key: "effect", label: "Эффекты" },
   { key: "dice", label: "Кубы/проверки" },
@@ -2953,15 +2953,12 @@ function renderResourceActionGroup(current, resource, canManage, resources) {
       body = [
         renderActionSubhead("Атаки", attacks.length ? `${attacks.length} из боевого профиля` : "ручной режим"),
         renderAttackChoices(current, resource, resources),
-        renderActionSubhead("Заклинания", spells.length ? `${spells.length} доступно` : "нет в профиле"),
-        spells.length
-          ? renderSpellChoices(current, resource, resources)
-          : `<div class="combat-ref-resource-empty is-compact"><strong>Нет заклинаний-действий</strong><span>Синхронизируй LSS или проверь подготовленные заклинания персонажа.</span></div>`,
+        spells.length ? renderActionSubhead("Заклинания") + renderSpellChoices(current, resource, resources) : "",
         renderActionSubhead("Стандартные действия"),
         renderActionChoice({ mode: "check", resource, label: "Проверка", icon: "◇", detail: "навык / характеристика" }, resources),
         renderActionChoice({ mode: "movement", eventType: "move", resource, label: "Рывок", icon: "⇢", detail: "+ базовая скорость", reason: "Рывок действием", movementType: "Рывок" }, resources),
         renderActionChoice({ mode: "effect", eventType: "effect", resource, label: "Отступление", icon: "↝", detail: "не провоцирует атаку", reason: "Отступление действием", effectName: "Отступление" }, resources),
-        renderActionChoice({ mode: "effect", eventType: "effect", resource, label: "Уклонение", icon: "◈", detail: "защитный эффект", reason: "Уклонение", effectName: "Уклонение" }, resources),
+        renderActionChoice({ mode: "effect", eventType: "effect", resource, label: "Уклонение", icon: "◈", detail: "Помеха видимым атакующим", reason: "Уклонение", effectName: "Уклонение" }, resources),
         features ? renderActionSubhead("Особенности") : "",
         features,
       ].join("");
@@ -3019,7 +3016,47 @@ function renderResourceActionGroup(current, resource, canManage, resources) {
   return body || `<div class="combat-ref-resource-empty"><strong>Нет доступных действий</strong><span>${escapeHtml(current?.name || "Участник")} не получил действий этого типа из LSS, Бестиария, предметов или эффектов.</span></div>`;
 }
 
-function renderActionCards(current, canManage) {
+const turnTools = {
+  cantrip: ["M12 2l2 7 7 2-7 2-2 8-2-8-7-2 7-2z M19 2v5m-2-3h5","Заговоры"],
+  spell: ["M12 6Q7 2 2 5v15q5-3 10 0 5-3 10 0V5q-5-3-10 1v14M5 9l4 1m-4 3 4 1m6-4 4-1m-4 5 4-1","Заклинания"],
+  class: ["M12 2l8 6-3 11H7L4 8zM4 8h16L12 19z","Умения класса"],
+  movement: ["M4 19l7-7-3-3 12-5-5 12-3-3-7 7z","Шаг, высота и манёвры"],
+  action: ["M4 20l5-5 M5 11l8 8 M8 14L18 4l3-1-1 4-10 10","Атаки, заклинания и проверки"],
+  bonus_action: ["M14 2L5 14h6l-1 8 9-13h-6z","Приёмы за бонусное действие"],
+  reaction: ["M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M16 9l-5 5-3-3","Ответ на событие вне своего хода или в свой ход"],
+  free_action: ["M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z","Свободные действия"],
+  object_interaction: ["M4 8h16l1 13H3z M9 8V5a3 3 0 0 1 6 0v3 M4 12h16 M12 11v4","Взаимодействие с предметом"],
+  selection: ["M12 2v5m0 10v5M2 12h5m10 0h5M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0","Карточка выбранной цели"],
+  log: ["M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14","События боя и броски"],
+  encounter: ["M3 19l9-15 9 15z M12 4v11L3 19m9-4 9 4","Участники и окружение"]
+};
+
+export function turnIcon(key) {
+  const [path] = turnTools[key] || turnTools.action;
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${path}"/></svg>`;
+}
+
+function renderTurnDock(current, options, gm) {
+  const resources = normalizeTurnResources(current || {}, safeNumber(current?.speed,30));
+  const tools = options.canAct ? ["movement","action","bonus_action","reaction","free_action","object_interaction"] : [];
+  if (options.boardInspector?.includes('data-battle-disclosure="selection"')) tools.push("selection");
+  tools.push("log");
+  if (gm) tools.push("encounter");
+  return `<div class="turn-dock" role="group" aria-label="Команды на карте">${tools.map(key=>{
+    const [, hint] = turnTools[key];
+    const label = {selection:"Цель",log:"Журнал",encounter:"Сцена"}[key];
+    const meta = label ? null : getResourceUiMeta(resources,key);
+    const panel = label || key === "movement" ? key : "actions";
+    return `<button type="button" class="turn-tool ${meta?.state || "utility"}" aria-expanded="false"
+      data-combat-action="turn-tool" data-turn-panel="${panel}" title="${hint}"
+      ${meta ? `data-combat-resource-key="${key}" data-combat-resource-ready="${meta.ready ? 1 : 0}"` : ""}>
+      ${turnIcon(key)}
+      <span>${label || meta.label}</span>${meta ? `<small>${escapeHtml(meta.value)}</small>` : ""}
+    </button>`;
+  }).join("")}</div>`;
+}
+
+function renderActionCards(current, canManage, onBoard = false) {
   const resources = normalizeTurnResources(current || {}, safeNumber(current?.speed, 30));
   const resourceKeys = ["action", "bonus_action", "movement", "reaction", "free_action", "object_interaction"];
 
@@ -3076,23 +3113,7 @@ function renderActionCards(current, canManage) {
         @media(max-width:760px){.combat-ref-resource-tabs,.combat-ref-resource-actions,.combat-ref-multi-target-list{grid-template-columns:1fr}.combat-ref-movement-bridge{align-items:stretch;flex-direction:column}.combat-ref-spell-targeting-head{flex-direction:column}}
       </style>
 
-      <div class="combat-ref-section-head">
-        <div>
-          <div class="combat-ref-kicker">Экономика хода</div>
-          <h4>1. Ресурс → 2. Действие → 3. Подтверждение</h4>
-        </div>
-      </div>
-
-      ${(() => {
-        const attacks = getEntryAttacks(current);
-        const spells = getEntrySpells(current);
-        const finalProfile = current?.combat_profile?.final || {};
-        const spellAttack = safeNumber(current?.spellcasting?.attack_bonus ?? finalProfile.spell_attack, 0);
-        const spellDc = safeNumber(current?.spellcasting?.save_dc ?? finalProfile.spell_save_dc, 0);
-        return `<div class="combat-ref-action-profile"><strong>${escapeHtml(current?.name || "Участник")}</strong><span>КД ${escapeHtml(String(current?.ac || 0))}</span><span>атак ${escapeHtml(String(attacks.length))}</span><span>спеллов ${escapeHtml(String(spells.length))}</span>${spellAttack ? `<span>спелл ${escapeHtml(formatSignedValue(spellAttack))}</span>` : ""}${spellDc ? `<span>Сл ${escapeHtml(String(spellDc))}</span>` : ""}</div>`;
-      })()}
-
-      <div class="combat-ref-resource-tabs" role="tablist" aria-label="Ресурсы хода">
+      ${onBoard ? "" : `<div class="combat-ref-resource-tabs" role="tablist" aria-label="Ресурсы хода">
         ${resourceKeys.map((key, index) => {
           const meta = getResourceUiMeta(resources, key);
           return `
@@ -3111,8 +3132,7 @@ function renderActionCards(current, canManage) {
             </button>
           `;
         }).join("")}
-      </div>
-
+      </div>`}
       ${resourceKeys.map((key, index) => `
         <div
           class="combat-ref-resource-actions"
@@ -3124,7 +3144,7 @@ function renderActionCards(current, canManage) {
 
       ${canManage ? `
         <details class="combat-ref-gm-drawer">
-          <summary><span>GM-вмешательство</span><small>не тратит ресурсы персонажа</small></summary>
+          <summary><span>Правки мастера</span><small>не тратит ресурсы персонажа</small></summary>
           <div class="combat-ref-resource-actions combat-ref-gm-tools" data-combat-resource-actions="none">
             ${renderResourceActionGroup(current, "none", canManage, resources)}
           </div>
@@ -3187,10 +3207,10 @@ function renderCombatLog(combat, options) {
   return `
     <section class="combat-ref-log-panel" data-combat-region="log">
       <div class="combat-ref-section-head combat-ref-section-head-sticky">
-        <div>
+        ${options.preparationOnly ? "" : `        <div>
           <div class="combat-ref-kicker">Журнал боя</div>
           <h4>Броски, урон, эффекты</h4>
-        </div>
+        </div>`}
         <div class="combat-ref-log-filters">
           ${LOG_FILTERS.map((item) => `
             <button class="combat-ref-filter ${filter === item.key ? "is-active" : ""}" type="button" data-combat-action="log-filter" data-combat-log-filter="${escapeHtml(item.key)}">${escapeHtml(item.label)}</button>
@@ -3394,9 +3414,10 @@ function renderActionComposer(combat, current, target, options = {}) {
           <div class="combat-ref-kicker">Действие</div>
           <h4 data-combat-selected-action-title>Выбери действие</h4>
         </div>
-        <span class="combat-ref-build-chip">Combat v21</span>
+
       </div>
 
+      <p class="room-dodge-help">До начала вашего следующего хода видимые вам противники атакуют вас с помехой, а вы совершаете спасброски Ловкости с преимуществом. При недееспособности или скорости 0 защита пропадает. В локальном бою проверьте модификаторы бросков вручную.</p>
       <div class="combat-ref-player-action-route">
         <span><small>Действует</small><strong data-combat-visible-actor>${escapeHtml(current?.name || "GM / система")}</strong></span>
         <b aria-hidden="true">→</b>
@@ -3529,12 +3550,12 @@ function renderActionComposer(combat, current, target, options = {}) {
   `;
 }
 
-function renderRosterDrawer(combat, canManage) {
+function renderRosterDrawer(combat, canManage, prep = false) {
   const entries = safeArray(combat.entries);
   return `
-    <details class="combat-ref-roster-drawer" ${entries.length <= 4 ? "open" : ""}>
+    <details class="combat-ref-roster-drawer" ${prep ? 'name="prep" data-battle-disclosure="edit-roster"' : entries.length <= 4 ? "open" : ""}>
       <summary>
-        <span>Участники боя</span>
+        <span>${prep ? "Правка участников" : "Участники боя"}</span>
         <em>${escapeHtml(String(entries.length))}</em>
       </summary>
       <div class="combat-ref-roster-grid">
@@ -4074,6 +4095,17 @@ export function renderCombatModule(options = {}) {
   const tableTitle = String(options.tableTitle || options.table?.title || "Battle").trim();
   const canManage = Boolean(options.canManage);
 
+  if (options.preparationOnly) return `
+    <div class="combat-module combat-ref room-prep-panels" data-combat-module="${COMBAT_MODULE_VERSION}">
+      ${renderCombatV16Styles()}
+      ${canManage && combat.entries.length ? renderRosterDrawer(combat, true, true) : ""}
+      <details name="prep" data-battle-disclosure="log">
+        <summary>Журнал боя</summary>
+        ${renderCombatLog(combat, options)}
+        ${canManage ? '<button class="btn" type="button" data-master-runtime-action="clear-combat-log">Очистить журнал</button>' : ""}
+      </details>
+    </div>`;
+
   if (!combat.entries.length && !combat.active) return renderEmptyCombat(canManage);
 
   const current = getCurrentTurnEntry(combat);
@@ -4095,26 +4127,31 @@ export function renderCombatModule(options = {}) {
         <section class="combat-board-turn" data-combat-region="turn">
           <div class="combat-board-turn-copy">
             <strong>${options.canAct ? escapeHtml(current?.name || "Ход") : "Ход другого участника"}</strong>
-            ${options.canAct && current ? renderTurnResources(current, true) : ""}
+
           </div>
+          ${renderTurnDock(current,options,canManage)}
           <div class="combat-board-turn-buttons">
             ${options.canAct ? renderCombatEndTurn(combat, canManage) : ""}
           </div>
         </section>
         <div class="combat-board-drawers">
           ${options.boardInspector || ""}
-          ${options.canAct ? `<details data-battle-disclosure="actions" data-combat-targeting-disclosure>
+          ${options.canAct ? `<details name="room-turn" data-battle-disclosure="actions" data-combat-targeting-disclosure>
             <summary>Действия</summary>
-            ${renderActionCards(current, canManage)}
+            <div class="room-action-workspace">
+            ${renderActionCards(current, canManage, true)}
+            <div class="room-action-execute">
+              <button type="button" class="btn room-choose-again" data-combat-action="choose-again">← Другие действия</button>
             ${renderActionComposer(targetCombat, current, target, { diceType: options.diceType, canManage })}
-            ${renderTargetPanel(targetCombat, target, canManage)}
+            <details class="room-target-info"><summary>Подробнее о цели</summary>${renderTargetPanel(targetCombat, target, canManage)}</details>
+            </div></div>
           </details>` : ""}
-          <details data-battle-disclosure="log">
+          <details name="room-turn" data-battle-disclosure="log">
             <summary>Журнал боя</summary>
             ${renderCombatLog(combat, { logFilter: options.logFilter, hideSecondary: options.hideSecondary })}
             ${renderLastRollPanel(combat)}
           </details>
-          ${canManage ? `<details data-battle-disclosure="encounter">
+          ${canManage ? `<details name="room-turn" data-battle-disclosure="encounter">
             <summary>Участники и окружение</summary>
             ${renderRosterDrawer(combat, canManage)}
             ${renderEnvironmentPanel({ ...options, combat })}
@@ -4506,7 +4543,7 @@ function syncResourcePickerState(root, resourceKey = "action") {
   root.querySelectorAll("[data-combat-resource-key]").forEach((tab) => {
     const active = String(tab.dataset.combatResourceKey || "") === key;
     tab.classList.toggle("is-active", active);
-    tab.setAttribute("aria-selected", active ? "true" : "false");
+    if (!tab.dataset.turnPanel) tab.setAttribute("aria-selected", active ? "true" : "false");
   });
 
   root.querySelectorAll("[data-combat-resource-actions]").forEach((group) => {
@@ -4587,6 +4624,8 @@ function focusExternalMovementPanel(root) {
     if (live) live.textContent = "Панель движения не найдена. Открой правую колонку Master Room.";
     return;
   }
+  const drawer = panel.closest("details");
+  if (drawer) drawer.open = true;
   panel.classList.remove("is-combat-focus-flash");
   void panel.offsetWidth;
   panel.classList.add("is-combat-focus-flash");
@@ -6121,6 +6160,34 @@ async function handleCombatAction(root, control, callbacks = {}) {
     invoke(callbacks, "onRoll", { ...getRollPayload(root), dice: die, event_type: "roll", reason: "Быстрый бросок" });
     return;
   }
+  if (action === "choose-again") {
+    const workspace = control.closest(".room-action-workspace");
+    workspace?.classList.remove("show-execution");
+    workspace?.querySelector('[role="tab"][aria-selected="true"]')?.focus({preventScroll:true});
+    workspace?.scrollIntoView({block:"nearest"});
+    return;
+  }
+  if (action === "turn-tool") {
+    const key = control.dataset.combatResourceKey;
+    const panel = root.querySelector(`[data-battle-disclosure="${control.dataset.turnPanel}"]`);
+    if (!panel) return;
+    const close = panel.open && control.getAttribute("aria-expanded") === "true";
+    const dock = control.closest(".turn-dock");
+    if (close) dock.scrollIntoView({block:"nearest"});
+    dock.querySelectorAll("button").forEach(btn=>btn.setAttribute("aria-expanded",String(!close && btn===control)));
+    panel.open = !close;
+    if (close) return;
+    if (control.dataset.turnPanel === "actions") {
+      panel.querySelector(".room-action-workspace")?.classList.remove("show-execution");
+      syncResourcePickerState(root,key);
+      setRollField(root,"turn_resource",key,{emit:false});
+      setComposerAwaitingAction(root,key);
+      syncComposerVisibleSummary(root);
+    }
+    const bar = dock.closest(".combat-board-turn");
+    bar.scrollIntoView({block:"start"});
+    return;
+  }
   if (action === "resource-tab") {
     const resource = String(control.dataset.combatResourceKey || "action").trim() || "action";
     syncResourcePickerState(root, resource);
@@ -6184,6 +6251,15 @@ async function handleCombatAction(root, control, callbacks = {}) {
     if (monsterAction) applyMonsterActionTemplate(root, monsterAction);
 
     if (composer) {
+      const workspace = composer.closest(".room-action-workspace");
+      if (workspace) {
+        composer.classList.toggle("room-dodge", control.dataset.combatTemplateEffectName === "Уклонение");
+        workspace.classList.add("show-execution");
+        if (window.matchMedia("(max-width: 900px)").matches) {
+          workspace.querySelector(".room-choose-again")?.focus({preventScroll:true});
+          workspace.scrollIntoView({block:"start"});
+        }
+      }
       composer.classList.remove("is-action-selected");
       void composer.offsetWidth;
       composer.classList.add("is-action-selected");
@@ -6380,6 +6456,9 @@ export function bindCombatModule(root, callbacks = {}) {
   if (root.dataset.boundCombatDelegation !== "1") {
     root.dataset.boundCombatDelegation = "1";
     root.addEventListener("toggle", (event) => {
+      if (event.target.matches?.('details[name="room-turn"]') && !event.target.open) {
+        root.querySelectorAll(`[data-turn-panel="${event.target.dataset.battleDisclosure}"]`).forEach(b=>b.setAttribute("aria-expanded","false"));
+      }
       if (event.target.matches?.("[data-combat-targeting-disclosure]")) syncCombatTargetingPreview(root);
     }, true);
     root.addEventListener("click", (event) => {

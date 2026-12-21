@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="800" viewBox="0 0 1600 800">
+<defs>
+<pattern id="tiles" width="144" height="96" patternUnits="userSpaceOnUse">
+<rect width="144" height="96" fill="#222527"/>
+<path fill="#48443d" stroke="#655d4d" d="M2 3H90L94 7V45H2Z M98 3H142V45H98Z M2 49H44V94H2Z M48 49H142V89L138 94H48Z"/>
+<path fill="#2c3435" opacity=".55" d="M2 3H90L94 7V45H2Z M2 49H44V94H2Z"/>
+</pattern>
+<radialGradient id="warm"><stop stop-color="#f6af4c" stop-opacity=".48"/><stop offset="1" stop-color="#d07629" stop-opacity="0"/></radialGradient>
+<filter id="grain"><feTurbulence baseFrequency=".26" numOctaves="3" stitchTiles="stitch"/></filter>
+</defs>
+<rect width="1600" height="800" fill="url(#tiles)"/>
+<g fill="none" stroke="#b09b6d" opacity=".6" transform="translate(800 400)">
+<circle r="309" stroke-width="5"/><circle r="298"/><circle r="276" stroke-width="16" stroke-dasharray="2 14"/><circle r="258" stroke-width="3"/><circle r="148"/>
+<path stroke-width="3" d="M0-258L60-60 258 0 60 60 0 258-60 60-258 0-60-60Z M-160-160L0-77 160-160 77 0 160 160 0 77-160 160-77 0Z"/>
+</g>
+<rect width="1600" height="800" filter="url(#grain)" opacity=".21"/>
+<circle cx="380" cy="210" r="340" fill="url(#warm)"/><circle cx="1220" cy="610" r="340" fill="url(#warm)"/>
+</svg>

@@ -525,7 +525,7 @@
 #cabinet-quests .quest-ref-list-panel {
   min-width: 0 !important;
   max-height: calc(100dvh - 350px) !important;
-  min-height: 260px !important;
+  min-height: 0 !important;
   overflow: auto !important;
   padding-right: 3px !important;
   scrollbar-width: thin !important;

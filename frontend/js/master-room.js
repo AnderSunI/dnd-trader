@@ -1,3 +1,8 @@
+import {bindObjects,objectForm,objectLayer,objectOptions,solidTiles} from "./modules/sceneObjects.js?v=2";
+import {bindSceneAssets} from "./modules/sceneAssets.js?v=2";
+import {viewportControls,bindSceneView,forgetScene} from "./modules/sceneViewport.js?v=3";
+import { findRule, ruleLabel } from "./modules/ruleTerms.js";
+import { SKILL_LABELS } from "./modules/ruleGlossary.js";
 // Combat Integrity Pass для round23–26: атомарное применение серий атак/заклинаний, корректные ячейки, эффекты и концентрация.
 // ============================================================
 // frontend/js/master-room.js
@@ -47,8 +52,8 @@ import {
   bindCombatModule,
   findOpportunityAttack,
   renderCombatModule,
-  rollOpportunityAttack,
-} from "./combat.js";
+  rollOpportunityAttack, turnIcon,
+} from "./combat.js?v=room-42";
 
 import {
   buildCombatVisionPolygon,
@@ -90,9 +95,8 @@ const STORAGE_PREFIX = "dnd_trader_master_room_runtime_";
 const UI_STORAGE_KEY = "dnd_trader_master_room_ui";
 
 const MASTER_TABS = [
-  { key: "table", label: "Стол", icon: "♛", hint: "лобби и сцена" },
+  { key: "table", label: "Обзор", icon: "♛", hint: "лобби и сцена" },
   { key: "party", label: "Партия", icon: "⚜", hint: "игроки и LSS" },
-  { key: "characters", label: "Персонажи", icon: "◈", hint: "листы и статы" },
   { key: "access", label: "Доступы", icon: "▣", hint: "видимость" },
   { key: "traders", label: "Торговцы", icon: "◍", hint: "сцены и скидки" },
   { key: "grants", label: "Выдача", icon: "✦", hint: "предметы и золото" },
@@ -253,7 +257,8 @@ function loadLocal() {
 function saveLocal() {
   try {
     localStorage.setItem(getStorageKey(), JSON.stringify({ tables: MASTER_ROOM_STATE.tables.filter((table) => !table.sharedCombatId) }));
-  } catch (_) {}
+    return true;
+  } catch (_) { return false; }
 }
 
 async function persistMasterRoom() {
@@ -1337,30 +1342,22 @@ function getActiveTable() {
   return MASTER_ROOM_STATE.tables.find((table) => String(table.id) === String(MASTER_ROOM_STATE.activeTableId)) || MASTER_ROOM_STATE.tables[0] || null;
 }
 
+const localViews = new WeakMap();
+
+function ownsLocalTable(table) {
+  if (!table || table.sharedCombatId) return false;
+  const owner = String(table.owner_user_id || table.owner_id || table.created_by || "");
+  const user = getCurrentUser();
+  if ([user?.id,user?.email].some(id => id && String(id) === owner)) return true;
+  return !MASTER_ROOM_API_SYNC_ENABLED && ["", "owner", "gm", "local", "legacy"].includes(owner.toLowerCase());
+}
+
 function canManageTable(table = getActiveTable()) {
   if (!table) return isGmRole();
   if (table.sharedCombatId) return Boolean(table.sharedCanManage);
-  const user = getCurrentUser();
-  const userId = String(user?.id || user?.email || user?.nickname || "");
-  const ownerId = String(table.owner_user_id || table.owner_id || table.created_by || "");
-  const member = getCurrentMember(table);
-  const memberRole = String(member?.role || "").trim().toLowerCase();
-
-  if (isGmRole() || (userId && ownerId && ownerId === userId)) return true;
-
-  // Пока Master Room работает local-first, старые столы могли сохраниться с
-  // техническим owner_user_id="owner" или без владельца. Такой стол живёт только
-  // в localStorage текущего браузера, поэтому лидер/создатель должен иметь право
-  // удалить его и не зависеть от устаревшего поля роли приложения.
-  if (!MASTER_ROOM_API_SYNC_ENABLED) {
-    if (!ownerId || ["owner", "gm", "local", "legacy"].includes(ownerId.toLowerCase())) return true;
-    if (["gm", "master", "leader", "owner", "admin"].includes(memberRole)) return true;
-    if (member && safeArray(table.members).length === 1) return true;
-  }
-
-  return false;
+  if (!ownsLocalTable(table)) return isGmRole();
+  return localViews.get(table) ?? isGmRole();
 }
-
 
 function isVisibleAccessValue(value, canManage = false) {
   if (canManage) return true;
@@ -1371,7 +1368,8 @@ function isVisibleAccessValue(value, canManage = false) {
 function canSeeMasterTab(tabKey, table = getActiveTable(), canManage = false) {
   if (!table) return tabKey === "table";
   if (canManage) return true;
-  if (["table", "party", "characters"].includes(tabKey)) return true;
+  if (tabKey === "table") return true;
+  if (tabKey === "party") return false; // Состав уже показан на сцене.
   if (tabKey === "access") return false;
   if (tabKey === "grants") return false;
   if (tabKey === "traders") return isVisibleAccessValue(table.access?.traders, false);
@@ -1387,6 +1385,7 @@ function getVisibleMasterTabs(table = getActiveTable(), canManage = false) {
 
 function normalizeMasterActiveTab(table = getActiveTable(), canManage = false) {
   if (!table) return "table";
+  if (MASTER_ROOM_STATE.activeTab === "characters") MASTER_ROOM_STATE.activeTab = "party";
   const visible = getVisibleMasterTabs(table, canManage);
   const keys = new Set(visible.map((tab) => tab.key));
   if (!keys.has(MASTER_ROOM_STATE.activeTab)) MASTER_ROOM_STATE.activeTab = "table";
@@ -1645,10 +1644,10 @@ function renderMasterPartyProfileAudit(table = {}) {
   const duplicateText = audit.duplicate_groups.map((group) => group.names.join(" = ")).join(" • ");
   return `
     <details class="master-runtime-drawer" ${audit.duplicate_groups.length || audit.blocked.length ? "open" : ""}>
-      <summary>Изоляция профилей • ${escapeHtml(String(audit.isolated_count))}/${escapeHtml(String(audit.member_count))}</summary>
+      <summary>Проверка листов · ${escapeHtml(String(audit.isolated_count))}/${escapeHtml(String(audit.member_count))}</summary>
       <div class="master-runtime-selected-combat-breakdown">
-        <p><span>${audit.ok ? "✓" : "!"} Независимые снимки LSS</span><strong>${audit.ok ? "готово" : "нужна проверка"}</strong></p>
-        ${audit.unbound.length ? `<small>Без закреплённого снимка: ${escapeHtml(audit.unbound.map((member) => displayText(member.selected_character_name || member.nickname, "Персонаж")).join(", "))}</small>` : `<small>У каждого участника собственный profile_binding_id и namespace ресурсов.</small>`}
+        <p><span>${audit.ok ? "✓" : "!"} Отдельный лист для каждого героя</span><strong>${audit.ok ? "готово" : "нужна проверка"}</strong></p>
+        ${audit.unbound.length ? `<small>Без листа: ${escapeHtml(audit.unbound.map((member) => displayText(member.selected_character_name || member.nickname, "Персонаж")).join(", "))}</small>` : `<small>У каждого героя свой лист и отдельные ресурсы.</small>`}
         ${audit.duplicate_groups.length ? `<small>Одинаковый профиль привязан нескольким участникам: ${escapeHtml(duplicateText)}.</small>` : ""}
         ${audit.blocked.length ? `<small>Заблокированные конструктором профили: ${escapeHtml(audit.blocked.map((member) => displayText(member.selected_character_name || member.nickname, "Персонаж")).join(", "))}.</small>` : ""}
       </div>
@@ -5233,7 +5232,8 @@ function applyLssSnapshotToMember(member, lss = getLssSnapshot()) {
 }
 
 function ensureCurrentUserInTable(table) {
-  if (!table) return;
+  const user=getCurrentUser();
+  if (!table || !(user?.id || user?.email || user?.nickname)) return;
   const existing = getCurrentMember(table);
   if (existing) {
     applyLssSnapshotToMember(existing);
@@ -6844,13 +6844,13 @@ function ensureMasterRoomGameBoardEditorStylePatch() {
     #cabinet-masterroom .master-runtime-scene-map.is-board-editor[data-board-tool="erase"] { cursor:not-allowed; }
     #cabinet-masterroom .master-runtime-scene-geometry-svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible; z-index:2; pointer-events:none; }
     #cabinet-masterroom .master-runtime-scene-object { pointer-events:stroke; vector-effect:non-scaling-stroke; }
-    #cabinet-masterroom .master-runtime-wall-object { stroke:#eecc75; stroke-width:1.2; filter:drop-shadow(0 0 3px rgba(239,196,89,.65)); }
-    #cabinet-masterroom .master-runtime-obstacle-object { fill:rgba(214,147,69,.28); stroke:#d99a50; stroke-width:.55; pointer-events:all; }
-    #cabinet-masterroom .master-runtime-obstacle-object.cover-three_quarters { fill:rgba(209,104,55,.38); }
+    #cabinet-masterroom .master-runtime-wall-object { stroke:#ff9677; stroke-width:5px; vector-effect:non-scaling-stroke; stroke-linecap:round; filter:drop-shadow(0 1px 2px #160907); }
+    #cabinet-masterroom .master-runtime-obstacle-object { fill:#629bf34d; stroke:#9ccaff; stroke-width:2px; vector-effect:non-scaling-stroke; pointer-events:all; }
+    #cabinet-masterroom .master-runtime-obstacle-object.cover-three_quarters { fill:#5682ce99; }
     #cabinet-masterroom .master-runtime-darkness-object { fill:rgba(38,13,56,.72); stroke:#985fc0; stroke-width:.6; pointer-events:all; }
     #cabinet-masterroom .master-runtime-light-object { pointer-events:all; }
-    #cabinet-masterroom .master-runtime-light-object .dim { fill:rgba(245,194,82,.09); stroke:rgba(245,194,82,.18); stroke-width:.35; }
-    #cabinet-masterroom .master-runtime-light-object .bright { fill:rgba(255,224,131,.16); stroke:rgba(255,224,131,.42); stroke-width:.45; }
+    #cabinet-masterroom .master-runtime-light-object .dim { fill:rgba(245,194,82,.09); stroke:#ffdc7799; stroke-dasharray:4 5; vector-effect:non-scaling-stroke; stroke-width:1.5px; }
+    #cabinet-masterroom .master-runtime-light-object .bright { fill:rgba(255,224,131,.16); stroke:#ffd469; vector-effect:non-scaling-stroke; stroke-width:2px; }
     #cabinet-masterroom .master-runtime-light-object .handle { fill:#ffe49a; stroke:#fff3c8; stroke-width:.4; }
     #cabinet-masterroom .master-runtime-board-draft-line { stroke:#60e4ef; stroke-width:1.1; stroke-dasharray:2 1; vector-effect:non-scaling-stroke; }
     #cabinet-masterroom .master-runtime-board-draft-rect { fill:rgba(80,215,225,.14); stroke:#60e4ef; stroke-width:.75; stroke-dasharray:2 1; vector-effect:non-scaling-stroke; }
@@ -7266,18 +7266,23 @@ function sharedSurfaceLayer(grid,width,height) {
 
 function sharedElevationLayer(grid, width, height) {
   const size = grid?.grid_size_ft || 5;
+  const barriers = safeArray(grid?.blocked_edges).map(([[x,y],[u,v]])=>{
+    const a=(x+u)/2,b=(y+v)/2,dx=(y-v)/2,dy=(u-x)/2;
+    return `<line x1="${(a-dx)*size*100/width}" y1="${(b-dy)*size*100/height}" x2="${(a+dx)*size*100/width}" y2="${(b+dy)*size*100/height}" class="movement-boundary" stroke="#ff9778" stroke-width="4" vector-effect="non-scaling-stroke"/>`;
+  }).join("");
   const edges = safeArray(grid?.climbs).map(({a,b,kind}) => {
     const x = (a[0]+b[0])/2*size/width*100, y = (a[1]+b[1])/2*size/height*100;
     return `<g data-climb-edge="${kind}" transform="translate(${x} ${y}) scale(${size*100/width} ${size*100/height}) rotate(${a[0]===b[0]?0:90})">
+      <rect x="-.24" y="-.4" width=".48" height=".8" rx=".08" fill="#15171f" stroke="#cfb37c" stroke-width=".025"/>
       <path d="M-.14 -.32v.64M.14 -.32v.64M-.14 -.2h.28M-.14 0h.28M-.14 .2h.28" stroke="${kind==="ladder"?"#ffe59c":"#ff8b67"}" stroke-width=".06" fill="none"/></g>`;
   }).join("");
-  return edges + Object.entries(grid?.elevations || {}).map(([cell,z]) => {
+  return barriers + Object.entries(grid?.elevations || {}).map(([cell,z]) => {
     const [x,y] = cell.split(",").map(Number);
     const color = z > 0 ? "#eec281" : "#7bcaff";
     return `<g data-elevation="${z}" transform="translate(${x*size*100/width} ${y*size*100/height}) scale(${size*100/width} ${size*100/height})">
       <rect x="-.48" y="-.48" width=".96" height=".96" fill="${color}" fill-opacity=".26" stroke="${color}" stroke-width=".025"/>
       <text x="0" y=".1" font-size=".32" font-weight="700" fill="white" text-anchor="middle" stroke="#181923" stroke-width=".06" paint-order="stroke">${z>0?"+":""}${z}</text></g>`;
-  }).join("");
+  }).join("") + edges;
 }
 
 function sharedLightingLayer(lighting, width, height, guides) {
@@ -7310,6 +7315,15 @@ function renderSharedVisionMask(projection, width, height) {
     <span class="master-runtime-map-token is-vision-detected" style="left:${x / width * 100}%;top:${y / height * 100}%"
           aria-label="Известная позиция невидимой цели" title="Позиция известна">?</span>`
   ).join("")}`;
+}
+
+function renderSharedGridLines(width, height, step) {
+  // Tokens and movement targets sit at integer multiples of the step.
+  const lines = [];
+  if (!(step > 0) || (width + height) / step > 4096) return "";
+  for (let x = step / 2; x < width; x += step) lines.push(`M${x * 100 / width} 0V100`);
+  for (let y = step / 2; y < height; y += step) lines.push(`M0 ${y * 100 / height}H100`);
+  return `<path class="shared-grid-lines" vector-effect="non-scaling-stroke" d="${lines.join("")}"/>`;
 }
 
 function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
@@ -7352,24 +7366,13 @@ function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
       height="${Math.max(.5, safeNumber(item.height, 5) / height * 100).toFixed(2)}" rx="1"></rect>`).join("");
 
   const wallLayer = safeArray(scene.walls).map((item) => `
-    <line class="master-runtime-scene-object master-runtime-wall-object" data-scene-object-type="wall" data-scene-object-id="${escapeHtml(item.id)}"
+    <line class="master-runtime-scene-object master-runtime-wall-object${item.blocks_vision===false ? " permeable" : ""}" data-scene-object-type="wall" data-scene-object-id="${escapeHtml(item.id)}"
       x1="${pctX(item.x1).toFixed(2)}" y1="${pctY(item.y1).toFixed(2)}"
       x2="${pctX(item.x2).toFixed(2)}" y2="${pctY(item.y2).toFixed(2)}"></line>`).join("");
 
   const draft = MASTER_ROOM_STATE.ui.gameBoardDraft;
-  let draftLayer = "";
-  if (!compact && draft && draft.start) {
-    const endPoint = draft.current || draft.start;
-    if (draft.tool === "wall") {
-      draftLayer = `<line class="master-runtime-board-draft-line" x1="${pctX(draft.start.x).toFixed(2)}" y1="${pctY(draft.start.y).toFixed(2)}" x2="${pctX(endPoint.x).toFixed(2)}" y2="${pctY(endPoint.y).toFixed(2)}"></line>`;
-    } else {
-      const x = Math.min(draft.start.x, endPoint.x);
-      const y = Math.min(draft.start.y, endPoint.y);
-      const w = Math.max(getSceneGridSize(scene), Math.abs(endPoint.x - draft.start.x));
-      const h = Math.max(getSceneGridSize(scene), Math.abs(endPoint.y - draft.start.y));
-      draftLayer = `<rect class="master-runtime-board-draft-rect ${draft.tool === "darkness" ? "is-darkness" : ""}" x="${pctX(x).toFixed(2)}" y="${pctY(y).toFixed(2)}" width="${(w / width * 100).toFixed(2)}" height="${(h / height * 100).toFixed(2)}"></rect>`;
-    }
-  }
+  const draftLayer = !compact && canManage && draft?.start
+    ? `<g class="scene-preview">${scenePreview(scene,draft)}</g>` : "";
 
   const tokens = entries.map((entry, index) => {
     const token = snapScenePosition(normalizeCombatSceneToken(entry, index, entry.type), scene);
@@ -7401,17 +7404,24 @@ function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
         style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%"
         aria-label="Известная позиция невидимой цели" title="Позиция известна, цель не видна">?</span>`;
     }
+    const conditions = safeArray(entry.condition_keys);
+    const aura = !sharedFootprints ? "" :
+      conditions.includes("invisible") ? "invisible" :
+      conditions.some(key=>["stunned","paralyzed","unconscious","surprised"].includes(key)) ? "disabled" :
+      conditions.includes("poisoned") ? "poison" :
+      safeArray(entry.debuffs).length ? "debuff" : safeArray(entry.buffs).length ? "buff" : "";
     const visionClass = isVisionObserver ? "is-vision-observer" : vision?.mode === "token" ? "is-vision-visible" : "";
     return `
       <button class="master-runtime-map-token ${escapeHtml(sideClass)} ${escapeHtml(stateClass)} ${focusClass} ${hiddenClass} ${visionClass}"
         type="button"
         style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;--master-token-size:${Math.min(74, 30 * footprintCells)}px;${occupiedStyle}"
-        data-footprint-cells="${footprintCells}"
+        data-aura="${aura}" data-footprint-cells="${footprintCells}"
         title="${escapeHtml(entry.name || "Участник")} • ${isCurrent ? "текущий ход • " : ""}${isTarget ? "цель • " : ""}клетка X${escapeHtml(String(Math.round(token.x)))} Y${escapeHtml(String(Math.round(token.y)))} • размер ${footprintCells}×${footprintCells}${carryingLight ? " • несёт свет" : ""} • высота ${escapeHtml(String(token.z || 0))}"
         data-master-runtime-map-token-entry="${escapeHtml(entry.entry_id || "")}"
         data-master-runtime-focus-combatant="${escapeHtml(entry.entry_id || "")}">
-        <span>${sceneTokenInitial(entry)}</span>
-      </button>`;
+        ${sharedFootprints && entry.portrait_url ? renderAvatar(entry.portrait_url,entry.name,"board-face") : `<span>${sceneTokenInitial(entry)}</span>`}
+      </button>
+      ${sharedFootprints ? `<span class="field-name" style="left:${xPct}%;top:${yPct}%;--feet:${sharedSide / height * 50}%">${escapeHtml(entry.name || "Участник")}</span>` : ""}`;
   }).join("");
 
   const bg = scene.map_url
@@ -7421,15 +7431,16 @@ function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
     ? `data-master-runtime-board-map="1" data-scene-width="${escapeHtml(String(width))}" data-scene-height="${escapeHtml(String(height))}" data-board-tool="${escapeHtml(MASTER_ROOM_STATE.ui.gameBoardTool || "select")}"`
     : "";
   return `
-    <div class="master-runtime-scene-map ${compact ? "compact" : "full"} ${scene.grid_enabled ? "has-grid" : ""} ${!compact && canManage ? "is-board-editor" : ""} ${sharedVision || vision?.mode === "token" ? "is-token-vision" : "is-gm-vision"}" ${editorAttrs} ${bg}>
+    <div class="master-runtime-scene-map ${(sharedFootprints && combat.scene_grid?.backdrop === "river-fort") || scene.map_url === "/static/images/river-fort.png" ? "river-fort" : ""} ${compact ? "compact" : "full"} ${scene.grid_enabled ? "has-grid" : ""} ${!compact && canManage ? "is-board-editor" : ""} ${sharedVision || vision?.mode === "token" ? "is-token-vision" : "is-gm-vision"}" ${editorAttrs} ${bg}>
       <svg class="master-runtime-scene-geometry-svg" ${sharedFootprints ? 'style="overflow:hidden"' : ""} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        ${sharedFootprints ? sharedLightingLayer(combat.lighting,width,height,canManage ? combat.scene_grid?.lights : []) : lightLayer}${darknessLayer}${sharedFootprints ? sharedSurfaceLayer(combat.scene_grid,width,height) + sharedElevationLayer(combat.scene_grid,width,height) + sharedZones(combat,width,height) + sharedRuneLayer(combat.scene_grid,width,height) + sharedDoorLayer(combat.scene_grid,width,height) + groundItemLayer(combat,width,height) : ""}${obstacleLayer}${wallLayer}${draftLayer}
+        ${sharedFootprints ? sharedLightingLayer(combat.lighting,width,height,canManage ? combat.scene_grid?.lights : []) : lightLayer}${darknessLayer}${sharedFootprints ? sharedSurfaceLayer(combat.scene_grid,width,height) + sharedElevationLayer(combat.scene_grid,width,height) + sharedZones(combat,width,height) + sharedRuneLayer(combat.scene_grid,width,height) + sharedDoorLayer(combat.scene_grid,width,height) + groundItemLayer(combat,width,height) + objectLayer(combat.scene_grid) : ""}${obstacleLayer}${wallLayer}${draftLayer}
+        ${sharedFootprints && scene.grid_enabled ? renderSharedGridLines(width, height, getSceneGridSize(scene)) : ""}
       </svg>
       ${sharedVision ? renderSharedVisionMask(sharedVision, width, height) : renderGameBoardVisionOverlay(vision, scene)}
       ${sharedSteps.length ? `<div class="shared-map-steps" aria-label="Соседние клетки">
         ${sharedSteps.map(({x,y,direction,label}) => `<button class="shared-map-step" type="button"
-          style="left:${pctX(x)}%;top:${pctY(y)}%;" data-shared-map-step data-shared-command="${direction}"
-          aria-label="Шаг: ${label}" title="Шаг: ${label}"><span aria-hidden="true"></span></button>`).join("")}
+          style="left:${pctX(x)}%;top:${pctY(y)}%;" data-shared-map-step="${direction}" data-cell-x="${x}" data-cell-y="${y}"
+          aria-label="Маршрут: ${label}" title="Маршрут: ${label}"><span aria-hidden="true"></span></button>`).join("")}
       </div>` : ""}
       <svg class="master-runtime-route-preview-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
         <line data-master-runtime-route-line x1="0" y1="0" x2="0" y2="0"></line>
@@ -7439,7 +7450,7 @@ function renderCombatSceneMap(combat = {}, { compact = false, canManage = false,
       ${!compact ? `<div class="master-runtime-map-target-feedback" data-master-map-target-feedback role="status" hidden></div>` : ""}
       <div class="master-runtime-scene-map-meta">
         <strong>${escapeHtml(scene.map_name || "Карта сцены")}</strong>
-        <small>${escapeHtml(String(scene.grid_size_ft || 5))} фт. • ${escapeHtml(sharedFootprints ? sharedLightNames[combat.scene_grid?.ambient_light || "bright"] : scene.light || "свет")} • ${vision?.mode === "token" ? `взгляд: ${escapeHtml(vision.observer?.name || "токен")}` : sharedVision ? "обзор персонажа" : "вид GM"}</small>
+        <small>${escapeHtml(String(scene.grid_size_ft || 5))} фт. • ${escapeHtml(sharedFootprints ? sharedLightNames[combat.scene_grid?.ambient_light || "bright"] : scene.light || "свет")} • ${vision?.mode === "token" ? `взгляд: ${escapeHtml(vision.observer?.name || "токен")}` : sharedVision ? "обзор персонажа" : canManage ? "вид GM" : "вид игрока"}</small>
       </div>
       ${tokens || `<div class="master-runtime-scene-map-empty">Участники появятся здесь после старта боя.</div>`}
     </div>`;
@@ -7861,7 +7872,6 @@ function renderCombatMovementPanel(table, canManage = false) {
         <div><small>Позиция</small><strong>X${escapeHtml(String(Math.round(token.x)))} Y${escapeHtml(String(Math.round(token.y)))} Z${escapeHtml(String(Math.round(token.z || 0)))}</strong></div>
         <div><small>Шаг стоит</small><strong>${escapeHtml(String(previewCost))} фт.</strong></div>
       </div>
-      ${movementRuleBadges(rule)}
       ${reasons}
       <div class="master-runtime-move-maneuvers">
         <button class="btn" type="button" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="dash_action" data-entry-id="${escapeHtml(entry.entry_id)}" ${canAction ? "" : "disabled"}>Рывок • действие</button>
@@ -7870,15 +7880,15 @@ function renderCombatMovementPanel(table, canManage = false) {
         ${bonusMovement.disengage ? `<button class="btn" type="button" title="${escapeHtml(bonusMovement.disengageReason)}" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="disengage_bonus" data-entry-id="${escapeHtml(entry.entry_id)}" ${canBonusDisengage ? "" : "disabled"}>Отход • бонус</button>` : ""}
         <button class="btn" type="button" data-master-runtime-action="combat-move-maneuver" data-move-maneuver="stand_prone" data-entry-id="${escapeHtml(entry.entry_id)}" ${canStand ? "" : "disabled"}>Встать</button>
       </div>
-      <label class="master-runtime-move-distance">Шаг, фт.<input id="masterRuntimeMoveDistance" type="number" min="1" value="${escapeHtml(String(step))}" ${disabled}></label>
+      <div class="room-step-controls"><label class="master-runtime-move-distance">Шаг, фт.<input id="masterRuntimeMoveDistance" type="number" min="1" value="${escapeHtml(String(step))}" ${disabled}></label>
       <div class="master-runtime-move-grid">${directionButtons}</div>
       <div class="master-runtime-move-preview-status" data-master-runtime-move-preview-status hidden></div>
       <div class="master-runtime-move-height">
         <button class="btn" type="button" data-master-runtime-action="move-combat-token" data-move-dir="up" data-entry-id="${escapeHtml(entry.entry_id)}" ${disabled}>Высота +</button>
         <button class="btn" type="button" data-master-runtime-action="move-combat-token" data-move-dir="down" data-entry-id="${escapeHtml(entry.entry_id)}" ${disabled}>Высота −</button>
       </div>
-      <label class="master-runtime-move-free"><input id="masterRuntimeMoveFree" type="checkbox" ${canManage ? "" : "disabled"}> GM: не тратить движение</label>
-      <p class="master-runtime-muted">Рывок и Отход обычно тратят действие. Бонусная кнопка появляется только при распознанной особенности вроде «Хитрого действия» или «Ловкого побега».</p>
+      ${canManage ? `<label class="master-runtime-move-free"><input id="masterRuntimeMoveFree" type="checkbox" ${canManage ? "" : "disabled"}> Без расхода движения</label>` : ""}
+      </div>
     </section>
   `;
 }
@@ -7969,9 +7979,9 @@ function renderDiceDrawer(table) {
   const combat = normalizeCombat(table?.combat, table);
   const open = MASTER_ROOM_STATE.ui.diceDrawerOpen;
   return `
-    <details class="master-runtime-panel master-runtime-dice-drawer" ${open ? "open" : ""}>
-      <summary>🎲 Кубы <small>${combat.last_roll ? escapeHtml(`${combat.last_roll.total} ${combat.last_roll.dice || ""}`) : "быстро"}</small></summary>
-      <div class="master-runtime-dice-grid">
+    <details data-battle-disclosure="dice" class="master-runtime-dice-drawer" ${open ? "open" : ""}>
+      <summary title="Быстрый бросок без расхода действия"><span aria-hidden="true">⚄</span> Кубы <small>${combat.last_roll ? escapeHtml(`${combat.last_roll.total} ${combat.last_roll.dice || ""}`) : ""}</small></summary>
+      <div class="room-dice-box"><div class="master-runtime-dice-grid">
         ${["d4", "d6", "d8", "d10", "d12", "d20", "d100"].map((die) => `
           <button class="btn" type="button" data-master-runtime-roll-die="${die}">${die.toUpperCase()}</button>
         `).join("")}
@@ -7979,82 +7989,73 @@ function renderDiceDrawer(table) {
       <div class="master-runtime-last-roll">
         ${combat.last_roll ? `<strong>${escapeHtml(String(combat.last_roll.total))}</strong><span>${escapeHtml(combat.last_roll.dice || "")}</span>` : `<span>Последний бросок появится здесь.</span>`}
       </div>
+      </div>
     </details>
   `;
 }
 
 function renderShellHeader(table, canManage) {
-  const members = safeArray(table?.members);
-  const combat = normalizeCombat(table?.combat, table);
-  // Round 37: убрали верхнюю командную линию из hero. Быстрые команды теперь
-  // живут в контексте вкладки, а hero остаётся спокойной паспортной шапкой стола.
-  return `
-    <header class="master-runtime-hero master-runtime-hero-clean">
-      <div class="master-runtime-brand">
-        <div class="master-runtime-gm-avatar">
-          ${renderAvatar(getCurrentUser()?.avatar_url || table?.members?.[0]?.portrait_url || "", table?.owner_label || "GM", "master-runtime-gm-avatar")}
-          <span>${canManage ? "GM" : "PLAYER"}</span>
-        </div>
-        <div>
-          <div class="master-runtime-kicker">Master Room</div>
-          <h2>${escapeHtml(table?.title || "Стол не выбран")}</h2>
-          <div class="master-runtime-subline">
-            <span>${escapeHtml(table?.campaign || "Кампания")}</span>
-            <span>•</span>
-            <span>ID: ${escapeHtml(table?.token || "—")}</span>
-            <span>•</span>
-            <span>${canManage ? "GM layer" : "player layer"}</span>
-            <button class="master-runtime-inline-lobby" type="button" data-master-runtime-action="back-to-table-list">← к столам</button>
-            <button class="master-runtime-inline-exit" type="button" data-master-runtime-action="exit-to-cabinet">← в кабинет</button>
-          </div>
-        </div>
+  const combat = canManage ? normalizeCombat(table.combat, table) : null;
+  const user = getCurrentUser();
+  const action = (key,label) => `<button type="button" data-master-runtime-action="${key}">${label}</button>`;
+  return `<header class="room-heading">
+    <div class="room-title">
+      <div class="room-portrait" aria-hidden="true">${renderAvatar(user?.avatar_url, canManage ? table.owner_label || "М" : user?.username || "И", "room-face")}</div>
+      <div>
+        <small>${canManage ? "Мастер" : "Игрок"} · ${escapeHtml(table.campaign || "Кампания")}</small>
+        <h2>${escapeHtml(table.title)}</h2>
       </div>
-      <div class="master-runtime-hero-stats">
-        ${renderMetric("Сессия", table ? "активна" : "нет", "●")}
-        ${renderMetric("Онлайн", members.filter((m) => m.online).length, "◉")}
-        ${renderMetric("Сцена", clampText(table?.scene || "—", 22), "✦")}
-        ${renderMetric("Раунд", combat.active ? combat.round : "—", "⚔")}
-      </div>
-    </header>
-  `;
+    </div>
+    ${canManage ? `<div class="room-summary">
+      <span>ID ${escapeHtml(table.token)}</span><span>В сети · ${safeArray(table.members).filter(m=>m.online).length}</span>
+      <span>${escapeHtml(table.scene || "Стартовая сцена")}${combat.active ? ` · Раунд ${combat.round}` : ""}</span>
+    </div>` : ""}
+    <div class="room-links">
+      ${ownsLocalTable(table) ? action("toggle-local-view",canManage ? "Вид игрока" : "Вид мастера") : ""}
+      ${action("back-to-table-list","К столам")}${action("exit-to-cabinet","В кабинет")}
+    </div>
+  </header>`;
 }
 
 function renderTableTabs(table = getActiveTable(), canManage = false) {
   const tabs = getVisibleMasterTabs(table, canManage);
-  return `
-    <nav class="master-runtime-tabs" aria-label="Master Room tabs">
-      ${tabs.map((tab) => `
-        <button class="master-runtime-tab ${MASTER_ROOM_STATE.activeTab === tab.key ? "active" : ""}" type="button" data-master-runtime-tab="${escapeHtml(tab.key)}">
-          <span>${escapeHtml(tab.icon)}</span>
-          <strong>${escapeHtml(tab.label)}</strong>
-          <small>${escapeHtml(tab.hint)}</small>
-        </button>
-      `).join("")}
-    </nav>
-  `;
+  if (tabs.length < 2) return "";
+  return `<nav class="room-sections" aria-label="Разделы стола">
+    ${tabs.map(tab => `<button type="button" data-master-runtime-tab="${tab.key}"
+      ${MASTER_ROOM_STATE.activeTab === tab.key ? 'aria-current="page"' : ""}>
+      <span aria-hidden="true">${tab.icon}</span>${!canManage && tab.key === "table" ? "Сцена" : escapeHtml(tab.label)}
+    </button>`).join("")}
+  </nav>`;
 }
 
 function renderLobby() {
   return `
     <div class="master-runtime-lobby">
-      <h2 class="master-runtime-lobby-title">Столы</h2>
+      <header class="master-runtime-lobby-title room-banner">
+        <small>Master Room</small><h2>Игровые столы</h2>
+      </header>
       <section class="master-runtime-lobby-card master-runtime-lobby-join">
-        <h3>Войти по коду</h3>
+        <h3>Войти в партию</h3>
+        <p>Введите код приглашения от мастера.</p>
         <div class="master-runtime-lobby-join-fields">
-          <input id="masterRuntimeJoinToken" aria-label="Код приглашения" value="${escapeHtml(MASTER_ROOM_STATE.joinToken)}" placeholder="Код приглашения">
-          <button class="btn btn-primary" type="button" data-master-runtime-action="join-table">Войти в стол</button>
+          <input id="masterRuntimeJoinToken" aria-label="Код приглашения" value="${escapeHtml(MASTER_ROOM_STATE.joinToken || "")}" placeholder="Код приглашения">
+          <button class="btn btn-primary" type="button" data-master-runtime-action="join-table">Войти</button>
         </div>
       </section>
+      ${getToken() ? `<section class="master-runtime-lobby-card room-shared">
+        <h3>Общий стол</h3>
+        <label>Карта <select id="shared-start-map"><option value="river-fort">Переправа</option><option value="blank">Пустое поле / своя карта</option></select></label>
+        <div class="master-runtime-lobby-join-fields">
+          <input aria-label="Название общего стола" id="masterRuntimeSharedTitle" maxlength="120" placeholder="Название стола">
+          <button class="btn btn-primary" type="button" data-master-runtime-action="create-shared-table">Создать</button>
+        </div>
+      </section>` : ""}
       <section class="master-runtime-lobby-card master-runtime-lobby-create">
-        <h3>Создать стол</h3>
+        <h3>Подготовка сессии</h3>
+        <label>Карта <select id="local-start-map"><option value="river-fort">Переправа</option><option value="blank">Пустое поле / своя карта</option></select></label>
         <div class="master-runtime-lobby-actions">
           <button class="btn btn-primary" type="button" data-master-runtime-action="quick-create-table">Быстрый стол</button>
-          <button class="btn" type="button" data-master-runtime-action="toggle-create" aria-expanded="${MASTER_ROOM_STATE.ui.createOpen}"${MASTER_ROOM_STATE.ui.createOpen ? ' aria-controls="masterRuntimeCreateDrawer"' : ""}>Настроить стол</button>
-          ${getToken() ? `<details class="master-runtime-drawer">
-            <summary>Общий стол для партии</summary>
-            <label>Название <input id="masterRuntimeSharedTitle" maxlength="120" placeholder="Например, Зал стражи"></label>
-            <button class="btn btn-primary" type="button" data-master-runtime-action="create-shared-table">Создать</button>
-          </details>` : ""}
+          <button class="btn" type="button" data-master-runtime-action="toggle-create" aria-expanded="${MASTER_ROOM_STATE.ui.createOpen}"${MASTER_ROOM_STATE.ui.createOpen ? ' aria-controls="masterRuntimeCreateDrawer"' : ""}>${MASTER_ROOM_STATE.ui.createOpen ? "Свернуть" : "Настроить"}</button>
         </div>
       </section>
       ${MASTER_ROOM_STATE.ui.createOpen ? renderCreateDrawer() : ""}
@@ -8093,7 +8094,7 @@ function renderTableList(compact = false) {
   const tables = query
     ? allTables.filter((table) => [table.title, table.campaign, table.scene, table.token].some((value) => String(value || "").toLowerCase().includes(query)))
     : allTables;
-  if (!allTables.length) return `<div class="master-runtime-empty">Сохранённых столов пока нет.</div>`;
+  if (!allTables.length) return `<div class="master-runtime-empty">Здесь появятся ваши сохранённые столы.</div>`;
   if (!tables.length) return `<div class="master-runtime-empty">По этому поиску столы не найдены.</div>`;
   return `
     <section class="master-runtime-table-list ${compact ? "compact" : ""}">
@@ -8158,9 +8159,8 @@ function renderRightRail(table, canManage) {
     <aside class="master-runtime-rail master-runtime-rail-context master-runtime-rail-combat">
       ${renderCombatRailDrawer(canManage ? "GM-инструменты" : "Ход боя", canManage ? "служебные действия" : "player layer", gmTools, { kind: "tools", open: false })}
       ${renderCombatRailDrawer("Мини-карта и сцена", "открыть обзор", renderCombatSceneMiniPanel(table, canManage), { kind: "scene", open: false })}
-      ${renderCombatRailDrawer("Выбранный токен", "цель и быстрые действия", renderCombatSelectedPanel(table, canManage), { kind: "selected", open: true })}
+      ${renderCombatRailDrawer("Выбранный токен", "цель и быстрые действия", renderCombatSelectedPanel(table, canManage), { kind: "selected", open: false })}
       ${renderCombatRailDrawer("Движение хода", "позиция и манёвры", renderCombatMovementPanel(table, canManage), { kind: "movement", open: false })}
-      ${renderDiceDrawer(table)}
     </aside>
   `;
 }
@@ -8335,70 +8335,80 @@ function eventIcon(type) {
   return map[value] || "•";
 }
 
-function renderTableOverview(table, canManage) {
-  const members = safeArray(table.members);
-  return `
-    <div class="master-runtime-stage master-runtime-stage-table">
-      <section class="master-runtime-panel master-runtime-scene-card">
-        <div class="master-runtime-panel-head">
-          <span>Текущий стол</span>
-          ${canManage ? `<div class="master-runtime-panel-head-actions"><button class="btn" type="button" data-master-runtime-action="save-scene">Сохранить сцену</button><button class="btn btn-danger" type="button" data-master-runtime-delete-table="${escapeHtml(table.id)}">Удалить стол</button></div>` : ""}
-        </div>
-        <div class="master-runtime-scene-grid">
-          <div class="master-runtime-scene-image"><span>✦</span></div>
-          <div class="master-runtime-scene-copy">
-            <label>Название<input id="masterRuntimeSceneTitle" value="${escapeHtml(table.title)}" ${canManage ? "" : "disabled"}></label>
-            <label>Активная сцена<input id="masterRuntimeSceneName" value="${escapeHtml(table.scene)}" ${canManage ? "" : "disabled"}></label>
-            <label>Описание<textarea id="masterRuntimeSceneDescription" rows="4" ${canManage ? "" : "disabled"}>${escapeHtml(table.scene_description || "")}</textarea></label>
-          </div>
-        </div>
-        <div class="master-runtime-actions-row master-runtime-context-actions-row">
-          ${renderContextNavButtons("table", canManage)}
-        </div>
-      </section>
-      <section class="master-runtime-panel">
-        <div class="master-runtime-panel-head"><span>Обзор стола</span><small>${escapeHtml(table.token)}</small></div>
-        <div class="master-runtime-overview-grid">
-          ${renderMetric("Игроки", members.length, "⚜")}
-          ${renderMetric("Онлайн", members.filter((m) => m.online).length, "●")}
-          ${renderMetric("Доступы", Object.keys(table.access || {}).length, "▣")}
-          ${renderMetric("Торговцы", safeArray(table.traders).length, "◍")}
-          ${renderMetric("Выдачи", safeArray(table.grants).length, "✦")}
-          ${renderMetric("События", safeArray(table.events).length, "☷")}
-        </div>
-      </section>
-      ${renderPlayerLayerPreview(table, canManage)}
-      ${renderTableList()}
-    </div>
-  `;
+function renderCampaignOverview(table) {
+  const notes=getVisibleMasterNotes(table,true);
+  const events=safeArray(table.events);
+  const go=(key,title)=>`<button type="button" class="btn" data-master-runtime-tab="${key}">${title}</button>`;
+  return `<div class="campaign-home">
+    <section class="campaign-scene">
+      <small>Текущая сцена</small>
+      <h2>${escapeHtml(table.scene || "Начало приключения")}</h2>
+      <p>${escapeHtml(table.scene_description || "Добавьте описание сцены, чтобы задать начало приключения.")}</p>
+      <div class="campaign-actions">
+        <button type="button" class="btn btn-primary" data-master-runtime-action="open-game-board">Редактор карты</button>
+        ${go("combat",table.combat?.active ? "К бою" : "Подготовить бой")}
+      </div>
+      <details><summary>Изменить сцену и стол</summary>
+        <label>Название стола<input id="masterRuntimeSceneTitle" value="${escapeHtml(table.title)}"></label>
+        <label>Сцена<input id="masterRuntimeSceneName" value="${escapeHtml(table.scene)}"></label>
+        <label>Описание<textarea id="masterRuntimeSceneDescription" rows="4">${escapeHtml(table.scene_description)}</textarea></label>
+        <div class="campaign-actions"><button type="button" class="btn btn-primary" data-master-runtime-action="save-scene">Сохранить сцену</button>
+        <button type="button" class="btn btn-danger" data-master-runtime-delete-table="${escapeHtml(table.id)}">Удалить стол</button></div>
+      </details>
+    </section>
+    ${renderCampaignParty(table,true)}
+    <section class="campaign-tools"><h3>Быстрые действия</h3>
+      <div class="campaign-actions"><button type="button" class="btn" data-master-runtime-action="open-map">Карта мира</button>${go("grants","Выдать награду")}${go("traders","Торговцы · "+safeArray(table.traders).length)}
+      <button type="button" class="btn" data-master-runtime-action="open-inventory">Инвентарь</button>
+      <button type="button" class="btn" data-master-runtime-action="open-lss">Лист персонажа</button></div>
+      <details><summary>Что открыто игрокам</summary>
+      ${["scene","map","journal"].map((k,i)=>`<p>${["Сцена","Карта","Журнал"][i]} · ${escapeHtml(accessLabel(table.access[k]))}</p>`).join("")}${go("access","Изменить доступ")}</details>
+    </section>
+    <section><header><h3>Заметки</h3>${go("notes","Открыть")}</header>
+      ${notes.slice(0,3).map(n=>`<p><strong>${escapeHtml(n.title)}</strong><br>${escapeHtml(clampText(n.text,115))}</p>`).join("")||"<p>Здесь появятся последние заметки к сессии.</p>"}
+    </section>
+    <section><header><h3>Журнал</h3>${go("journal","Все события")}</header>
+      ${events.slice(0,3).map(e=>`<p>${escapeHtml(e.title)}${e.description?" · "+escapeHtml(clampText(e.description,90)):""}</p>`).join("")||"<p>Событий пока нет.</p>"}
+    </section>
+    <details class="campaign-tables"><summary>Другие столы</summary>${renderTableList()}</details>
+  </div>`;
 }
 
-function renderPlayerLayerPreview(table, canManage) {
-  const members = safeArray(table.members).slice(0, 5);
-  return `
-    <section class="master-runtime-panel master-runtime-player-layer">
-      <div class="master-runtime-panel-head"><span>Player Layer Preview</span><small>что видят игроки</small></div>
-      <div class="master-runtime-player-layer-grid">
-        <div>
-          <strong>Сцена</strong>
-          <p>${escapeHtml(table.scene || "Сцена не выбрана")}</p>
-          <small>${escapeHtml(clampText(table.scene_description || "Описание сцены скрыто или не заполнено.", 120))}</small>
-        </div>
-        <div>
-          <strong>Партия</strong>
-          <div class="master-runtime-mini-roster">${members.map((m) => `<span>${renderAvatar(m.portrait_url, m.nickname, "master-runtime-mini-avatar")} ${escapeHtml(m.selected_character_name || m.nickname)}</span>`).join("")}</div>
-        </div>
-        <div>
-          <strong>Открытая информация</strong>
-          <ul>
-            <li>Сцена: ${escapeHtml(accessLabel(table.access.scene))}</li>
-            <li>Карта: ${escapeHtml(accessLabel(table.access.map))}</li>
-            <li>Журнал: ${escapeHtml(accessLabel(table.access.journal))}</li>
-          </ul>
-        </div>
+function renderCampaignParty(table, manage = false) {
+  const members = safeArray(table.members);
+  const tag = manage ? "button" : "div";
+  return `<section class="campaign-party"><header><h3>Партия · ${members.length}</h3>
+    ${manage ? '<button class="btn" type="button" data-master-runtime-tab="party">Управление</button>' : ""}</header>
+    ${members.map(m => {
+      const name = m.selected_character_name || m.nickname || "Участник";
+      const details = manage ? [m.class_name, m.level && m.level+" ур."].filter(Boolean) : [];
+      details.push(m.online ? "В сети" : "Не в сети");
+      return `<${tag} class="campaign-member" ${manage ? `type="button" data-master-runtime-select-member="${escapeHtml(m.id)}"` : ""}>
+        ${renderAvatar(m.portrait_url,name,"master-runtime-mini-avatar")}
+        <span class="campaign-member-name"><strong>${escapeHtml(name)}</strong>
+        <small>${escapeHtml(details.join(" · "))}</small></span>${manage ? "›" : ""}
+      </${tag}>`;
+    }).join("") || "<p>За столом пока нет участников.</p>"}
+  </section>`;
+}
+
+function renderTableOverview(table, canManage) {
+  if (canManage) return renderCampaignOverview(table);
+  const scene = isVisibleAccessValue(table.access.scene);
+  const map = isVisibleAccessValue(table.access.map) && canSeeMasterTab("combat",table,false);
+  return `<div class="campaign-home player-home">
+    <section class="campaign-scene">
+      <small>${scene ? "Текущая сцена" : "За столом"}</small>
+      <h2>${escapeHtml(scene ? table.scene : table.title)}</h2>
+      ${scene && table.scene_description ? `<p>${escapeHtml(table.scene_description)}</p>` : ""}
+      <div class="campaign-actions">
+        ${map ? '<button type="button" class="btn btn-primary" data-master-runtime-action="open-game-board">На карту</button>' : ""}
+        <button type="button" class="btn" data-master-runtime-action="open-lss">Мой персонаж</button>
+        <button type="button" class="btn" data-master-runtime-action="open-inventory">Инвентарь</button>
       </div>
     </section>
-  `;
+    ${renderCampaignParty(table)}
+  </div>`;
 }
 
 function accessLabel(value) {
@@ -8407,100 +8417,79 @@ function accessLabel(value) {
 }
 
 function renderPartyStage(table, canManage) {
+  if (!canManage) return renderTableOverview(table, false);
   const members = safeArray(table.members);
+  const selected = members.find(m => String(m.id) === String(MASTER_ROOM_STATE.ui.selectedMemberId)) || members[0];
   return `
     <div class="master-runtime-stage master-runtime-stage-party">
       <section class="master-runtime-panel master-runtime-party-grid-panel">
-        <div class="master-runtime-panel-head">
-          <span>Текущая партия</span>
-          ${canManage ? `<button class="btn" type="button" data-master-runtime-action="add-current-user">Добавить себя/LSS</button>` : ""}
+        <div class="master-runtime-panel-head"><span>Партия · ${members.length}</span></div>
+        <div class="room-party-actions">
+          <button class="btn btn-primary" type="button" data-master-runtime-action="add-current-user">Добавить себя</button>
+          <button class="btn" type="button" data-master-runtime-action="add-manual-member">Добавить вручную</button>
         </div>
-        ${renderMasterPartyProfileAudit(table)}
         <div class="master-runtime-party-grid">
-          ${members.length ? members.map((member) => renderMemberCard(member, canManage)).join("") : `<div class="master-runtime-empty">В партии пока никого нет.</div>`}
-          ${canManage ? `<button class="master-runtime-invite-slot" type="button" data-master-runtime-action="add-manual-member">＋<span>Пригласить игрока</span></button>` : ""}
+          ${members.map(member => renderMemberCard(member, member === selected)).join("") || '<p>Добавьте первого участника, чтобы выбрать его лист.</p>'}
+        </div>
+        ${members.length ? renderMasterPartyProfileAudit(table) : ""}
+        <div class="room-party-actions">
+          <button class="btn" type="button" data-master-runtime-action="open-lss">Мой персонаж</button>
+          <button class="btn" type="button" data-master-runtime-action="open-inventory">Мой инвентарь</button>
         </div>
       </section>
-      ${renderSelectedMemberPanel(table, canManage)}
-    </div>
-  `;
+      ${selected ? renderSelectedMemberPanel(table, canManage, selected) : ""}
+    </div>`;
 }
 
-function renderMemberCard(member, canManage) {
-  const readiness = member?.lss_readiness && typeof member.lss_readiness === "object" ? member.lss_readiness : {};
-  const readinessLabel = getMasterLssReadinessLabel(readiness);
-  const readinessDetails = safeArray(readiness.rows)
-    .filter((row) => row.blocking || row.status === "error")
-    .slice(0, 6)
-    .map((row) => `${displayText(row.title, row.key)}${row.detail ? `: ${displayText(row.detail, "")}` : ""}`)
-    .join(" • ");
-  const readinessIcon = readiness.status === "ready" ? "✓" : readiness.status === "review" ? "!" : readiness.status === "blocked" ? "×" : "◌";
-  return `
-    <article class="master-runtime-member-card ${String(member.id) === String(MASTER_ROOM_STATE.ui.selectedMemberId) ? "active" : ""}" data-lss-readiness="${escapeHtml(readiness.status || "legacy")}">
-      <button type="button" data-master-runtime-select-member="${escapeHtml(member.id)}">
-        <div class="master-runtime-member-avatar">${renderAvatar(member.portrait_url, member.nickname, "master-runtime-member-avatar")}</div>
-        <div class="master-runtime-member-copy">
-          <strong>${escapeHtml(member.selected_character_name || member.nickname)}</strong>
-          <span>${escapeHtml(member.class_name)} ${escapeHtml(member.level)} ур.${member.subclass ? ` • ${escapeHtml(member.subclass)}` : ""}</span>
-          <small>${member.online ? "● онлайн" : "○ офлайн"} • ${escapeHtml(readinessIcon)} ${escapeHtml(readinessLabel)}</small>
-        </div>
-        <div class="master-runtime-member-level">${escapeHtml(String(member.level || 1))}</div>
-      </button>
-      <div class="master-runtime-bars">
-        <span><em style="width:${hpPercent(member)}%"></em></span>
-        <small>HP ${escapeHtml(String(member.hp_current))} / ${escapeHtml(String(member.hp_max))}</small>
-      </div>
-      <div class="master-runtime-selected-combat-chips" title="${escapeHtml(readinessDetails || readinessLabel)}">
-        <span>${escapeHtml(`${readinessIcon} ${readinessLabel}`)}</span>
-        ${member.lss_bridge_mode ? `<span>${escapeHtml(member.lss_bridge_mode === "compiled" ? "compiled LSS" : "legacy LSS")}</span>` : ""}
-        ${member.profile_binding_id ? `<span title="${escapeHtml(member.profile_binding_id)}">снимок изолирован</span>` : `<span>снимок не закреплён</span>`}
-        ${member.attacks_per_action > 1 ? `<span>${escapeHtml(String(member.attacks_per_action))} атаки/действие</span>` : ""}
-      </div>
-      <div class="master-runtime-card-actions">
-        ${canManage ? `<button class="btn" type="button" data-master-runtime-action="sync-member-lss" data-member-id="${escapeHtml(member.id)}">Связать LSS</button>` : ""}
-        <button class="btn" type="button" data-master-runtime-action="open-lss">Открыть LSS</button>
-        <button class="btn" type="button" data-master-runtime-action="open-inventory">Снаряжение</button>
-      </div>
-    </article>
-  `;
+function renderMemberCard(member, active) {
+  const name = member.selected_character_name || member.nickname;
+  const readiness = member.lss_readiness || {};
+  const issue = readiness.status === "blocked" || readiness.status === "review";
+  const hp = [member.hp_current,member.hp_max].map(n => escapeHtml(String(n ?? "—"))).join(" / ");
+  return `<button class="room-hero" type="button" aria-pressed="${active}" data-master-runtime-select-member="${escapeHtml(member.id)}">
+    ${renderAvatar(member.portrait_url,name,"room-hero-face")}
+    <span class="room-hero-info">
+      <strong>${escapeHtml(name)}</strong>
+      <span>${escapeHtml([member.class_name,member.level && member.level+" ур.",member.online ? "В сети" : "Не в сети"].filter(Boolean).join(" · "))}</span>
+      <span class="room-hp"><meter min="0" max="100" value="${hpPercent(member)}" aria-label="Здоровье"></meter>ОЗ ${hp}</span>
+      ${issue ? `<small>${escapeHtml(getMasterLssReadinessLabel(readiness))}</small>` : ""}
+    </span>
+  </button>`;
 }
 
-function renderSelectedMemberPanel(table, canManage) {
-  const selected = safeArray(table.members).find((m) => String(m.id) === String(MASTER_ROOM_STATE.ui.selectedMemberId)) || safeArray(table.members)[0];
-  if (!selected) return `<section class="master-runtime-panel"><div class="master-runtime-empty">Выбери участника.</div></section>`;
+function renderSelectedMemberPanel(table, canManage, selected) {
   return `
     <section class="master-runtime-panel master-runtime-selected-member">
-      <div class="master-runtime-panel-head"><span>Выбранный участник</span><small>${escapeHtml(selected.role)}</small></div>
+      <div class="master-runtime-panel-head"><span>Лист участника</span><button class="btn room-back-party" type="button" data-party-return>К списку</button></div>
       <div class="master-runtime-selected-layout">
-        <div class="master-runtime-selected-portrait">${renderAvatar(selected.portrait_url, selected.nickname, "master-runtime-selected-portrait")}</div>
+        <div class="master-runtime-selected-portrait">${renderAvatar(selected.portrait_url, selected.selected_character_name || selected.nickname, "master-runtime-selected-portrait")}</div>
         <div>
           <h3>${escapeHtml(selected.selected_character_name || selected.nickname)}</h3>
-          <p>${escapeHtml(selected.race)} • ${escapeHtml(selected.class_name)} • ${escapeHtml(String(selected.level))} ур.</p>
+          <p>${escapeHtml([selected.race,selected.class_name,selected.subclass,selected.level && selected.level+" ур."].filter(Boolean).join(" · "))}</p>
           ${safeArray(selected.class_progression).length > 1 ? `<small>${escapeHtml(safeArray(selected.class_progression).map((row) => `${displayText(row.class_name, row.class_id)} ${safeNumber(row.level, 1)}${row.subclass_name ? ` • ${row.subclass_name}` : ""}`).join(" / "))}</small>` : ""}
-          <div class="master-runtime-stat-line"><span>КД ${escapeHtml(String(selected.ac))}</span><span>Иниц. ${escapeHtml(String(selected.initiative))}</span><span>HP ${escapeHtml(String(selected.hp_current))}/${escapeHtml(String(selected.hp_max))}</span></div>
-          <div class="master-runtime-selected-combat-chips">
-            <span>${escapeHtml(getMasterLssReadinessLabel(selected.lss_readiness || {}))}</span>
-            <span>${escapeHtml(selected.lss_bridge_mode === "compiled" ? "compiled LSS" : "legacy LSS")}</span>
-            <span>${escapeHtml(String(Math.max(1, safeNumber(selected.attacks_per_action, 1))))} атаки/действие</span>
+          <div class="master-runtime-stat-line"><span>КД ${escapeHtml(String(selected.ac))}</span><span>Иниц. ${escapeHtml(String(selected.initiative))}</span><span>ОЗ ${escapeHtml(String(selected.hp_current))}/${escapeHtml(String(selected.hp_max))}</span></div>
+          <div class="room-traits">
+            ${selected.lss_readiness?.status && selected.lss_readiness.status !== "legacy" ? `<span>${escapeHtml(getMasterLssReadinessLabel(selected.lss_readiness))}</span>` : ""}
+            <span>${escapeHtml(selected.profile_binding_id ? "Лист закреплён" : "Лист не закреплён")}</span>
+            <span>Атак за действие · ${escapeHtml(String(Math.max(1, safeNumber(selected.attacks_per_action, 1))))}</span>
             ${safeArray(selected.class_resources).slice(0, 4).map((resource) => `<span>${escapeHtml(`${displayText(resource.label || resource.key, "Ресурс")}: ${getMasterClassResourceDisplay(resource)}`)}</span>`).join("")}
           </div>
         </div>
       </div>
       <div class="master-runtime-actions-row master-runtime-context-actions-row">
-        <button class="btn" type="button" data-master-runtime-action="open-lss">Открыть LSS</button>
-        <button class="btn" type="button" data-master-runtime-action="open-inventory">Инвентарь</button>
-        <button class="btn" type="button" data-master-runtime-tab-shortcut="combat">В бой</button>
+        <button class="btn btn-primary" type="button" data-master-runtime-tab-shortcut="combat">К бою</button>
+        <button class="btn" type="button" data-master-runtime-action="sync-member-lss" data-member-id="${escapeHtml(selected.id)}">Привязать мой лист</button>
       </div>
       ${safeArray(selected.lss_readiness?.rows).length ? `
         <details class="master-runtime-drawer" ${selected.lss_readiness?.status === "blocked" ? "open" : ""}>
-          <summary>Проверка профиля LSS • ${escapeHtml(getMasterLssReadinessLabel(selected.lss_readiness || {}))}</summary>
+          <summary>Проверка листа • ${escapeHtml(getMasterLssReadinessLabel(selected.lss_readiness || {}))}</summary>
           <div class="master-runtime-selected-combat-breakdown">
             ${safeArray(selected.lss_readiness.rows).map((row) => `<p><span>${escapeHtml(`${row.status === "ok" ? "✓" : row.status === "error" ? "×" : row.status === "warning" ? "!" : "•"} ${displayText(row.title, row.key)}`)}</span><strong>${escapeHtml(row.blocking ? "блокирует" : row.repairable ? "можно исправить" : "")}</strong></p>${row.detail ? `<small>${escapeHtml(displayText(row.detail, ""))}</small>` : ""}`).join("")}
           </div>
         </details>
       ` : ""}
       <details class="master-runtime-drawer"><summary>Видимость для игроков</summary>${renderVisibilityEditor(selected, canManage)}</details>
-      ${canManage ? `<button class="btn btn-danger" type="button" data-master-runtime-remove-member="${escapeHtml(selected.id)}">Удалить из стола</button>` : ""}
+      ${canManage ? `<button class="btn btn-danger" type="button" data-master-runtime-remove-member="${escapeHtml(selected.id)}">Убрать из партии</button>` : ""}
     </section>
   `;
 }
@@ -8522,14 +8511,6 @@ function renderVisibilityEditor(member, canManage) {
   `;
 }
 
-function renderCharactersStage(table, canManage) {
-  return `
-    <div class="master-runtime-stage master-runtime-stage-characters">
-      ${renderPartyStage(table, canManage)}
-    </div>
-  `;
-}
-
 function renderAccessStage(table, canManage) {
   const fields = [
     ["scene", "Описание сцены"], ["map", "Карты и маркеры"], ["quests", "Задания"], ["notes", "Заметки"], ["inventory", "Инвентарь"], ["combat", "Бой"], ["journal", "Журнал"], ["traders", "Торговцы"], ["bestiary", "Бестиарий"],
@@ -8537,7 +8518,7 @@ function renderAccessStage(table, canManage) {
   return `
     <div class="master-runtime-stage master-runtime-stage-access">
       <section class="master-runtime-panel">
-        <div class="master-runtime-panel-head"><span>Матрица видимости</span><small>${canManage ? "редактирование" : "просмотр"}</small></div>
+        <div class="master-runtime-panel-head"><span>Что видят игроки</span><small>${canManage ? "редактирование" : "просмотр"}</small></div>
         <div class="master-runtime-access-grid large">
           ${fields.map(([key, label]) => `
             <label>${escapeHtml(label)}
@@ -8549,7 +8530,7 @@ function renderAccessStage(table, canManage) {
         </div>
       </section>
       <aside class="master-runtime-panel">
-        <div class="master-runtime-panel-head"><span>Правило</span><small>GM layer</small></div>
+        <div class="master-runtime-panel-head"><span>Доступ к столу</span></div>
         <p>Мастер видит всё. Игроки видят только то, что открыто настройками стола и личной видимостью персонажа.</p>
         ${canManage ? `<button class="btn btn-primary" type="button" data-master-runtime-action="save-access">Сохранить доступы</button>` : ""}
       </aside>
@@ -8558,13 +8539,14 @@ function renderAccessStage(table, canManage) {
 }
 
 function renderTradersStage(table, canManage) {
+  const listed = safeArray(table.traders).filter(t => canManage || t.status === "open");
   const knownTraders = getKnownTraders();
   const linkedIds = new Set(safeArray(table.traders).map((trader) => String(trader.source_id || trader.id)));
   const available = knownTraders.filter((trader) => !linkedIds.has(String(trader.source_id || trader.id)));
   return `
     <div class="master-runtime-stage master-runtime-stage-traders master-runtime-stage-traders-round32">
       <section class="master-runtime-panel master-runtime-data-panel">
-        <div class="master-runtime-panel-head"><span>Торговцы текущего списка</span><small>${escapeHtml(String(safeArray(table.traders).length))}</small></div>
+        <div class="master-runtime-panel-head"><span>Торговцы за столом</span><small>${escapeHtml(String(listed.length))}</small></div>
         ${canManage ? `
           <div class="master-runtime-inline-add master-runtime-trader-add">
             <label>Из известных торговцев
@@ -8572,30 +8554,29 @@ function renderTradersStage(table, canManage) {
                 ${renderOptions(available, "", available.length ? "Выбрать торговца" : "Нет доступных торговцев")}
               </select>
             </label>
-            <label>Кастомный / временный
+            <label>Новый торговец
               <input id="masterRuntimeTraderCustom" placeholder="Имя торговца, если его ещё нет в базе">
             </label>
             <button class="btn btn-primary" type="button" data-master-runtime-action="add-trader">Добавить к столу</button>
           </div>
         ` : ""}
         <div class="master-runtime-list master-runtime-trader-list">
-          ${safeArray(table.traders).length ? safeArray(table.traders).map((trader) => `
+          ${listed.length ? listed.map((trader) => `
             <article class="master-runtime-list-row master-runtime-trader-row">
               <span>${renderAvatar(trader.portrait_url, trader.name, "master-runtime-row-avatar")}</span>
               <div><strong>${escapeHtml(displayName(trader.name))}</strong><small>${escapeHtml(displayText(trader.type, "Торговец"))} • ${escapeHtml(displayText(trader.scene || table.scene, "сцена не назначена"))}</small></div>
               <em>${escapeHtml(trader.status === "open" ? "Открыт" : "Скрыт")}</em>
               ${canManage ? `<button class="btn" type="button" data-master-runtime-remove-trader="${escapeHtml(trader.id)}">Убрать</button>` : ""}
             </article>
-          `).join("") : `<div class="master-runtime-empty">Торговцы пока не привязаны к столу. Добавь их из текущего списка торговцев проекта.</div>`}
+          `).join("") : `<div class="master-runtime-empty">${canManage ? "Выберите торговца из списка или введите имя нового." : "Сейчас нет доступных торговцев."}</div>`}
         </div>
       </section>
       <aside class="master-runtime-panel master-runtime-helper-panel">
-        <div class="master-runtime-panel-head"><span>Логика</span><small>не поле руками</small></div>
-        <p>Торговцы берутся из проекта, а будущий склад будет считаться от роли, уровня, навыка торговли и доступных item sources.</p>
-        <div class="master-runtime-quick-grid master-runtime-context-grid">
-          <button class="btn" type="button" data-master-runtime-action="open-inventory">Каталог предметов</button>
-          <button class="btn" type="button" data-master-runtime-action="open-map">Сцена/карта</button>
-          <button class="btn" type="button" data-master-runtime-tab-shortcut="journal">Журнал событий</button>
+        <div class="master-runtime-panel-head"><span>Быстрые действия</span></div>
+        <div class="campaign-actions">
+          <button class="btn" type="button" data-master-runtime-action="open-inventory">Инвентарь</button>
+          ${canManage || isVisibleAccessValue(table.access?.map) ? '<button class="btn" type="button" data-master-runtime-action="open-map">Карта мира</button>' : ""}
+          ${canSeeMasterTab("journal",table,canManage) ? '<button class="btn" type="button" data-master-runtime-tab-shortcut="journal">Журнал событий</button>' : ""}
         </div>
       </aside>
     </div>
@@ -8610,7 +8591,7 @@ function renderGrantsStage(table, canManage) {
         <div class="master-runtime-panel-head"><span>Выдача предметов</span><small>${canManage ? "GM" : "только просмотр"}</small></div>
         <div class="master-runtime-actions-row master-runtime-context-actions-row">
           <button class="btn" type="button" data-master-runtime-action="open-inventory">Открыть инвентарь</button>
-          <button class="btn" type="button" data-master-runtime-action="open-map">Карта/сцена</button>
+          <button class="btn" type="button" data-master-runtime-action="open-map">Карта мира</button>
         </div>
         ${canManage ? `
           <div class="master-runtime-form-grid master-runtime-grant-grid">
@@ -8620,13 +8601,13 @@ function renderGrantsStage(table, canManage) {
                 ${renderOptions(inventoryItems, "", inventoryItems.length ? "Выбрать известный предмет" : "Инвентарь пуст")}
               </select>
             </label>
-            <label>Кастомный предмет<input id="masterRuntimeGrantItem" placeholder="Например: Ключ от подземелья"></label>
+            <label>Свой предмет<input id="masterRuntimeGrantItem" placeholder="Например: Ключ от подземелья"></label>
             <label>Кол-во<input id="masterRuntimeGrantQty" type="number" min="1" value="1"></label>
             <label>Золото<input id="masterRuntimeGrantGold" type="number" min="0" value="0"></label>
-            <label class="span-2">Причина<input id="masterRuntimeGrantReason" placeholder="Награда за квест / находка / GM выдача"></label>
+            <label class="span-2">Причина<input id="masterRuntimeGrantReason" placeholder="Например, награда за задание"></label>
           </div>
           <div class="master-runtime-actions-row">
-            <button class="btn" type="button" data-master-runtime-action="create-custom-grant-item">＋ Создать кастомный предмет</button>
+            <button class="btn" type="button" data-master-runtime-action="create-custom-grant-item">＋ Создать свой предмет</button>
             <button class="btn btn-primary" type="button" data-master-runtime-action="grant-reward">Выдать</button>
           </div>
         ` : `<p>Выдачи управляются мастером.</p>`}
@@ -8640,11 +8621,36 @@ function renderGrantsStage(table, canManage) {
 }
 
 
+function sceneBounds(scene,start,end) {
+  const size = getSceneGridSize(scene);
+  const width = Math.max(size, Math.abs(end.x-start.x));
+  const height = Math.max(size, Math.abs(end.y-start.y));
+  return {x:Math.min(start.x,end.x,scene.width-width),y:Math.min(start.y,end.y,scene.height-height),width,height};
+}
+
+function scenePreview(scene,{tool,start,current}) {
+  const x = n => n * 100 / scene.width;
+  const y = n => n * 100 / scene.height;
+  const box = sceneBounds(scene,start,current);
+  const shape = tool === "wall"
+    ? `<line class="master-runtime-board-draft-line" x1="${x(start.x)}" y1="${y(start.y)}" x2="${x(current.x)}" y2="${y(current.y)}"/>`
+    : `<rect class="master-runtime-board-draft-rect ${tool==="darkness"?"is-darkness":""}" x="${x(box.x)}" y="${y(box.y)}" width="${x(box.width)}" height="${y(box.height)}"/>`;
+  return shape + `<circle cx="${x(start.x)}" cy="${y(start.y)}" r=".55"/>`;
+}
+
+function sceneMeasure(scene,draft) {
+  const {start,current,tool} = draft;
+  const length = Math.hypot(current.x-start.x,current.y-start.y);
+  if (tool==="wall") return length ? `Длина · ${+length.toFixed(1)} фт.` : "Укажите конец стены";
+  const {width,height} = sceneBounds(scene,start,current);
+  return `${width} × ${height} фт. · укажите второй угол`;
+}
+
 function getGameBoardToolMeta(tool = "select") {
   return ({
-    select: { label: "Токены", hint: "Выбери токен, затем кликни свободную клетку, чтобы переставить его." },
-    wall: { label: "Стена", hint: "Два клика создают стену. Она блокирует движение и обзор." },
-    obstacle: { label: "Укрытие", hint: "Два клика задают прямоугольное препятствие с половинным укрытием." },
+    select: { label: "Токены", hint: "Нажмите на объект для настройки или выберите жетон и свободную клетку для перемещения." },
+    wall: { label: "Стена", hint: "Отметьте начало и конец. Стена перекроет путь и обзор." },
+    obstacle: { label: "Укрытие", hint: "Отметьте два противоположных угла. Укрытие блокирует проход, но оставляет обзор." },
     light: { label: "Свет", hint: "Клик создаёт источник: яркий свет 20 фт., тусклый до 40 фт." },
     darkness: { label: "Тьма", hint: "Два клика создают область магической тьмы." },
     erase: { label: "Удаление", hint: "Кликни стену, препятствие, свет или тьму, чтобы удалить объект." },
@@ -8656,24 +8662,25 @@ function renderGameBoardEditorToolbar(table, combat, canManage = false) {
   const scene = normalizeCombatScene(combat.scene, table);
   const tool = MASTER_ROOM_STATE.ui.gameBoardTool || "select";
   const meta = getGameBoardToolMeta(tool);
+  const draft = MASTER_ROOM_STATE.ui.gameBoardDraft;
   const buttons = [
-    ["select", "⌖ Токены"],
+    ["select", "⌖ Выбор"],
     ["wall", "╱ Стена"],
     ["obstacle", "▰ Укрытие"],
     ["light", "☀ Свет"],
     ["darkness", "◉ Тьма"],
     ["erase", "⌫ Удалить"],
-  ].map(([key, label]) => `<button class="btn ${tool === key ? "btn-primary is-active" : ""}" type="button" data-master-runtime-action="set-game-board-tool" data-board-tool="${key}">${label}</button>`).join("");
+  ].map(([key, label]) => `<button class="btn ${tool === key ? "btn-primary is-active" : ""}" type="button" data-master-runtime-action="set-game-board-tool" data-board-tool="${key}" aria-pressed="${tool===key}"><span aria-hidden="true">${label[0]}</span> ${label.slice(2)}</button>`).join("");
   return `
     <section class="master-runtime-board-editor-toolbar">
       <div class="master-runtime-board-editor-tools">${buttons}</div>
       <div class="master-runtime-board-editor-status">
         <strong>${escapeHtml(meta.label)}</strong>
-        <span>${escapeHtml(meta.hint)}</span>
+        <span data-scene-measure>${escapeHtml(draft?.start ? sceneMeasure(scene,draft) : meta.hint)}</span>
         <small>Стены ${scene.walls.length} • укрытия ${scene.obstacles.length} • свет ${scene.light_sources.length} • зоны ${scene.zones.length}</small>
       </div>
       <div class="master-runtime-board-editor-actions">
-        <button class="btn" type="button" data-master-runtime-action="clear-game-board-draft" ${MASTER_ROOM_STATE.ui.gameBoardDraft ? "" : "disabled"}>Сбросить точку</button>
+        <button class="btn" type="button" data-master-runtime-action="clear-game-board-draft" ${MASTER_ROOM_STATE.ui.gameBoardDraft ? "" : "disabled"}>Отменить точку</button>
         <button class="btn btn-danger" type="button" data-master-runtime-action="clear-scene-geometry" ${(scene.walls.length || scene.obstacles.length || scene.light_sources.length || scene.zones.length) ? "" : "disabled"}>Очистить объекты</button>
       </div>
     </section>`;
@@ -8682,10 +8689,11 @@ function renderGameBoardEditorToolbar(table, combat, canManage = false) {
 function renderGameBoardSceneObjectsPanel(table, combat, canManage = false) {
   if (!canManage) return "";
   const scene = normalizeCombatScene(combat.scene, table);
+  const editing=MASTER_ROOM_STATE.ui.editingScene===table.id && MASTER_ROOM_STATE.ui.gameBoardOpen;
   const rows = [
     ...scene.walls.map((item) => ({ type: "wall", id: item.id, label: item.label, meta: `X${Math.round(item.x1)} Y${Math.round(item.y1)} → X${Math.round(item.x2)} Y${Math.round(item.y2)}` })),
-    ...scene.obstacles.map((item) => ({ type: "obstacle", id: item.id, label: item.label, meta: `${Math.round(item.width)}×${Math.round(item.height)} фт. • ${item.cover}` })),
-    ...scene.light_sources.map((item) => ({ type: "light", id: item.id, label: item.label, meta: `${Math.round(item.bright_radius_ft)}/${Math.round(item.dim_radius_ft)} фт.` })),
+    ...scene.obstacles.map((item) => ({ type: "obstacle", id: item.id, label: item.label, meta: `${Math.round(item.width)}×${Math.round(item.height)} фт. • ${coverLabel(item.cover)}` })),
+    ...scene.light_sources.map((item) => ({ type: "light", id: item.id, label: item.label, meta: item.active===false?"Выключен":`${Math.round(item.bright_radius_ft)}/${Math.round(item.dim_radius_ft)} фт.` })),
     ...scene.zones.filter((item) => /darkness|тьм/i.test(displayText(item.type, ""))).map((item) => ({ type: "zone", id: item.id, label: item.label, meta: `${Math.round(item.width)}×${Math.round(item.height)} фт.` })),
   ];
   return `
@@ -8695,8 +8703,8 @@ function renderGameBoardSceneObjectsPanel(table, combat, canManage = false) {
         ${rows.length ? rows.map((row) => `
           <div class="master-runtime-scene-object-row">
             <div><strong>${escapeHtml(row.label)}</strong><small>${escapeHtml(row.meta)}</small></div>
-            <button class="btn" type="button" data-master-runtime-action="remove-scene-object" data-scene-object-type="${escapeHtml(row.type)}" data-scene-object-id="${escapeHtml(row.id)}">Удалить</button>
-          </div>`).join("") : `<p class="master-runtime-muted">Объектов пока нет. Выбери инструмент над картой.</p>`}
+            <button class="btn" type="button" data-master-runtime-action="${editing?"edit-scene-object":"remove-scene-object"}" data-scene-object-type="${escapeHtml(row.type)}" data-scene-object-id="${escapeHtml(row.id)}">${editing?"Свойства":"Удалить"}</button>
+          </div>`).join("") : `<p class="master-runtime-muted">Объектов пока нет. Выберите инструмент и отметьте место на карте.</p>`}
       </div>
     </section>`;
 }
@@ -8708,8 +8716,73 @@ function getGameBoardPoint(map, event, scene = {}) {
   return snapScenePosition({ x: rawX, y: rawY, z: 0 }, scene);
 }
 
+const sceneCollections={wall:"walls",obstacle:"obstacles",light:"light_sources",zone:"zones"};
+
+function editSceneObject(table,type,id){
+  const scene=normalizeCombatScene(table.combat.scene,table);
+  const collection=sceneCollections[type];
+  const item=scene[collection]?.find(row=>row.id===id);
+  const host=getSection("cabinet-masterroom")?.querySelector(".scene-workshop");
+  if(!host || !item || !canManageTable(table))return;
+  const dialog=document.createElement("dialog");
+  dialog.className="scene-properties";
+  dialog.setAttribute("aria-labelledby","scenePropertyTitle");
+  const check=(field,label)=>`<label class="scene-check"><input type="checkbox" name="${field}" ${item[field]?"checked":""}> ${label}</label>`;
+  const number=(field,label)=>`<label>${label}<input type="number" step="any" min="0" required name="${field}" value="${item[field]}"></label>`;
+  const ownsSight=type==="wall"||type==="obstacle";
+  dialog.innerHTML=`<form>
+    <header><h3 id="scenePropertyTitle">${({wall:"Стена",obstacle:"Укрытие",light:"Источник света",zone:"Зона тьмы"})[type]}</h3>
+      <button type="button" class="btn" aria-label="Закрыть без сохранения" data-cancel>✕</button></header>
+    <label>Название<input name="label" required maxlength="100" value="${escapeHtml(item.label)}"></label>
+    ${ownsSight?number(type==="wall"?"height":"object_height","Высота, фт.")+check("blocks_vision","Перекрывает обзор"):""}
+    ${type==="obstacle"?`<label>Укрытие<select name="cover">${["none","half","three_quarters","full"].map(k=>`<option value="${k}" ${item.cover===k?"selected":""}>${coverLabel(k)}</option>`).join("")}</select></label>`:""}
+    ${type==="light"?`<div class="scene-radii">${number("bright_radius_ft","Яркий свет, фт.")}${number("dim_radius_ft","Тусклый свет, фт.")}</div>
+      <p>Оба радиуса отсчитываются от источника. Тусклый свет начинается за границей яркого.</p>${check("active","Источник включён")}`:""}
+    <div role="alert"></div>
+    <footer><button type="button" class="btn btn-danger" data-delete>Удалить</button>
+    <button class="btn is-active" type="submit">Сохранить</button></footer>
+  </form>`;
+  host.append(dialog);
+  const form=dialog.querySelector("form");
+  const alert=form.querySelector("[role=alert]");
+  dialog.onclose=()=>dialog.remove();
+  dialog.querySelector("[data-cancel]").onclick=()=>dialog.close();
+  function commit(remove){
+    if(getActiveTable()!==table || !canManageTable(table))return;
+    if(remove)removeSceneObjectById(scene,type,id);
+    const old=table.combat.scene,previous=table.scene_state;
+    table.combat.scene=table.scene_state=scene;
+    if(!saveLocal()){
+      table.combat.scene=old;
+      table.scene_state=previous;
+      alert.textContent="Не удалось записать изменения. Проверьте свободное место в браузере.";
+      return;
+    }
+    dialog.close();
+    renderMasterRoom();
+  }
+  dialog.querySelector("[data-delete]").onclick=()=>{
+    if(confirmMasterAction("Удалить «"+item.label+"» с карты?"))commit(true);
+  };
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const fields=form.elements;
+    const label=fields.namedItem("label").value.trim();
+    if(!label){alert.textContent="Укажите название.";return;}
+    if(type==="light" && fields.dim_radius_ft.valueAsNumber<fields.bright_radius_ft.valueAsNumber){
+      alert.textContent="Внешний радиус не может быть меньше радиуса яркого света.";
+      fields.dim_radius_ft.focus();return;
+    }
+    for(const input of form.querySelectorAll("[name]")){
+      item[input.name]=input.type==="checkbox"?input.checked:input.type==="number"?input.valueAsNumber:input.value.trim();
+    }
+    commit(false);
+  };
+  dialog.showModal();
+}
+
 function removeSceneObjectById(scene = {}, type = "", id = "") {
-  const key = type === "wall" ? "walls" : type === "obstacle" ? "obstacles" : type === "light" ? "light_sources" : "zones";
+  const key = sceneCollections[type];
   scene[key] = safeArray(scene[key]).filter((item) => String(item.id || "") !== String(id || ""));
   return scene;
 }
@@ -8748,11 +8821,9 @@ async function applyGameBoardPoint(table, point, target = null) {
       renderMasterRoom();
       return;
     }
-    const x = Math.min(draft.start.x, point.x);
-    const y = Math.min(draft.start.y, point.y);
-    const width = Math.max(getSceneGridSize(scene), Math.abs(point.x - draft.start.x));
-    const height = Math.max(getSceneGridSize(scene), Math.abs(point.y - draft.start.y));
+    const {x,y,width,height} = sceneBounds(scene,draft.start,point);
     if (tool === "wall") {
+      if (draft.start.x === point.x && draft.start.y === point.y) return showToast("Укажите другой конец стены");
       scene.walls.push({ id: makeId("wall"), label: `Стена ${scene.walls.length + 1}`, x1: draft.start.x, y1: draft.start.y, x2: point.x, y2: point.y, height: 10, blocks_vision: true, blocks_movement: true });
     } else if (tool === "obstacle") {
       scene.obstacles.push({ id: makeId("obstacle"), label: `Укрытие ${scene.obstacles.length + 1}`, x, y, width, height, elevation: 0, object_height: 5, cover: "half", blocks_vision: false, blocks_movement: true });
@@ -8775,41 +8846,28 @@ function bindGameBoardEditor(root) {
   map.dataset.boundBoardEditor = "1";
   map.addEventListener("pointermove", (event) => {
     const draft = MASTER_ROOM_STATE.ui.gameBoardDraft;
-    if (!draft?.start) return;
+    if (!draft?.start || map.closest(".panning")) return;
     const table = getActiveTable();
     if (!table) return;
     const scene = normalizeCombatScene(table.combat?.scene, table);
-    draft.current = getGameBoardPoint(map, event, scene);
-    const svg = map.querySelector(".master-runtime-scene-geometry-svg");
-    if (!svg) return;
-    const old = svg.querySelector(".master-runtime-board-live-draft");
-    if (old) old.remove();
-    const point = draft.current;
-    const width = Math.max(1, safeNumber(scene.width, 120));
-    const height = Math.max(1, safeNumber(scene.height, 80));
-    const ns = "http://www.w3.org/2000/svg";
-    if (draft.tool === "wall") {
-      const line = document.createElementNS(ns, "line");
-      line.setAttribute("class", "master-runtime-board-draft-line master-runtime-board-live-draft");
-      line.setAttribute("x1", String(draft.start.x / width * 100)); line.setAttribute("y1", String(draft.start.y / height * 100));
-      line.setAttribute("x2", String(point.x / width * 100)); line.setAttribute("y2", String(point.y / height * 100));
-      svg.appendChild(line);
-    } else {
-      const rect = document.createElementNS(ns, "rect");
-      rect.setAttribute("class", `master-runtime-board-draft-rect master-runtime-board-live-draft ${draft.tool === "darkness" ? "is-darkness" : ""}`);
-      const x = Math.min(draft.start.x, point.x), y = Math.min(draft.start.y, point.y);
-      const w = Math.max(getSceneGridSize(scene), Math.abs(point.x - draft.start.x));
-      const h = Math.max(getSceneGridSize(scene), Math.abs(point.y - draft.start.y));
-      rect.setAttribute("x", String(x / width * 100)); rect.setAttribute("y", String(y / height * 100));
-      rect.setAttribute("width", String(w / width * 100)); rect.setAttribute("height", String(h / height * 100));
-      svg.appendChild(rect);
-    }
+    const next = getGameBoardPoint(map,event,scene);
+    if (next.x === draft.current.x && next.y === draft.current.y) return;
+    draft.current = next;
+    const preview = map.querySelector(".scene-preview");
+    if (preview) preview.innerHTML = scenePreview(scene,draft);
+    const measure = root.querySelector("[data-scene-measure]");
+    if (measure) measure.textContent = sceneMeasure(scene,draft);
   });
   map.addEventListener("click", async (event) => {
     const table = getActiveTable();
     if (!table || !canManageTable(table)) return;
     const scene = normalizeCombatScene(table.combat?.scene, table);
-    if (isActiveBattleView(table, true) && MASTER_ROOM_STATE.ui.gameBoardTool === "select") return;
+    if (isActiveBattleView(table, true) && MASTER_ROOM_STATE.ui.editingScene!==table.id && MASTER_ROOM_STATE.ui.gameBoardTool === "select") return;
+    const object=event.target.closest("[data-scene-object-id]");
+    if(object && map.closest(".scene-workshop") && MASTER_ROOM_STATE.ui.gameBoardTool==="select"){
+      editSceneObject(table,object.dataset.sceneObjectType,object.dataset.sceneObjectId);
+      return;
+    }
     const point = getGameBoardPoint(map, event, scene);
     await applyGameBoardPoint(table, point, event.target);
   });
@@ -8835,7 +8893,7 @@ function renderGameBoardInitiative(combat, canManage, vision) {
         return `
           <button class="master-runtime-game-board-init-card ${hostile ? "is-hostile" : "is-ally"} ${active ? "is-active" : ""} ${dead ? "is-dead" : ""}"
             type="button" data-master-runtime-focus-combatant="${escapeHtml(entry.entry_id || "")}">
-            <span>${sceneTokenInitial(entry)}</span>
+            ${entry.portrait_url ? renderAvatar(entry.portrait_url,entry.name,"board-face") : `<span>${sceneTokenInitial(entry)}</span>`}
             <strong>${escapeHtml(entry.name || "Участник")}</strong>
             <small>Иниц. ${escapeHtml(String(entry.initiative || 0))} • HP ${escapeHtml(String(entry.hp_current || 0))}/${escapeHtml(String(entry.hp_max || 0))}</small>
           </button>
@@ -8857,21 +8915,17 @@ function renderCombatGameBoard(table, combat, canManage = false, embedded = fals
         <div class="master-runtime-game-board-actions">
           ${embedded ? `<button class="btn" type="button" data-master-runtime-action="open-table">К столу</button>` : `<button class="btn" type="button" data-master-runtime-action="close-game-board">К подготовке</button>`}
           ${canManage ? `<button class="btn" type="button" data-master-runtime-action="open-combat-setup">Подготовка</button>` : ""}
-          <button class="btn" type="button" data-master-runtime-action="toggle-dice-drawer">Кубы</button>
+          ${renderDiceDrawer(table)}
 
         </div>
       </header>
       ${renderGameBoardInitiative(combat, canManage, vision)}
-      ${canManage ? `<details data-battle-disclosure="vision">
-        <summary>Обзор карты · ${vision.mode === "gm" ? "вся сцена" : escapeHtml(vision.observer?.name || "выбери наблюдателя")}</summary>
+      ${canManage ? `<div class="gm-map-options"><details data-battle-disclosure="vision">
+        <summary>Обзор · ${vision.mode === "gm" ? "вся сцена" : escapeHtml(vision.observer?.name || "выбери наблюдателя")}</summary>
         ${renderGameBoardVisionControls(combat, canManage, vision)}
         ${renderGameBoardVisionPanel(combat, canManage, vision)}
       </details>
-      <details data-battle-disclosure="map-tools" ${MASTER_ROOM_STATE.ui.gameBoardTool !== "select" ? "open" : ""}>
-        <summary>Инструменты карты</summary>
-        ${renderGameBoardEditorToolbar(table, combat, canManage)}
-        ${renderGameBoardSceneObjectsPanel(table, combat, canManage)}
-      </details>` : ""}
+      <button type="button" class="btn" data-master-runtime-action="edit-room-map">Редактор карты</button></div>` : ""}
       <div class="master-runtime-game-board-layout">
         <div class="master-runtime-game-board-map-panel">
           ${renderCombatSceneMap(combat, { compact: false, canManage, vision })}
@@ -8917,12 +8971,12 @@ function renderBattleBoardInspector(table, canManage, visibleTargets = table.com
   const selected = visibleTargets.find((entry) => entry.entry_id === selectedId);
   const canAct = canControlCombatEntry(table, getCurrentCombatEntry(table.combat), canManage);
   return `<div class="master-runtime-game-board-inspector">
-    ${selected ? `<details data-battle-disclosure="selection">
+    ${selected ? `<details name="room-turn" data-battle-disclosure="selection">
       <summary>Карточка участника</summary>
       ${canManage || canControlCombatEntry(table, selected) ? renderCombatSelectedPanel(table, canManage) : `<strong>${escapeHtml(selected?.name || "Участник")}</strong>`}
       ${renderBattleCharacterView(table, selected, canManage)}
     </details>` : ""}
-    ${canAct ? `<details data-battle-disclosure="movement">
+    ${canAct ? `<details name="room-turn" data-battle-disclosure="movement">
       <summary>Движение</summary>
       ${renderCombatMovementPanel(table, canManage)}
     </details>` : ""}
@@ -8933,12 +8987,42 @@ function isActiveBattleView(table, canManage) {
   return Boolean(table?.combat?.active && (!canManage || !MASTER_ROOM_STATE.ui.combatSetupOpen));
 }
 
+function renderSceneWorkshop(table,combat){
+  const scene=normalizeCombatScene(combat.scene,table);
+  const vision=getGameBoardVisionContext(combat,true);
+  const step=scene.grid_size_ft;
+  return `<section class="scene-workshop">
+    <header>
+      <div><small>Редактор карты · ${scene.width} × ${scene.height} фт. · клетка ${step} фт.</small>
+      <h2>${escapeHtml(table.scene || scene.map_name)}</h2></div>
+      ${combat.active ? '<button class="btn btn-primary" type="button" data-master-runtime-action="open-game-board">Вернуться к бою</button>' : ""}
+      <button class="btn" type="button" data-master-runtime-action="open-table">К обзору</button>
+      <button class="btn" type="button" data-master-runtime-action="open-combat-setup">Подготовка боя</button>
+    </header>
+    ${renderGameBoardEditorToolbar(table,combat,true)}
+    <div class="scene-canvas" style="--ratio:${scene.width}/${scene.height};--gx:${100*step/scene.width}%;--gy:${100*step/scene.height}%">
+      ${viewportControls()}
+      <div class="scene-window" tabindex="0" aria-label="Поле сцены. Масштаб — Alt и колесо мыши">
+        ${renderCombatSceneMap(combat,{compact:false,canManage:true,vision})}
+      </div>
+    </div>
+    <aside>
+      <small>${escapeHtml(scene.light)} · ${vision.mode==="gm"?"вся карта":escapeHtml(vision.observer?.name||"обзор героя")}</small>
+      <details data-battle-disclosure="vision"><summary>Видимость и туман</summary>
+        ${renderGameBoardVisionControls(combat,true,vision)}
+        ${renderGameBoardVisionPanel(combat,true,vision)}
+      </details>
+      ${renderGameBoardSceneObjectsPanel(table,combat,true)}
+    </aside>
+  </section>`;
+}
 function renderCombatStage(table, canManage) {
   const combat = normalizeCombat(table.combat, table);
-  if (canManage) queueBestiaryBridgeLoad({ focusSelector: "#masterRuntimeEnemySearch" });
-  const { allMonsters, monsters, selectedMonster } = getBestiaryMonsterSelection();
   table.combat = combat;
 
+  if(canManage && MASTER_ROOM_STATE.ui.editingScene===table.id && MASTER_ROOM_STATE.ui.gameBoardOpen) return renderSceneWorkshop(table,combat);
+  if (canManage) queueBestiaryBridgeLoad({ focusSelector: "#masterRuntimeEnemySearch" });
+  const { allMonsters, monsters, selectedMonster } = getBestiaryMonsterSelection();
   if (isActiveBattleView(table, canManage)) {
     const current = getCurrentCombatEntry(combat);
     const canAct = canControlCombatEntry(table, current, canManage);
@@ -8957,7 +9041,6 @@ function renderCombatStage(table, canManage) {
         hideSecondary: Boolean(MASTER_ROOM_STATE.ui.combatHideSecondary),
         environment: combat.environment,
       })}
-      ${renderDiceDrawer(table)}
     </div>`;
   }
 
@@ -8967,38 +9050,26 @@ function renderCombatStage(table, canManage) {
 
   return `
     <div class="master-runtime-stage master-runtime-stage-combat master-runtime-stage-combat-round32">
-      <div class="master-runtime-combat-recovery-toolbar">
-        <div><strong>Бой</strong><small>Игровое поле открывается отдельной кнопкой. Удаление стола всегда находится здесь у GM/владельца.</small></div>
-        <button class="btn btn-primary" type="button" data-master-runtime-action="open-game-board">Открыть игровое поле</button>
-        ${canManage ? `<button class="btn" type="button" data-master-runtime-action="open-combat-setup">Подготовка боя</button>` : ""}
-        ${canManage ? `<button class="btn btn-danger master-runtime-delete-table-visible" type="button" data-master-runtime-delete-table="${escapeHtml(table.id)}">Удалить стол</button>` : ""}
-      </div>
-      <section class="master-runtime-combat-host master-runtime-combat-host-round32">
-        ${renderCombatModule({
-          table,
-          combat,
-          canManage,
-          tableTitle: table.title,
-          logFilter: MASTER_ROOM_STATE.ui.combatLogFilter || "all",
-          hideSecondary: Boolean(MASTER_ROOM_STATE.ui.combatHideSecondary),
-          diceType: "d20",
-          environment: combat.environment,
-        })}
-      </section>
-      ${canManage ? `
-        <details class="master-runtime-panel master-runtime-combat-setup master-runtime-combat-setup-round32" data-master-runtime-combat-setup ${MASTER_ROOM_STATE.ui.combatSetupOpen ? "open" : ""}>
-          <summary><span>Подготовка боя</span><small>GM • LSS + инвентарь + карта + бестиарий</small></summary>
-          <div class="master-runtime-combat-setup-grid">
-            <div class="master-runtime-combat-setup-actions">
-              <button class="btn" type="button" data-master-runtime-action="open-lss">LSS партии</button>
-              <button class="btn" type="button" data-master-runtime-action="open-inventory">Инвентарь/эффекты</button>
-              <button class="btn btn-primary" type="button" data-master-runtime-action="open-game-board">Игровое поле</button>
-              <button class="btn" type="button" data-master-runtime-action="open-map">Общая карта</button>
-              <button class="btn" type="button" data-master-runtime-action="open-bestiary-pool">Пул монстров</button>
-              <button class="btn" type="button" data-master-runtime-action="open-bestiary">Полный Бестиарий</button>
-            </div>
-            ${renderActorModelHint("combat")}
-            <button class="btn btn-primary" type="button" data-master-runtime-action="start-combat">Собрать инициативу из LSS</button>
+      <div class="room-prep">
+        <header><h2>${canManage ? "Подготовка боя" : "Поле боя"}</h2>
+          <button type="button" class="btn btn-primary" data-master-runtime-action="open-game-board">${combat.active ? "Вернуться к бою" : "Открыть поле"}</button>
+          ${canManage ? `<button type="button" class="btn" data-master-runtime-action="edit-room-map">Редактор карты</button>
+          <button type="button" class="btn" data-master-runtime-action="start-combat">Собрать инициативу</button>` : ""}
+          ${renderDiceDrawer(table)}
+        </header>
+        ${canManage ? `
+        <details name="prep" data-battle-disclosure="roster" open>
+          <summary>Участники · ${combat.entries.length}</summary>
+          <div class="room-lineup">${combat.entries.map(m=>`<span>${escapeHtml(m.name)} · КД ${escapeHtml(String(m.ac ?? "—"))}</span>`).join("") || "Добавьте противников и соберите инициативу."}</div>
+          <div class="room-prep-buttons">
+            <button type="button" class="btn" data-master-runtime-action="open-lss">Мой персонаж</button>
+            <button type="button" class="btn" data-master-runtime-action="open-inventory">Инвентарь</button>
+            <button type="button" class="btn" data-master-runtime-action="open-map">Карта мира</button>
+          </div>
+        </details>
+        <details name="prep" data-battle-disclosure="monsters">
+          <summary>Добавить противника</summary>
+          <button class="btn" type="button" data-master-runtime-action="add-enemy">Добавить вручную</button>
             <div class="master-runtime-bestiary-picker">
               <label>Поиск монстра
                 <input id="masterRuntimeEnemySearch" placeholder="Имя, тип, источник" value="${escapeHtml(MASTER_ROOM_STATE.ui.bestiaryMonsterSearch || "")}">
@@ -9017,12 +9088,17 @@ function renderCombatStage(table, canManage) {
             </div>
             <div data-master-runtime-bestiary-cards>${renderMonsterCards(monsters, selectedMonster ? getBestiaryEntryId(selectedMonster) : "")}</div>
             <div data-master-runtime-bestiary-summary-slot>${renderBestiaryMonsterSummary(selectedMonster)}</div>
-            ${renderCombatSceneContractPanel(table, combat, canManage)}
-            <button class="btn" type="button" data-master-runtime-action="add-enemy">Добавить вручную</button>
-            <button class="btn" type="button" data-master-runtime-action="clear-combat-log">Очистить лог</button>
-          </div>
         </details>
-      ` : ""}
+        <details name="prep" data-battle-disclosure="geometry"><summary>Размер карты, свет и позиции</summary>
+          ${renderCombatSceneContractPanel(table, combat, canManage)}
+        </details>
+        ` : ""}
+        <section class="master-runtime-combat-host">
+          ${renderCombatModule({ combat, canManage, preparationOnly:true,
+            logFilter: MASTER_ROOM_STATE.ui.combatLogFilter || "all",
+            hideSecondary: Boolean(MASTER_ROOM_STATE.ui.combatHideSecondary) })}
+        </section>
+      </div>
     </div>
   `;
 }
@@ -9047,7 +9123,7 @@ function renderJournalStage(table, canManage = false) {
         <button class="btn master-runtime-journal-more" type="button" data-master-journal-more ${rows.visible.length >= rows.filtered.length ? "hidden" : ""}>Показать ещё (${Math.min(36, Math.max(0, rows.filtered.length - rows.visible.length))})</button>
       </section>
       <aside class="master-runtime-panel master-runtime-journal-details-panel">
-        <div class="master-runtime-panel-head"><span>Детали события</span><small>${canManage ? "GM видит всё" : "только открытое"}</small></div>
+        <div class="master-runtime-panel-head"><span>Детали события</span><small>${canManage ? "Все события" : "Доступные события"}</small></div>
         <div data-master-journal-details>${renderMasterJournalDetails(table, canManage)}</div>
       </aside>
     </div>
@@ -9072,7 +9148,7 @@ function renderNotesStage(table, canManage = false) {
   const notes = getVisibleMasterNotes(table, canManage);
   const user = getCurrentUser();
   const scopeOptions = canManage
-    ? [["gm", "GM: скрыто от игроков"], ["party", "Партия"], ["public", "Публично"]]
+    ? [["gm", "Только мастер"], ["party", "Партия"], ["public", "Публично"]]
     : [["player", "Личная заметка"], ["party", "Партия"]];
   return `
     <div class="master-runtime-stage master-runtime-stage-notes">
@@ -9083,10 +9159,10 @@ function renderNotesStage(table, canManage = false) {
         </div>
         <div class="master-runtime-note-list">
           ${notes.length ? notes.map((note) => `
-            <button class="master-runtime-note-card ${String(note.id) === String(MASTER_ROOM_STATE.ui.selectedNoteId) ? "active" : ""}" type="button" data-master-runtime-note="${escapeHtml(note.id)}">
+            <button class="master-runtime-note-card ${String(note.id) === String(MASTER_ROOM_STATE.ui.selectedNoteId) ? "active" : ""}" type="button" aria-expanded="${String(note.id) === String(MASTER_ROOM_STATE.ui.selectedNoteId)}" data-master-runtime-note="${escapeHtml(note.id)}">
               <span>${escapeHtml(noteScopeLabel(note.scope))}</span>
               <strong>${escapeHtml(note.title || "Заметка")}</strong>
-              <small>${escapeHtml(clampText(note.text || "Без текста", 120))}</small>
+              <small>${escapeHtml(String(note.id) === String(MASTER_ROOM_STATE.ui.selectedNoteId) ? note.text || "Без текста" : clampText(note.text || "Без текста", 120))}</small>
               <time>${escapeHtml(formatTime(note.updated_at || note.created_at))}</time>
             </button>
           `).join("") : `<div class="master-runtime-empty">Видимых заметок пока нет.</div>`}
@@ -9095,17 +9171,17 @@ function renderNotesStage(table, canManage = false) {
       <aside class="master-runtime-panel master-runtime-note-editor-panel">
         <div class="master-runtime-panel-head">
           <span>Новая заметка</span>
-          <small>${canManage ? "GM layer" : "player layer"}</small>
+          <small>${canManage ? "Мастер" : "Игрок"}</small>
         </div>
-        <label>Заголовок<input id="masterRuntimeNoteTitle" placeholder="Например: секрет NPC / мысль персонажа"></label>
+        <label>Заголовок<input id="masterRuntimeNoteTitle" placeholder="Например, разговор с кузнецом"></label>
         <label>Видимость
           <select id="masterRuntimeNoteScope">
             ${scopeOptions.map(([value, label]) => `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`).join("")}
           </select>
         </label>
-        <label>Текст<textarea id="masterRuntimeNoteText" rows="6" placeholder="Запиши сцену, секрет, план игрока или подсказку GM"></textarea></label>
+        <label>Текст<textarea id="masterRuntimeNoteText" rows="6" placeholder="Что важно запомнить?"></textarea></label>
         <button class="btn btn-primary" type="button" data-master-runtime-action="add-note">Сохранить заметку</button>
-        <p class="master-runtime-muted">GM-заметки не видны игрокам. Личные заметки игрока видит только автор и мастер. Позже этот режим можно связать с модулем «Заметки».</p>
+        <p class="master-runtime-muted">Личную запись видят автор и мастер. Запись для партии видят участники стола.</p>
       </aside>
     </div>
   `;
@@ -9164,7 +9240,7 @@ function renderActiveStage(table, canManage) {
   if (!table) return renderLobby();
   if (!canSeeMasterTab(MASTER_ROOM_STATE.activeTab, table, canManage)) return renderRestrictedStage(table, canManage);
   if (MASTER_ROOM_STATE.activeTab === "party") return renderPartyStage(table, canManage);
-  if (MASTER_ROOM_STATE.activeTab === "characters") return renderCharactersStage(table, canManage);
+
   if (MASTER_ROOM_STATE.activeTab === "access") return renderAccessStage(table, canManage);
   if (MASTER_ROOM_STATE.activeTab === "traders") return renderTradersStage(table, canManage);
   if (MASTER_ROOM_STATE.activeTab === "grants") return renderGrantsStage(table, canManage);
@@ -9258,18 +9334,26 @@ export function clearMasterRoomData() {
 }
 
 export async function createMasterTable(payload = {}) {
+  const fort = (payload.scene_preset ?? document.querySelector("#local-start-map")?.value ?? "river-fort") === "river-fort";
+  let scene_state = {};
+  if (fort) {
+    const response = await fetch("/static/river-fort.json");
+    if (!response.ok) throw new Error("Карта недоступна. Выберите пустое поле или повторите попытку.");
+    scene_state = {...await response.json(), map_name:"Переправа", map_url:"/static/images/river-fort.png"};
+  }
   const currentUser = getCurrentUser();
   const table = normalizeTable({
     id: makeId("table"),
     title: payload.title || "Новый стол",
     token: payload.token || makeToken(),
     campaign: payload.campaign || "Кампания",
-    scene: payload.scene || "Стартовая сцена",
+    scene_state,
+    scene: fort && (!payload.scene || payload.scene === "Стартовая сцена") ? "Переправа" : payload.scene || "Стартовая сцена",
     scene_description: payload.scene_description || payload.description || "",
     owner_user_id: currentUser?.id || currentUser?.email || "owner",
     owner_label: currentUser?.nickname || currentUser?.email || "GM",
     members: [memberFromCurrentUser()],
-    events: [{ type: "table", title: "Создан стол", description: payload.title || "Новый стол", actor: currentUser?.nickname || "GM" }],
+    events: [],
   });
   MASTER_ROOM_STATE.tables = [table, ...MASTER_ROOM_STATE.tables];
   MASTER_ROOM_STATE.activeTableId = table.id;
@@ -9315,6 +9399,7 @@ export async function deleteMasterTable(tableId) {
   // persistMasterRoom сохраняет local-first состояние. Для backend-id выше запись
   // уже удалена отдельным DELETE, поэтому повторный bulk-save не требуется.
   await persistMasterRoom();
+  if(!table.sharedCombatId)forgetScene(getStorageKey()+":"+table.id).catch(()=>showToast("Не удалось удалить локальный фон"));
   showToast(`Стол «${table.title || "Без названия"}» удалён`);
   renderMasterRoom();
   return true;
@@ -9457,7 +9542,7 @@ function renderSharedAttackResult(attack) {
     return `Поиск · Внимательность ${attack.total} · ${attack.found ? "Обнаружена позиция" : "Новых следов нет"}${reroll}`;
   }
   if (attack.hide_check) {
-    return `Засада · Скрытность ${attack.total} · ${attack.hidden ? "удалось скрыться" : "противники заметили"}${reroll}`;
+    return `Скрытность · Скрытность ${attack.total} · ${attack.hidden ? "удалось скрыться" : "противники заметили"}${reroll}`;
   }
   if (attack.first_aid) {
     return `Первая помощь · Медицина ${attack.total} против Сл 10 · ${attack.saved ? "союзник стабилен" : "проверка провалена"}${reroll}`;
@@ -9612,13 +9697,13 @@ function renderSharedResources(entry, blocked) {
   const turn = entry.turn_resources;
   const slots = safeArray(entry.spell_slots);
   const pools = safeArray(entry.class_resources ?? entry.class_actions).filter(pool => pool.total != null && pool.remaining != null);
-  const stateCell = (label, available, reaction = false) => `<div data-available="${available && (!blocked || reaction)}">
+  const stateCell = (label, available, reaction = false) => `<div ${reaction ? "data-reaction-stat" : "data-dock-stat"} data-available="${available && (!blocked || reaction)}">
     <dt>${label}</dt><dd>${!available ? "Потрачено" : blocked && !reaction ? "Недоступно" : "Доступно"}</dd></div>`;
   return `<div class="shared-combat-resources" data-shared-resources>
     <dl class="shared-resource-grid">
       <div><dt>ХП</dt><dd>${entry.hp_current}/${entry.hp_max}${entry.temp_hp ? ` + ${entry.temp_hp} врем.` : ""}</dd></div>
       ${entry.swim_ft ? `<div><dt>Плавание</dt><dd>${turn.swim_remaining || 0} фт.</dd></div>` : ""}
-      <div><dt>Движение</dt><dd>${blocked ? "Недоступно" : `${turn.movement_remaining ?? 0} фт.`}</dd></div>
+      <div data-dock-stat><dt>Движение</dt><dd>${blocked ? "Недоступно" : `${turn.movement_remaining ?? 0} фт.`}</dd></div>
       ${stateCell("Действие", turn.action_available)}
       ${stateCell("Бонусное", turn.bonus_action_available)}
       ${stateCell("Реакция", turn.reaction_available && !safeArray(entry.condition_keys).includes("surprised") &&
@@ -9662,6 +9747,7 @@ function findSharedMapRoute(grid, entries, actor, destination, dragged = null, s
   if (!inside(goalX, goalY) || estimate(...start) > range || !estimate(...start)) return null;
   const side = getCombatEntryFootprintCells(actor);
   const walls = safeArray(grid.walls).filter((wall) => wall.blocks_movement);
+  const solid = new Set(safeArray(grid.solidCells).map(([x,y])=>key(x,y)));
   const difficult = new Set(safeArray(grid.difficult_cells).map(([x,y]) => key(x,y)));
   const blocked = new Set([...safeArray(grid.blocked_edges), ...safeArray(grid.doors).filter(d=>d.state!=="open").map(d=>[d.a,d.b])].flatMap(([from,to]) => [
     `${key(...from)}/${key(...to)}`, `${key(...to)}/${key(...from)}`,
@@ -9686,7 +9772,7 @@ function findSharedMapRoute(grid, entries, actor, destination, dragged = null, s
     const width = getCombatEntryFootprintCells(entry);
     for (let i = 0; i < width; i++) for (let j = 0; j < width; j++) {
       const u = x + i, v = y + j;
-      if (crossesWall(u - dx, v - dy, u, v) ||
+      if (solid.has(key(u,v)) || crossesWall(u - dx, v - dy, u, v) ||
           (i + 1 < width && crossesWall(u, v, u + 1, v)) ||
           (j + 1 < width && crossesWall(u, v, u, v + 1))) return true;
     }
@@ -9701,7 +9787,7 @@ function findSharedMapRoute(grid, entries, actor, destination, dragged = null, s
     if (current.x === goalX && current.y === goalY) {
       const steps = [];
       for (let node = current; node.previous; node = node.previous) {
-        steps.unshift({x: node.x, y: node.y, direction: node.direction});
+        steps.unshift({x: node.x, y: node.y, direction: node.direction, rise:node.rise, terrain:node.terrain});
       }
       return { steps, cost: current.cost };
     }
@@ -9732,7 +9818,7 @@ function findSharedMapRoute(grid, entries, actor, destination, dragged = null, s
       }
       if (bodies.some(body => blockedBody(body, x, y, dx, dy))) continue;
       best.set(next, cost);
-      queue.push({x,y,cost,priority,direction,previous:current});
+      queue.push({x,y,cost,priority,direction,previous:current,rise,terrain:surfaces.filter(Boolean)});
     }
   }
   return null;
@@ -9769,6 +9855,386 @@ function renderAbilityChecks(state,gm,locked) {
   </details>`;
 }
 
+const sheetTitles = {
+  stats:"Характеристики", skills:"Владение навыками", spells:"Заклинания", inventory:"Рюкзак и монеты",
+  equipment:"Надетые вещи", features:"Черты и умения", story:"Биография", quests:"Цели из ЛСС", notes:"Личные заметки"
+};
+
+function describePartySection(key,value) {
+  const statNames={str:"Сила",dex:"Ловкость",con:"Телосложение",int:"Интеллект",wis:"Мудрость",cha:"Харизма"};
+  const coins={gp:"зм",sp:"см",cp:"мм",pp:"пм",ep:"эм"};
+  switch(key) {
+    case "stats": return value.map(s=>(statNames[s.key]||s.key)+" "+s.score).join(" · ");
+    case "skills": return value.map(k=>SKILL_LABELS[k]||k).join(", ");
+    case "inventory": return [...value.items,...Object.entries(value.coins).filter(([,n])=>n).map(([k,n])=>n+" "+(coins[k]||k))].join(", ");
+    case "spells": return [...value.names,...Object.entries(value.slots).map(([k,s])=>"Круг "+k.replace("slots-","")+" · "+s.value+" яч.")].join(", ");
+    case "story": return Object.values(value).filter(Boolean).join("\n");
+    default: return Array.isArray(value)?value.join("\n"):value;
+  }
+}
+
+async function openPartySheets(root,table) {
+  const url="/gm/tables/"+encodeURIComponent(table.sharedCombatId)+"/sheets";
+  const dialog=document.createElement("dialog");
+  dialog.className="party-sheets";
+  dialog.setAttribute("aria-labelledby","partySheetsTitle");
+  dialog.innerHTML=`<header><h2 id="partySheetsTitle">Партия</h2><button class="btn" aria-label="Закрыть">✕</button></header>
+    <div class="party-body">Загружаем листы…</div>`;
+  root.append(dialog);
+  dialog.querySelector("header button").onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();
+  dialog.showModal();
+  const data=await apiGet(url);
+  if(!dialog.isConnected)return;
+  const body=dialog.querySelector(".party-body");
+  if(!data?.members?.length){
+    body.textContent=data?"За столом пока нет выбранных героев.":"Не удалось получить листы. Откройте партию заново.";
+    return;
+  }
+  const me=data.members.find(m=>m.access);
+  const scopes=[["self","Только я"],["gm","Я и мастер"],["party","Вся партия"]];
+  const others=data.members.filter(m=>m!==me);
+  body.innerHTML=`${me?`<h3>${escapeHtml(me.name)} · мой лист</h3>
+    ${data.heroes?.length>1 ? `<div class="party-select"><label>Герой за столом
+      <select aria-label="Герой за столом" ${table.sharedCombat.active?"disabled":""}>${data.heroes.map(h=>`<option value="${h.id}" ${h.id===me.character_id?"selected":""}>${escapeHtml(h.name)} · ур. ${h.level}</option>`).join("")}</select></label>
+      <button class="btn" type="button" disabled>${table.sharedCombat.active?"После боя":"Сменить"}</button></div>`:""}
+    <p>Выберите, кому открыть разделы за этим столом. Мастер входит в партию. Эти настройки не скрывают имя и данные боя.</p>
+    <form><div class="party-fields">${Object.entries(sheetTitles).map(([key,title])=>`
+      <label>${title}<select name="${key}">${scopes.map(([v,label])=>`<option value="${v}" ${me.access[key]===v?"selected":""}>${label}</option>`).join("")}</select></label>`).join("")}</div>
+      <footer><button type="button" class="btn">Закрыть все разделы</button><button type="submit" class="btn btn-primary">Сохранить доступ</button></footer>
+      <div role="status"></div>
+    </form>`:""}
+    <h3>Листы за столом</h3>${others.length?others.map(m=>`<details><summary>${escapeHtml(m.name)}</summary>
+      ${Object.entries(m.sections).map(([key,value])=>`<h4>${sheetTitles[key]}</h4><p>${escapeHtml(describePartySection(key,value)||"Нет записей")}</p>`).join("")||"<p>Герой не открыл вам разделы листа.</p>"}</details>`).join(""):"<p>Других героев пока нет.</p>"}`;
+  if(!me)return;
+  const form=body.querySelector("form"),status=form.querySelector("[role=status]");
+  const mark=()=>{status.textContent="Есть несохранённые изменения";};
+  const picker=body.querySelector(".party-select select");
+  if(picker){
+    const change=body.querySelector(".party-select button");
+    picker.onchange=()=>{change.disabled=Number(picker.value)===me.character_id;};
+    change.onclick=async()=>{
+      if(!confirm("Сменить героя за этим столом? Доступ к разделам закроется. Несохранённые настройки будут сброшены."))return;
+      picker.disabled=change.disabled=true;
+      const result=await apiWrite(url.replace(/sheets$/,"members/")+me.id,{selected_character_id:Number(picker.value)},["PATCH"]);
+      if(!result?.table){status.textContent="Не удалось сменить героя. Проверьте, не начался ли бой.";picker.disabled=change.disabled=false;return;}
+      dialog.close();
+      const updated=normalizeSharedTable(result.table);
+      Object.assign(table,updated);
+      renderMasterRoom();
+      openPartySheets(root,table);
+    };
+  }
+  form.onchange=mark;
+  form.querySelector("button").onclick=()=>{for(const select of form.querySelectorAll("select"))select.value="self";mark();};
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const access=Object.fromEntries(new FormData(form));
+    for(const field of form.elements)field.disabled=true;
+    const saved=await apiWrite(url+"/me",{character_id:me.character_id,access},["PATCH"]);
+    for(const field of form.elements)field.disabled=false;
+    status.scrollIntoView({block:"nearest"});
+    status.textContent=saved?.status==="ok"?"Доступ сохранён для этого стола.":"Не удалось сохранить. Откройте партию заново.";
+  };
+}
+
+const playerManeuvers = {
+  dash: ["M3 5h8l6 7-6 7H3l6-7z M16 5l6 7-6 7", "Добавляет движение в размере текущей скорости. Затем выберите маршрут на карте."],
+  hide: ["M2 12Q12 -1 22 12Q12 25 2 12 M4 21L20 3 M9 12a3 3 0 0 0 3 3", "Попытка спрятаться от противников."],
+  search: ["M16 16l6 6 M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M6 10l4-3 4 3-4 3z", "Проверка Внимательности для поиска скрытых целей."],
+  disengage: ["M11 5l-7 7 7 7 M4 12h16 M18 5h3v14h-3", "Позволяет отойти без провоцирования атак по возможности."],
+  dodge: ["M12 2l9 4v5q0 7-9 11Q3 18 3 11V6z M8 12l3 3 5-6", "Уклонение от атак."],
+};
+function setupCombatBar(root, hero, gm = false, table = null) {
+  const panel = root.querySelector(".shared-combat-actions");
+  if (!panel || !hero) return;
+  const hp = panel.querySelector(".shared-resource-grid dd");
+  if (hp && hero.hp_max > 0) {
+    const gauge = document.createElement("progress");
+    gauge.max = hero.hp_max;
+    gauge.value = Math.max(0, hero.hp_current);
+    gauge.setAttribute("aria-label","Текущие хиты");
+    hp.after(gauge);
+  }
+  const reaction = panel.querySelector("[data-reaction-stat]");
+  const settings = panel.querySelector(".turn-tools .reaction-modes summary");
+  if (!gm && reaction && settings) {
+    settings.textContent = reaction.dataset.available === "true" ? "Реакция · доступна" : "Реакция · недоступна";
+    settings.dataset.available = reaction.dataset.available;
+    reaction.remove();
+  }
+  const move = panel.querySelector(".shared-combat-move");
+  if (!move && gm) return;
+  const guide = panel.querySelector(".turn-guide dl");
+  const explain = (label, text) => {
+    if (!guide) return;
+    const term = document.createElement("dt");
+    const definition = document.createElement("dd");
+    term.textContent = label;
+    definition.textContent = text;
+    guide.append(term, definition);
+  };
+  if (move?.querySelector('[data-shared-command="n"]')) {
+    explain("Движение", "Стрелка сразу делает один шаг. Для маршрута выберите клетку на карте, проверьте расход в футах и нажмите её повторно.");
+  }
+  const hint = document.createElement("output");
+  hint.className = "maneuver-hint";
+  hint.hidden = true;
+  (move || panel.querySelector(".turn-guide") || panel.lastElementChild)?.after(hint);
+  for (const button of move?.querySelectorAll("button[data-shared-command]") || []) {
+    const command = button.dataset.sharedCommand;
+    const spec = playerManeuvers[command.replace(/^bonus-/, "")];
+    if (!spec) continue;
+    const label = button.textContent.trim();
+    const description = label + ". " + (button.title || spec[1]);
+    button.classList.add("player-maneuver");
+    button.setAttribute("aria-label",description);
+    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${spec[0]}"/></svg>${escapeHtml(label.split(" ·")[0])}${command.startsWith("bonus-") ? " ◆" : ""}`;
+    if (!gm) {
+      const cost = document.createElement("small");
+      cost.textContent = command.startsWith("bonus-") ? "Бонусное" : "Действие";
+      const text = document.createElement("span");
+      text.textContent = label.split(" ·")[0];
+      text.append(cost);
+      button.replaceChildren(button.querySelector("svg"),text);
+      explain(label, button.title || spec[1]);
+    }
+    button.removeAttribute("title");
+    const show = () => { hint.textContent = description; hint.hidden = false; };
+    const hide = () => { hint.hidden = true; };
+    button.onmouseenter = button.onfocus = show;
+    button.onmouseleave = button.onblur = hide;
+  }
+  if (gm) return;
+  const restore = move && setupPlayerChoices(panel, root, move, hint, table, hero, explain);
+  explain("Бонусное действие", "Подходит только для способностей с пометкой «Бонусное». Оно не заменяет обычное действие.");
+  explain("Реакция", "Может сработать и в чужой ход. В разделе «Реакции» выберите автоматическое применение или запрос подтверждения.");
+  if (panel.querySelector(".shared-combat-end-turn")) explain("Завершить ход", "Передаёт ход следующему участнику. Неиспользованное движение и действия не переносятся.");
+  return restore;
+}
+
+function setupPlayerChoices(panel, root, move, hint, table, hero, explain) {
+  const turn = hero.turn_resources;
+  const dock = document.createElement("div");
+  dock.className = "turn-dock";
+  dock.innerHTML = `<div class="turn-categories" role="group" aria-label="Выбор действий"></div>
+    <div class="turn-choices"></div>`;
+  move.after(dock);
+  const nav = dock.firstElementChild, body = dock.lastElementChild;
+  const groups = new Map();
+  function add(key, element) {
+    if (!element) return;
+    if (!groups.has(key)) {
+      const row = document.createElement("div");
+      row.className = "turn-group";
+      groups.set(key,row);
+      body.append(row);
+    }
+    groups.get(key).append(element);
+  }
+  for (const btn of move.querySelectorAll(":scope > button[data-shared-command]")) {
+    add(btn.dataset.sharedCommand.startsWith("bonus-") ? "bonus_action" : "action",btn);
+  }
+  const attack = panel.querySelector("[data-shared-command=basic-attack]");
+  if (attack) {
+    const section = document.createElement("details");
+    section.innerHTML = "<summary>⚔ Атака оружием</summary>";
+    section.append(attack.closest("div[aria-label]"));
+    add("action",section);
+    explain("Атака оружием","Выберите оружие и цель. Проверьте дальность на карте перед ударом.");
+  }
+  for (const [command,key] of [["stabilize","action"],["move-mark","bonus_action"],["approach","bonus_action"]]) {
+    add(key,panel.querySelector(`[data-shared-command="${command}"]`)?.parentElement);
+  }
+  for (const feature of table.sharedCombat.class_action_options || []) {
+    const btn = Array.from(panel.querySelectorAll("[data-feature-id]")).find(el=>el.dataset.featureId === feature.id);
+    if (!btn) continue;
+    const key = feature.cost || "class";
+    if (feature.allocation) {
+      add(key,btn.closest("details"));
+      continue;
+    }
+    const fields = {lay_on_hands:"[data-shared-heal-target],[data-shared-heal-points]",
+      vow_of_enmity:"[data-shared-vow-target]",flurry_of_blows:"[data-shared-flurry-target],[data-shared-open-hand]"}[feature.id];
+    if (fields) for (const field of panel.querySelectorAll(fields)) add(key,field.closest("label"));
+    add(key,btn);
+  }
+  const empty = panel.querySelector('[aria-label="Классовые способности"]');
+  if (empty && !empty.children.length) empty.remove();
+  if (turn.action_available && !hero.condition_keys?.includes("turned")) {
+    for (const [name,text] of [["Помощь","Скажите мастеру, кому и с какой проверкой или атакой помогаете."],
+      ["Импровизация","Опишите мастеру цель и способ. Например, опрокинуть шкаф, чтобы перекрыть проход."]]) {
+      const note = document.createElement("details");
+      note.innerHTML = `<summary>${name} <small>с мастером</small></summary><p>${text} Действие учитывает мастер вручную.</p>`;
+      add("action",note);
+    }
+  }
+  const pack = root.querySelector("[data-player-pack]");
+  if (pack) {
+    add("items",pack);
+    explain("Предметы","Откройте рюкзак и проверьте стоимость взаимодействия.");
+  }
+  const picker = panel.querySelector("[data-shared-spell-index]");
+  const magic = picker?.closest("div[aria-label]");
+  const spells = table.sharedCombat.spell_options || [];
+  const matches = (spell,key) => key === "cantrip" ? !spell.level : key === "spell" ? spell.level > 0 : spell.cost === key;
+  const book = document.createElement("div");
+  if (magic) {
+    book.className = "turn-book";
+    book.setAttribute("role","group");
+    book.setAttribute("aria-label","Выбор магии");
+    picker.closest("label").hidden = true;
+    body.append(book,magic);
+    explain("Магия","Заговоры не требуют ячейки. Для заклинания выберите круг, затем цель или область.");
+  }
+  body.append(hint);
+  add("movement",move.querySelector(".shared-combat-directions"));
+  if (!move.children.length) move.hidden = true;
+  const choices = [["movement","Движение"],["action","Действие"],["bonus_action","Бонус"],["cantrip","Заговоры"],["spell","Заклинания"],["items","Предметы"],["class","Умения"]];
+  const buttons = new Map();
+  const status = document.createElement("small");
+  status.className = "turn-cost";
+  body.prepend(status);
+  function show(key) {
+    if (table.playerChoice?.key !== key) {
+      const cancel = root.querySelector("[data-shared-area-cancel]");
+      if (cancel && !cancel.closest("[data-shared-area-controls]").hidden) cancel.click();
+    }
+    table.playerChoice = {entry:hero.entry_id,key};
+    for (const [k,btn] of buttons) btn.setAttribute("aria-pressed",String(k===key));
+    for (const [k,row] of groups) row.hidden = k !== key;
+    status.textContent = {movement:"На карте нажмите клетку дважды. Стрелка сразу делает один шаг.",action:"",bonus_action:"",
+      cantrip:"Без ячейки · стоимость указана у заговора",spell:"Выберите заклинание и ячейку",items:"Взаимодействие с предметами",class:"Умения класса"}[key];
+    status.hidden = !status.textContent;
+    if (!magic) return;
+    const allowed = spells.filter(spell=>matches(spell,key));
+    book.hidden = magic.hidden = !allowed.length;
+    if (!allowed.length) return;
+    const ids = new Set(allowed.map(spell=>String(spell.index)));
+    const options = Array.from(picker.options);
+    for (const opt of options) opt.hidden = !ids.has(opt.value);
+    const next = options.find(opt=>!opt.hidden && !opt.disabled && opt.selected) ||
+      options.find(opt=>!opt.hidden && !opt.disabled) || options.find(opt=>!opt.hidden);
+    book.replaceChildren();
+    for (const spell of allowed) {
+      const opt = options.find(o=>o.value===String(spell.index));
+      if (!opt) continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.disabled = opt.disabled;
+      btn.textContent = spell.name;
+      btn.setAttribute("aria-pressed",String(opt === next && !opt.disabled));
+      const info = document.createElement("small");
+      const cost = spell.cost === "bonus_action" ? "Бонусное" : "Действие";
+      const rank = spell.level ? "Круг " + spell.level : "Заговор";
+      info.textContent = [rank,cost,spell.range_ft+" фт.",opt.disabled ? (spell.level && !spell.slots?.length ? "Нет ячеек" : "Недоступно") : ""].filter(Boolean).join(" · ");
+      btn.append(info);
+      btn.addEventListener("click",()=>{
+        picker.value = opt.value;
+        picker.dispatchEvent(new Event("change"));
+        for (const other of book.children) other.setAttribute("aria-pressed",String(other === btn));
+      });
+      book.append(btn);
+    }
+    magic.hidden = !next || next.disabled;
+    if (next && picker.value !== next.value) {
+      picker.value = next.value;
+      picker.dispatchEvent(new Event("change"));
+    }
+  }
+  for (const [key,label] of choices) {
+    const has = groups.has(key) || (magic && spells.some(s=>matches(s,key)));
+    if (!has && !["action","bonus_action"].includes(key)) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.disabled = !has;
+    button.innerHTML = turnIcon(key === "items" ? "object_interaction" : key) + `<span>${escapeHtml(label)}</span>`;
+    button.dataset.turnCategory = key;
+    if (key === "movement" || key === "action" || key === "bonus_action") {
+      const cost = document.createElement("small");
+      cost.textContent = key === "movement" ? `${turn.movement_remaining ?? 0} фт.` :
+        !turn[key+"_available"] ? "Потрачено" : has ? "Доступно" : "Нет приёмов";
+      button.append(cost);
+    } else if (!has) {
+      const reason = document.createElement("small");
+      reason.textContent = turn[key+"_available"] ? "Нет приёмов" : "Потрачено";
+      button.append(reason);
+    }
+    button.addEventListener("click",()=>show(key));
+    nav.append(button);
+    buttons.set(key,button);
+  }
+  const saved = table.playerChoice?.entry === hero.entry_id && table.playerChoice.key;
+  const first = Array.from(buttons).find(([,btn])=>!btn.disabled)?.[0];
+  const initial = buttons.has(saved) && !buttons.get(saved).disabled ? saved :
+    buttons.get("action") && !buttons.get("action").disabled && turn.action_available ? "action" : first;
+  if (initial) show(initial);
+  else body.hidden = true;
+  return () => { if (initial) show(initial); };
+}
+
+function setupScenePalette(terrain, light, binding, help, table) {
+  const panel = terrain.closest(".shared-light-tools");
+  const bar = document.createElement("div");
+  bar.className = "scene-categories";
+  bar.setAttribute("role","group");
+  bar.setAttribute("aria-label","Слой карты");
+  const buttons = new Map();
+  const options = Array.from(terrain.children);
+  const groups = options.filter(el=>el.tagName==="OPTGROUP");
+  const heights = options.filter(el=>el.tagName==="OPTION" && el.value);
+  const placeholder = terrain.options[0];
+  const hints = {
+    Расстановка:"Выберите участника и нажмите на клетку. Остальных расставит сервер.",
+    Объекты:"Выберите предмет в списке или нажмите на объект на карте для настройки.",
+    Преграды:"Отметьте два конца на границах клеток. Стены идут по горизонтали или вертикали.",
+    Свет:"Выберите источник и место. Радиусы указаны в футах для яркого и тусклого света.",
+    Высота:"Выберите отметку в футах и нажмите на клетку. Ноль возвращает её на уровень земли.",
+    Торговцы:"Найдите НПС по имени, выберите его и отметьте клетку. Повторное размещение переносит торговца.",
+    Лестницы:"Укажите две соседние клетки разной высоты. При клетке 5 фт. подъём на 10 фт. по лестнице стоит 10 фт., без неё — 20 фт. Сложная местность увеличивает расход.",
+    Поверхность:"Выберите покрытие, затем клетку. Высота клетки задаётся отдельно.",
+    Ловушки:"Выберите руну и клетку. Для ловушки внутри сундука откройте «Сундуки».",
+    Двери:"Выберите дверь и две соседние клетки по обе стороны проёма.",
+    Сундуки:"Задайте замок, добычу и при необходимости руну. Затем выберите клетку.",
+    Зоны:"Задайте размер и длительность. Нажмите на центральную клетку зоны."
+  };
+  const mobile = document.createElement("select");
+  mobile.className = "scene-layer-choice";
+  mobile.setAttribute("aria-label","Слой карты");
+  mobile.addEventListener("change",()=>choose(mobile.value));
+  function choose(name) {
+    mobile.value = name;
+    table.editorCategory = name;
+
+    for (const [k,b] of buttons) b.setAttribute("aria-pressed",String(name===k));
+    terrain.replaceChildren(placeholder);
+    if (name==="Высота") terrain.append(...heights);
+    else if (name!=="Свет") terrain.append(groups.find(group=>group.label===name));
+    terrain.value="";
+    terrain.dispatchEvent(new Event("change"));
+    light.parentElement.hidden = binding.parentElement.hidden = name!=="Свет";
+    panel.querySelector("[data-ambient-choice]").parentElement.hidden = name!=="Свет";
+    terrain.parentElement.hidden = name==="Свет";
+    panel.querySelector("[data-find-merchant]").parentElement.hidden = name!=="Торговцы";
+    help.textContent = hints[name] || "Выберите инструмент и клетку.";
+    if (bar.scrollWidth > bar.clientWidth) bar.scrollLeft = buttons.get(name).offsetLeft - bar.offsetLeft - 8;
+  }
+  for (const name of ["Свет","Высота",...groups.map(group=>group.label)]) {
+    const button = document.createElement("button");
+    button.type="button";
+    button.textContent=name;
+    button.addEventListener("click",()=>choose(name));
+    const symbols = {Объекты:"▦",Расстановка:"♟",Свет:"☀",Высота:"↕",Преграды:"▥",Зоны:"◎",Сундуки:"▣",Двери:"◫",Ловушки:"⚠",Поверхность:"≈",Лестницы:"⇅",Торговцы:"⚖"};
+    button.dataset.symbol = symbols[name] || "◇";
+    button.title = hints[name] || name;
+    mobile.add(new Option(button.dataset.symbol+"  "+name,name));
+    bar.append(button);
+    buttons.set(name,button);
+  }
+  panel.prepend(bar,mobile);
+  choose(buttons.has(table.editorCategory) ? table.editorCategory : "Свет");
+}
+
 function renderSharedCombat(root, table) {
   const state = table.sharedCombat;
   const active = state.entries[state.turn_index];
@@ -9780,6 +10246,8 @@ function renderSharedCombat(root, table) {
   const canControlTurn = canManage || (ownMember && String(active?.membership_id) === String(ownMember.id));
   const surprised = safeArray(active?.condition_keys).includes("surprised");
   const canMove = state.active && !pending && !smite && !defense && active?.scene_state && active.hp_current > 0 && canControlTurn && !surprised;
+  const preparing = !state.active && canManage && !!state.scene_grid?.opportunity_attacks;
+  if (preparing && table.fitScene == null) table.fitScene = true;
   const surpriseCandidates = !state.active && canManage ? [
     ...safeArray(table.members).filter((member) => member.role_in_table !== "gm" && member.status === "active")
       .map((member) => ({ entry_id: `member:${member.id}`, name: member.selected_character_name || member.nickname || member.name })),
@@ -9790,10 +10258,11 @@ function renderSharedCombat(root, table) {
   const standCost = (active?.turn_resources?.effective_speed ?? active?.turn_resources?.movement_total ?? 0) / 2;
   const cannotStand = standCost <= 0 || standCost > (active?.turn_resources?.movement_remaining ?? 0) ||
     conditions.some((key) => ["grappled", "restrained", "unconscious", "paralyzed", "stunned", "petrified", "incapacitated", "dead", "slowed", "hasted"].includes(key));
+  const travelGrid = {...state.scene_grid, difficult_cells:[...safeArray(state.scene_grid?.difficult_cells), ...safeArray(state.spell_terrain)], solidCells:[...safeArray(state.chests).map(c=>c.cell),...solidTiles(state.scene_grid?.objects)]};
   const mapCombat = {
     ...state,
     scene: normalizeCombatScene(state.scene_grid, table),
-    entries: state.entries.filter((entry) => entry.scene_state),
+    entries: preparing ? [] : state.entries.filter((entry) => entry.scene_state),
   };
   mapCombat.turn_index = mapCombat.entries.findIndex((entry) => entry.entry_id === active?.entry_id);
   const attackTargets = state.entries.filter((entry) => entry.scene_state && entry.entry_id !== active?.entry_id &&
@@ -9835,7 +10304,7 @@ function renderSharedCombat(root, table) {
   const healingTargets = layOnHands ? renderSharedSpellTargets(state.entries, active, "heal") : "";
   const spellTargets = renderSharedSpellTargets(state.entries, active, firstSpell?.mode, firstSpell?.effect_allies_only, firstSpell?.self_only, firstSpell?.allow_downed, firstSpell?.eligible_target_ids);
   const visibleBuffs = safeArray(ownEntry?.buffs).filter((effect) => effect.mechanic === "ac_bonus" || effect.item_use);
-  const inspected = canManage ? state.entries.find((entry) => entry.entry_id === table.sharedInspectedEntryId) || active : null;
+  let inspected = canManage ? state.entries.find((entry) => entry.entry_id === table.sharedInspectedEntryId) || active : null;
   const mapEntries = new Map(mapCombat.entries.map((entry) => [entry.entry_id, entry]));
   if (!mapEntries.has(table.sharedMapTargetId)) table.sharedMapTargetId = null;
   const spellTargetPlan = table.sharedSpellTargetPlan;
@@ -9849,12 +10318,16 @@ function renderSharedCombat(root, table) {
   const canActNow = canMove && !conditions.some((key) => ["incapacitated", "unconscious", "paralyzed", "stunned", "petrified", "dead"].includes(key));
   const lastEvents = canManage ? safeArray(state.log).filter((event) => event.text && !["turn", "round"].includes(event.type)).slice(-8).reverse() : [];
   const openPanels = table.sharedOpenPanels || (table.sharedOpenPanels = {});
+  if (table.preparingScene !== preparing) {
+    table.preparingScene = preparing;
+    openPanels.terrain = preparing;
+  }
   const gmPanel = (key) => openPanels[key] ? "open" : "";
   const canEndTurn = canControlTurn && state.active && !pending && !smite && !defense;
   const directionButtons = [
     ["n", "Север", "↑"], ["w", "Запад", "←"], ["e", "Восток", "→"], ["s", "Юг", "↓"],
   ].map(([value, name, arrow]) => `<button class="btn" type="button" data-shared-command="${value}"
-    aria-label="${name}" title="${name}">${canManage ? arrow : name}</button>`).join("");
+    aria-label="${name}" title="${name}">${arrow}</button>`).join("");
   const endTurnButton = `<button class="btn btn-primary shared-combat-end-turn" type="button" data-shared-command="turn">Завершить ход</button>`;
   const mapWidth = Math.max(1, safeNumber(mapCombat.scene.width, 120));
   const mapHeight = Math.max(1, safeNumber(mapCombat.scene.height, 80));
@@ -9872,33 +10345,84 @@ function renderSharedCombat(root, table) {
     !conditions.some((key) => blockingMovement.includes(key)) && Math.max(active.turn_resources?.movement_remaining || 0,active.turn_resources?.swim_remaining || 0) >= cellSize ?
     [["n", "север", 0, -1], ["w", "запад", -1, 0], ["e", "восток", 1, 0], ["s", "юг", 0, 1]]
       .map(([direction, label, dx, dy]) => ({ direction, label, x: mapPosition.x + dx * cellSize, y: mapPosition.y + dy * cellSize }))
-      .filter(({x,y}) => sharedFootprintFits(state.scene_grid, active, x, y) &&
-        (held || Object.keys(state.scene_grid.surfaces || {}).length ? findSharedMapRoute(state.scene_grid, mapCombat.entries, active, [x / cellSize, y / cellSize], dragged, stationary)?.steps.length === 1 :
-          !sharedFootprintOccupied(mapCombat.entries, active, x, y, cellSize))) : [];
+      .filter(({x,y}) => findSharedMapRoute(travelGrid, mapCombat.entries, active,
+        [x / cellSize, y / cellSize], dragged, stationary)?.steps.length === 1) : [];
+  const reactor = canManage && pending ? state.entries.find(e=>e.entry_id===pending.owner_entry_id) : null;
+  const mover = canManage && pending ? state.entries.find(e=>e.entry_id===pending.mover_entry_id) : null;
+  const opportunity = pending && !defense && !smite ? `
+    <section class="opportunity-choice" aria-label="Атака по возможности">
+      <div role="status">
+        <small>Шаг приостановлен</small>
+        <strong>${reactor && mover ? escapeHtml(reactor.name)+" → "+escapeHtml(mover.name) : "Атака по возможности"}</strong>
+        <span>${pending.can_decide ? escapeHtml(pending.attack_name)+" · атака по возможности за реакцию" : "Ожидаем решения о реакции"}</span>
+      </div>
+      <div class="master-runtime-actions-row">
+        ${pending.can_decide ? `<button class="btn btn-primary" type="button" data-shared-command="attack">⚔ Атаковать</button>
+          <button class="btn" type="button" title="Сохранить реакцию и пропустить эту атаку" data-shared-command="skip">Пропустить атаку</button>` : ""}
+        ${pending.can_cancel ? `<button class="btn" type="button" data-shared-command="cancel">Отменить шаг</button>` : ""}
+      </div>
+    </section>` : "";
   const dashboardHeader = state.active ? `
     <div class="shared-initiative-heading"><strong>Раунд ${state.round}</strong>
       <span>${active ? `Ходит ${escapeHtml(active.name)}` : "Ход невидимого участника"}</span>
       <button class="btn shared-combat-section-link" type="button" data-shared-section-link="actions">К действиям</button>
     </div>
     ${renderSharedInitiative(state.entries, { canManage, activeId: active?.entry_id, ownId: canManage ? null : ownEntry?.entry_id, inspectedId: inspected?.entry_id })}
+    ${opportunity}
+    ${canManage ? '<div data-inspection-slot></div>' : ""}
   ` : "";
-  const inspectedSummary = inspected ? `<section class="shared-gm-inspector" aria-label="Выбранный участник" data-shared-inspector>
-    <div><small>Выбран в ленте</small><strong>${escapeHtml(inspected.name)}</strong></div>
-    <dl><div><dt>ХП</dt><dd>${inspected.hp_current}/${inspected.hp_max}</dd></div>
-      <div><dt>КД</dt><dd>${inspected.ac}</dd></div>
-      <div><dt>Инициатива</dt><dd>${inspected.initiative}</dd></div></dl>
-    ${inspected.entry_type === "member" && !pending && !defense && !smite ? `
+  function renderReactionModes(entry) {
+    if (!entry?.reaction_options?.length) return "";
+    const id = "reactions-" + entry.entry_id;
+    return `<details class="reaction-modes" data-shared-disclosure="${escapeHtml(id)}" ${gmPanel(id)}>
+      <summary>Реакции</summary>
+      ${entry.reaction_options.map(r => `<label>${escapeHtml(r.name)}
+        <select data-reaction-owner="${escapeHtml(entry.entry_id)}" data-reaction-key="${escapeHtml(r.key)}" ${pending || defense || smite ? "disabled" : ""}>
+          ${Object.entries({auto:"Авто",ask:"Спросить",off:"Отключить"}).map(([mode,label]) =>
+            `<option value="${mode}" ${mode === r.mode ? "selected" : ""}>${label}</option>`).join("")}
+        </select></label>`).join("")}
+      <small>До начала вашего следующего хода доступна одна реакция. В режиме «Авто» заклинание расходует младшую подходящую ячейку.</small>
+    </details>`;
+  }
+
+  function inspectionCard(entry) {
+    if (!entry || !table.sharedInspectedEntryId) return "";
+    const effects = new Set(safeArray(entry.condition_keys).map(key => {
+      const term = findRule(key);
+      return term ? ruleLabel(term[2], escapeHtml, key) : escapeHtml(key);
+    }));
+    for (const effect of [...safeArray(entry.buffs), ...safeArray(entry.debuffs)]) {
+      if (effect.name) effects.add(escapeHtml(effect.name));
+    }
+    const weapons = safeArray(entry.attacks).map(a=>a?.name).filter(Boolean);
+    const metric = (label,value) => `<div><dt>${ruleLabel(label,escapeHtml)}</dt><dd>${escapeHtml(String(value ?? "—"))}</dd></div>`;
+    return `<section class="shared-gm-inspector" aria-label="Осмотр участника" data-shared-inspector>
+      <header>${renderAvatar(entry.portrait_url,entry.name,"inspect-avatar")}
+        <div><small>${entry === active ? "Сейчас ходит" : "Осмотр"}</small><strong>${escapeHtml(entry.name)}</strong></div>
+        <button type="button" class="btn" aria-label="Закрыть осмотр" data-inspect-close>×</button>
+      </header>
+      <dl>${metric("Хиты",`${entry.hp_current}/${entry.hp_max}${entry.temp_hp ? " +"+entry.temp_hp : ""}`)}
+        ${metric("КД",entry.ac)}${metric("Инициатива",entry.initiative)}${metric("Скорость",entry.speed_ft == null ? "—" : entry.speed_ft+" фт.")}</dl>
+      ${effects.size ? `<div class="inspect-effects">${[...effects].join(" · ")}</div>` : ""}
+      ${renderReactionModes(entry)}
+      ${weapons.length ? `<span class="inspect-weapons">⚔ ${escapeHtml(weapons.join(" · "))}</span>` : ""}
+      <button type="button" class="btn" data-inspect-target hidden>◎ Выбрать целью${state.attack_limit > 1 ? " первой атаки" : ""}</button>
+    ${entry.entry_type === "member" && !pending && !defense && !smite ? `
       <button type="button" class="btn" data-equipment-check>Сверить с ЛСС</button>
       <div class="shared-equipment-review" data-equipment-review hidden>
         <span role="status"></span>
         <button type="button" class="btn btn-primary" data-equipment-apply hidden>Применить</button>
         <button type="button" class="btn" data-equipment-cancel>Закрыть</button>
       </div>` : ""}
-  </section>` : "";
+  </section>`;
+  }
+  const previousField = root.querySelector(".player-field");
+  const previousView = previousField && {x:previousField.scrollLeft,y:previousField.scrollTop};
   root.innerHTML = `<div class="master-runtime-shell shared-combat" data-master-shared-combat data-shared-role="${canManage ? "gm" : "player"}">
-    <section class="master-runtime-panel shared-combat-header">
+    <section class="master-runtime-panel shared-combat-header${preparing ? " preparing-header" : ""}">
       <div class="master-runtime-panel-head">
         <span>${escapeHtml(table.title)}</span>
+        <button class="btn" type="button" data-party-sheets>Партия</button>
         <button class="btn" type="button" data-shared-command="lobby">К столам</button>
       </div>
       ${state.active ? renderAbilityChecks(state,canManage,Boolean(pending || smite || defense)) : ""}
@@ -9908,30 +10432,57 @@ function renderSharedCombat(root, table) {
           ${state.entries.some((entry) => safeArray(entry.class_resources ?? entry.class_actions).some((row) => row.reset_on === "short_rest" && row.remaining < row.total)) ? `<button class="btn" type="button" data-shared-command="class-rest">Короткий отдых · восстановить запасы</button>` : ""}
           ${state.entries.some((entry) => safeArray(entry.class_resources ?? entry.class_actions).some((row) => row.reset_on === "long_rest" && row.remaining < row.total)) ? `<button class="btn" type="button" data-shared-command="class-long-rest">Долгий отдых · восстановить запасы</button>` : ""}
           <button class="btn btn-primary" type="button" data-shared-command="start" ${state.members_count > 1 ? "" : "disabled"}>Начать бой</button>
+          <details class="battle-prep" data-shared-disclosure="preflight" ${gmPanel("preflight")}>
+          <summary>Подготовка боя · противники, инициатива</summary>
+          <div class="master-runtime-actions-row">
           <label>Противник <input data-shared-enemy-name maxlength="120" placeholder="Имя"></label>
           <button class="btn" type="button" data-shared-command="add-enemy">Добавить противника</button>
           <button class="btn" type="button" data-shared-command="add-bestiary">Из бестиария по имени</button>
         </div>
         ${surpriseCandidates.length ? `<details>
-          <summary>Кого застали врасплох</summary>
+          <summary>Внезапность</summary>
+          <label><input type="checkbox" data-auto-surprise checked> Застать врасплох, если все противники невидимы и не выдали себя</label>
+          <small>Отключи, если участники уже знают об угрозе. Дополнительно отметь застигнутых врасплох вручную.</small>
           ${surpriseCandidates.map((entry) => `<label class="master-runtime-actions-row"><input type="checkbox" data-shared-surprised value="${escapeHtml(entry.entry_id)}"> ${escapeHtml(entry.name)}</label>`).join("")}
         </details>` : ""}
         <label><input type="checkbox" data-shared-roll-initiative checked> Бросить инициативу</label>
         <p>Базовый противник: 10 ХП, КД 12, рукопашная атака +3 (1к6+1).</p>
         ${state.entries.filter((entry) => entry.entry_type === "enemy").map((entry) => `<span>${escapeHtml(entry.name)}</span>`).join(" ")}
+          </details>
+        </div>
+        ${state.map_image ? "<strong>Своя карта</strong>" : state.scene_grid?.backdrop === "river-fort" ? "<strong>Переправа · 160 × 80 фт.</strong>" : `
+          <div class="fort-choice"><img src="/static/images/river-fort.png" alt="Два моста между лагерями">
+          <span><button type="button" class="btn" data-prepare-fort>Открыть Переправу · 160 × 80 фт.</button>
+          <small>Для пустой карты. Два моста, река и руины. Старт у каменного моста.</small></span></div>`}
         ${state.members_count <= 1 ? "<p>Пригласи игрока по коду, чтобы начать бой.</p>" : ""}` : "<p>Мастер готовит бой.</p>"}`}
     </section>
-    ${state.active ? `<div class="shared-combat-layout">
+    ${state.active || preparing ? `<div class="shared-combat-layout${preparing ? " scene-preparation" : ""}">
       <section class="master-runtime-panel shared-combat-map" aria-label="Карта боя" data-shared-section="map" tabindex="-1"
         style="--shared-map-ratio: ${mapWidth / mapHeight}; --shared-cell-x: ${cellSize / mapWidth * 100}%; --shared-cell-y: ${cellSize / mapHeight * 100}%">
-        ${canManage && lastEvents.length ? `
+        ${canManage ? `<div class="gm-scene-tools">
+          ${preparing ? `<details class="backdrop-box" data-shared-disclosure="image" ${gmPanel("image")}>
+            <summary>Фон карты</summary>
+            <fieldset data-backdrop-form>
+              <small>Загрузите карту без секретных пометок. В бою игроки получат изображение целиком.</small>
+              <input aria-label="Изображение карты" type="file" accept="image/png,image/jpeg,image/webp">
+              <label>Ширина пустого поля в клетках<input type="number" min="4" max="100" step="1" placeholder="Оставить текущую сетку"></label>
+              <img alt="Предпросмотр фона" hidden><output role="status"></output>
+              <button type="button" class="btn" data-apply-image disabled>Применить фон</button>
+              ${state.map_image ? '<button type="button" class="btn" data-remove-image>Снять фон</button>' : ""}
+            </fieldset></details>` : ""}
+          <button type="button" class="btn" data-gm-scale>${table.fitScene ? (preparing ? "Увеличить" : "К участнику") : "Вся карта"}</button>` : ""}
+        ${canManage && !preparing && lastEvents.length ? `
           <details class="shared-gm-log" data-shared-disclosure="log" data-shared-combat-log ${gmPanel("log")}>
             <summary><strong>Журнал боя</strong><span>${escapeHtml(lastEvents[0].text)}</span></summary>
             <ol>${lastEvents.map((event) => `<li>${escapeHtml(event.text)}</li>`).join("")}</ol>
           </details>` : ""}
         ${canManage && !pending && !smite && !defense ? `
+          <details data-shared-disclosure="terrain" ${gmPanel("terrain")}><summary>Редактор карты</summary>
           <div class="shared-light-tools">
-            <label>Свет <select data-light-tool>
+            <label>Освещение сцены <select data-ambient-choice>
+              ${["bright","dim","darkness","magical_darkness"].map(key=>`<option value="${key}" ${(state.scene_grid.ambient_light||"bright")===key?"selected":""}>${escapeHtml(sharedLightNames[key] || key)}</option>`).join("")}
+            </select></label>
+            <label>Источник <select data-light-tool>
               <option value="">Обычный режим</option>
               <option value="5,10">Свеча · 5 / 10 фт.</option>
               <option value="20,40">Факел · 20 / 40 фт.</option>
@@ -9942,8 +10493,21 @@ function renderSharedCombat(root, table) {
               <option value="cell">На клетку</option>
               <option value="carrier">На персонажа</option>
             </select></label>
-            <label>Рельеф <select data-height-tool>
+            <label hidden>Имя торговца<input type="search" data-find-merchant placeholder="Поиск по каталогу" maxlength="120"></label>
+            <label>Инструмент <select data-height-tool>
               <option value="">Не менять</option>
+              ${preparing && surpriseCandidates.length ? `<optgroup label="Расстановка">
+                ${surpriseCandidates.map((entry,i)=>`<option value="spawn-${i}">${escapeHtml(entry.name)} · ${escapeHtml(state.scene_grid.starts?.[entry.entry_id]?.join(", ") || "авто")}</option>`).join("")}
+                <option value="spawn-clear">Вернуть клетку в авторасстановку</option>
+              </optgroup>` : ""}
+              <optgroup label="Торговцы"><option value="merchant-remove">Снять торговца с карты</option></optgroup>
+              ${objectOptions(state.scene_grid?.objects)}
+              <optgroup label="Преграды">
+                <option value="wall-solid">Стена · закрывает обзор и проход</option>
+                <option value="wall-open">Ограда · закрывает проход</option>
+                <option value="wall-screen">Ширма · закрывает обзор</option>
+                <option value="wall-remove">Убрать преграду</option>
+              </optgroup>
               <optgroup label="Зоны"><option value="zone-fire">Огонь · 1d6</option><option value="zone-gas">Ядовитое облако · 1d4</option><option value="zone-spring">Лечение · 1d4</option><option value="zone-remove">Убрать зону</option></optgroup>
               <optgroup label="Сундуки"><option value="chest">Сундук</option><option value="chest-locked">Запертый сундук</option><option value="chest-remove">Убрать пустой сундук</option></optgroup>
               <optgroup label="Двери">
@@ -9961,11 +10525,12 @@ function renderSharedCombat(root, table) {
                 ${Object.entries(surfaceTypes).map(([id,[name]])=>`<option value="${id}">${name}</option>`).join("")}
                 <option value="dry">Убрать поверхность</option>
               </optgroup>
-              <option value="ladder">Лестница</option>
+              <optgroup label="Лестницы"><option value="ladder">Лестница</option>
               <option value="rough">Сложное лазание · Сл 15</option>
-              <option value="clear">Убрать переход</option>
+              <option value="clear">Убрать переход</option></optgroup>
               ${[20,15,10,5,0,-5,-10,-15,-20].map(z => `<option value="${z}">${z>0?"+":""}${z} фт.</option>`).join("")}
             </select></label>
+            ${objectForm}
             <div data-zone-form hidden>
               <select data-zone-radius aria-label="Размер зоны"><option value="0">1×1</option><option value="1" selected>3×3</option><option value="2">5×5</option></select>
               <label>Раундов <input type="number" min="1" max="100" value="3" data-zone-rounds style="width:5em"></label>
@@ -9982,8 +10547,8 @@ function renderSharedCombat(root, table) {
               </select>
             </label>
             <small data-light-help role="status">Источников · ${safeArray(state.scene_grid?.lights).length}</small>
-          </div>` : ""}
-        ${canManage && state.periodic_rules ? `<details data-periodic><summary>Эффекты по ходам</summary>
+          </div></details>` : ""}
+        ${canManage && !preparing && state.periodic_rules ? `<details data-periodic data-shared-disclosure="effects" ${gmPanel("effects")}><summary>Эффекты</summary>
           <div class="master-runtime-actions-row">
             <select data-periodic-target aria-label="Цель эффекта" style="max-width:65vw">${state.entries.map((e,i)=>`<option value="${i}" ${e.entry_id===active?.entry_id?"selected":""}>${i+1} · ${escapeHtml(e.name)}</option>`).join("")}</select>
             <select data-periodic-rule aria-label="Эффект">${Object.entries(state.periodic_rules).map(([id,e])=>`<option value="${id}">${escapeHtml(e.name)} · ${e.dice}${e.ability==="dex"?" · Ловкость":e.ability?" · Телосложение":""}</option>`).join("")}</select>
@@ -9994,7 +10559,7 @@ function renderSharedCombat(root, table) {
           </div>
           ${state.entries.map((e,i)=>[...safeArray(e.buffs),...safeArray(e.debuffs)].filter(b=>b.mechanic==="periodic").map(b=>`<div class="master-runtime-actions-row">${escapeHtml(e.name)} · ${escapeHtml(b.name)} · ${b.phase==="start"?"начало":"конец"} · осталось ${b.remaining_rounds}<button type="button" class="btn" data-shared-command="periodic" data-remove-rule="${b.rule}" data-target-index="${i}">Снять</button></div>`).join("")).join("")}
         </details>`:""}
-        ${canManage && state.entries.some(e=>e.entry_type==="enemy") ? `<details><summary>Добыча противников</summary>
+        ${canManage && !preparing && state.entries.some(e=>e.entry_type==="enemy") ? `<details data-shared-disclosure="loot" ${gmPanel("loot")}><summary>Добыча</summary>
           <div class="master-runtime-actions-row">
             <select data-loot-enemy aria-label="Противник" style="max-width:65vw">${state.entries.map((e,i)=>e.entry_type==="enemy"?`<option value="${i}">${i+1} · ${escapeHtml(e.name)}</option>`:"").join("")}</select>
             ${itemEffectSelect(state,"enemy")} <input data-enemy-item maxlength="100" placeholder="Предмет" aria-label="Добыча противника">
@@ -10003,6 +10568,14 @@ function renderSharedCombat(root, table) {
           </div>
           ${state.entries.map((e,i)=>safeArray(state.loot_list?.[e.entry_id]).length?`<p>${i+1} · ${escapeHtml(e.name)} — ${state.loot_list[e.entry_id].map(t=>escapeHtml(t.name)+" ×"+Number(t.quantity)).join(", ")}</p>`:"").join("")}
         </details>`:""}
+        ${state.pack?.grant?.length ? `<details data-shared-disclosure="grant" ${gmPanel("grant")}><summary>Выдать предмет</summary>
+          <div class="master-runtime-actions-row">
+            <select aria-label="Получатель" data-pack-grant>${state.pack.grant.map((t,i)=>`<option value="${i}">${escapeHtml(t.name)}</option>`).join("")}</select>
+            <input data-pack-count type="number" min="1" max="99999" value="1" aria-label="Количество" style="width:5em">
+            ${itemEffectSelect(state,"grant")} <input data-pack-name maxlength="100" placeholder="Название предмета" aria-label="Название предмета">
+            <button type="button" class="btn" data-shared-command="grant-item">Выдать</button>
+          </div></details>` : ""}
+        ${canManage ? "</div>" : ""}
         ${canActNow && !turned ? safeArray(state.loot_options).map((enemy,i)=>{
           const res=active.turn_resources;
           const cost=res.object_interaction_available?"взаимодействие":"действие";
@@ -10013,20 +10586,13 @@ function renderSharedCombat(root, table) {
             ${enemy.items.map(t=>button("Взять · "+escapeHtml(t.name)+" ×"+Number(t.quantity),t.id)).join("")}`}
           </div>`;
         }).join(""):""}
-        ${state.pack?.grant?.length ? `<details><summary>Выдать предмет в ЛСС</summary>
-          <div class="master-runtime-actions-row">
-            <select aria-label="Получатель" data-pack-grant>${state.pack.grant.map((t,i)=>`<option value="${i}">${escapeHtml(t.name)}</option>`).join("")}</select>
-            <input data-pack-count type="number" min="1" max="99999" value="1" aria-label="Количество" style="width:5em">
-            ${itemEffectSelect(state,"grant")} <input data-pack-name maxlength="100" placeholder="Название предмета" aria-label="Название предмета">
-            <button type="button" class="btn" data-shared-command="grant-item">Выдать</button>
-          </div></details>` : ""}
         ${canActNow && !turned && state.pack?.uses?.length ? `<details><summary>Расходуемые предметы · ${state.pack.uses.length}</summary>
           ${state.pack.uses.map((item,i)=>`<div class="master-runtime-actions-row" data-use-row>
             <strong>${escapeHtml(item.name)} ×${item.quantity}</strong> ${escapeHtml(item.label)}${item.rounds?" · "+item.rounds+" р.":""}
             ${item.targets.length?`<select aria-label="Кого лечить" data-use-target>${item.targets.map((t,j)=>`<option value="${j}">${t.id===active.entry_id?"На себя":escapeHtml(t.name)}</option>`).join("")}</select>
             <button type="button" class="btn" data-shared-command="use-item" data-use-index="${i}" ${active.turn_resources.action_available?"":"disabled"}>${active.turn_resources.action_available?"Применить · действие":"Действие потрачено"}</button>`:"<small>Нет подходящих целей рядом</small>"}
           </div>`).join("")}</details>`:""}
-        ${canActNow && !turned && (state.pack?.items?.length || state.pickup_ids?.length) ? `<details><summary>Рюкзак и земля · ${active.turn_resources.object_interaction_available?"взаимодействие":active.turn_resources.action_available?"действие":"нет действий"}</summary>
+        ${canActNow && !turned && (state.pack?.items?.length || state.pickup_ids?.length) ? `<details data-player-pack><summary>Рюкзак и земля · ${active.turn_resources.object_interaction_available?"взаимодействие":active.turn_resources.action_available?"действие":"нет действий"}</summary>
           <fieldset style="border:0;padding:4px;min-width:0" ${active.turn_resources.object_interaction_available||active.turn_resources.action_available?"":"disabled"}>
           <label>Количество <input type="number" min="1" max="99999" placeholder="Все" data-pack-amount style="width:6em"></label>
           ${state.pack.items?.length ? `<div class="master-runtime-actions-row">
@@ -10042,7 +10608,9 @@ function renderSharedCombat(root, table) {
             <button type="button" class="btn" aria-pressed="false" data-risk-toggle>Риск обнаружения</button>
             <small data-risk-status role="status"></small>
           </div>` : ""}
+        ${canManage ? `<div class="gm-field${table.fitScene ? " fit" : ""}" tabindex="0" aria-label="Поле боя" style="--field-min:${Math.ceil(mapWidth/cellSize)*32}px">` : `<small class="player-scale">Клетка ${cellSize} фт. · ${escapeHtml(sharedLightNames[state.scene_grid?.ambient_light || "bright"] || "Свет")}</small><div class="player-field" data-table="${escapeHtml(String(table.id))}" tabindex="0" aria-label="Карта с прокруткой" style="--field-min:${Math.ceil(mapWidth/cellSize)*32}px">` }
         ${renderCombatSceneMap(mapCombat, { compact: true, canManage, vision: null, sharedFootprints: true, sharedVision: state.vision, sharedSteps })}
+        </div>
         ${state.zones?.length?`<details><summary>Зоны на карте · ${state.zones.length}</summary>
           <small>При входе или в начале хода · один раз за ход для каждой цели</small>
           ${state.zones.map(z=>`<p>${zoneStyle[z.kind][0]} · ${zoneStyle[z.kind][2]} · ${z.remaining} р.${z.center?" · центр "+z.center.join(","):""}</p>`).join("")}</details>`:""}
@@ -10093,7 +10661,7 @@ function renderSharedCombat(root, table) {
               </button>`).join("")}
           </div>` : ""}
         ${sharedSteps.length || canJump ? `
-          ${sharedSteps.length ? '<p class="shared-map-move-hint">Соседняя клетка — шаг. Дальняя — предпросмотр пути.</p>' : ""}
+          ${sharedSteps.length ? '<p class="shared-map-move-hint">Выбери клетку. Повтори нажатие или нажми «Пройти маршрут».</p>' : ""}
           ${canJump ? `<button type="button" class="btn" data-shared-jump-mode aria-pressed="false">Прыжок · до ${jumpDistance} фт.</button>` : ""}
           <div class="shared-route-controls" data-shared-route-controls hidden>
             <span data-shared-route-summary role="status"></span>
@@ -10108,11 +10676,12 @@ function renderSharedCombat(root, table) {
           </div>` : ""}
         <div class="shared-map-selection" role="status" data-shared-map-selection hidden></div><output class="shared-shot-info" data-map-shot hidden></output>
       </section>
-      <aside class="shared-combat-sidebar">
+      ${state.active ? `<aside class="shared-combat-sidebar">
         <section class="master-runtime-panel shared-combat-actions" data-shared-section="actions" tabindex="-1" aria-label="${canManage ? "Управление ходом" : "Мой персонаж"}">
           <div class="shared-combat-actor"><div>
             <small>${canManage ? (active?.entry_type === "enemy" ? "Ход противника" : "Ход игрока") : "Мой персонаж"}</small>
             <strong>${escapeHtml(ownEntry?.name || "Ход другого участника")}</strong>
+            ${!canManage && state.active ? `<span class="turn-cue">${pending || defense || smite ? "Ожидается решение" : canControlTurn ? "Ваш ход" : "Ход · " + escapeHtml(active?.name || "Другой участник")}</span>` : ""}
           </div>
           <div class="shared-combat-actor-controls">
             ${!canManage && ownEntry ? renderAvatar(ownEntry.portrait_url, ownEntry.name, "shared-actor-portrait") : ""}
@@ -10120,6 +10689,9 @@ function renderSharedCombat(root, table) {
           </div></div>
           <button class="btn shared-combat-section-link" type="button" data-shared-section-link="map">К карте</button>
           ${renderSharedResources(ownEntry, !canActNow)}
+          ${!canManage && ownEntry ? `<div class="turn-tools">${renderReactionModes(ownEntry)}<details class="turn-guide" data-shared-disclosure="help" ${gmPanel("help")}>
+            <summary>Как играть</summary><dl></dl>
+          </details></div>` : ""}
           ${dragLink && canActNow ? `<small>${dragged ? "Цель движется вместе с вами" : "Цель стоит на месте. Оставайтесь в пределах 5 фт."}</small>
             <button type="button" class="btn" data-shared-command="grapple-mode"
               data-grapple-target="${escapeHtml(dragLink.target_id)}" data-grapple-holder="${escapeHtml(dragLink.holder_id)}">
@@ -10135,9 +10707,9 @@ function renderSharedCombat(root, table) {
                 data-grapple-target="${escapeHtml(grapple.holder_id)}">Акробатика · действие</button>
             </div>`).join("") : ""}
 
-          ${canManage && table.sharedInspectedEntryId ? inspectedSummary : ""}
+
           ${surprised && canControlTurn ? '<p role="status">Застигнут врасплох · заверши ход</p>' :
-            !canControlTurn && !canManage ? '<p class="master-runtime-muted">Ожидание своего хода</p>' :
+
             canControlTurn && ownEntry?.hp_current > 0 && !canActNow && !pending && !smite && !defense ? '<p role="status">Действия недоступны из-за состояния персонажа</p>' : ""}
       ${canActNow ? `<div class="master-runtime-actions-row shared-combat-move" aria-label="Шаг по сетке">
         ${canManage ? '<strong>Шаг по карте</strong>' : ""}
@@ -10151,9 +10723,9 @@ function renderSharedCombat(root, table) {
         ${active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="dash">Рывок · действие</button>' : ""}
         ${turned ? '<span role="status">Изгнание · двигайся от источника</span>' : ""}
         ${turned && active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="dodge">Уклонение · если путь закрыт</button>' : ""}
-        ${!turned && active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="hide">Засада · действие</button>' : ""}
+        ${!turned && active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="hide">Скрытность · действие</button>' : ""}
         ${!turned && active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="search" title="Внимательность против Скрытности. Отметка на карте не даёт прямой видимости.">Поиск · действие</button>' : ""}
-        ${!turned && active.bonus_hide && active.turn_resources?.bonus_action_available ? '<button class="btn" type="button" data-shared-command="bonus-hide">Засада · бонусное действие</button>' : ""}
+        ${!turned && active.bonus_hide && active.turn_resources?.bonus_action_available ? '<button class="btn" type="button" data-shared-command="bonus-hide">Скрытность · бонусное действие</button>' : ""}
         ${turned ? "" : conditions.includes("disengaged") ? '<span role="status">Отход до конца хода</span>' : `
           ${active.turn_resources?.action_available ? '<button class="btn" type="button" data-shared-command="disengage">Отход · действие</button>' : ""}
           ${active.bonus_disengage && active.turn_resources?.bonus_action_available ? '<button class="btn" type="button" data-shared-command="bonus-disengage">Отход · бонусное действие</button>' : ""}
@@ -10175,7 +10747,7 @@ function renderSharedCombat(root, table) {
       ${canActNow && !turned && active.turn_resources?.action_available && attackOptions.length && attackTargets.length ? `
         <div aria-label="Атака оружием">
           ${renderSharedAttackRows(attackOptions, attackTargets, state.attack_limit || 1)}
-          <button class="btn btn-primary" type="button" data-shared-command="basic-attack">${state.attack_limit > 1 ? "Выполнить серию" : "Атаковать"}</button>
+          <button class="btn btn-primary" type="button" data-shared-command="basic-attack">⚔ ${state.attack_limit > 1 ? "Выполнить серию" : "Атаковать"}</button>
         </div>` : ""}
       ${canActNow && !turned && classActions.length ? `<div class="master-runtime-actions-row" aria-label="Классовые способности">
         ${layOnHands ? `<label>Союзник <select data-shared-heal-target>${healingTargets}</select></label>
@@ -10303,18 +10875,97 @@ function renderSharedCombat(root, table) {
       </div>
       <button class="btn shared-combat-finish" type="button" data-shared-command="finish">Завершить бой</button>
     </details>` : ""}
-    ${pending ? `<section class="master-runtime-panel" role="status" aria-label="Ожидает решение о реакции">
-      <div class="master-runtime-panel-head"><span>Атака по возможности</span><small>Шаг приостановлен</small></div>
-      ${pending.can_decide ? `<p>${escapeHtml(pending.attack_name)}</p>` : "<p>Ожидание решения о реакции.</p>"}
-      <div class="master-runtime-actions-row">
-        ${pending.can_decide ? `<button class="btn btn-primary" type="button" data-shared-command="attack">Атаковать</button>
-          <button class="btn" type="button" data-shared-command="skip">Пропустить</button>` : ""}
-        ${pending.can_cancel ? `<button class="btn" type="button" data-shared-command="cancel">Отменить шаг</button>` : ""}
-      </div>
-    </section>` : ""}
-      </aside>
+      </aside>` : ""}
     </div>` : ""}
   </div>`;
+
+  root.querySelector("[data-prepare-fort]")?.addEventListener("click", async ({currentTarget:button})=>{
+    button.disabled = true;
+    try {
+      const result = await apiWrite(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat`,
+        {expected_revision:state.revision,scene_preset:"river-fort"},["PATCH"]);
+      if (result.table.combat.revision > table.sharedCombat.revision) table.sharedCombat = result.table.combat;
+      if (getActiveTable()===table) renderMasterRoom();
+    } catch (error) {
+      button.disabled = false;
+      showToast(error.message || "Не удалось открыть карту");
+    }
+  });
+  if (preparing) {
+    const prep = root.querySelector(".battle-prep");
+    const chosen = table.preflight || (table.preflight = new Map());
+    for (const control of prep.querySelectorAll("input")) {
+      const key = control.hasAttribute("data-shared-surprised") ? "surprise-"+control.value :
+        control.hasAttribute("data-auto-surprise") ? "auto" : control.type==="checkbox" ? "initiative" : "enemy";
+      const field = control.type==="checkbox" ? "checked" : "value";
+      if (chosen.has(key)) control[field] = chosen.get(key);
+      control.addEventListener("input",()=>chosen.set(key,control[field]));
+    }
+    const field = root.querySelector(".gm-field");
+    field?.querySelector(".master-runtime-scene-map-empty")?.remove();
+    const board = field?.querySelector(".master-runtime-scene-map");
+    for (const actor of surpriseCandidates) {
+      const pos = state.scene_grid.starts?.[actor.entry_id];
+      if (!pos || !board) continue;
+      const marker = document.createElement("span");
+      marker.className = "scene-start" + (actor.entry_id.startsWith("enemy:") ? " hostile" : "");
+      marker.style.left = (100*pos[0]*cellSize/mapWidth)+"%";
+      marker.style.top = (100*pos[1]*cellSize/mapHeight)+"%";
+      marker.textContent = actor.name;
+      board.append(marker);
+    }
+    const tools = root.querySelector(".gm-scene-tools");
+    if (field && tools) field.after(tools);
+  }
+  if (state.active) delete table.preflight;
+  bindSceneAssets({root,table,headers:getHeaders(),notify:showToast,search:apiGet,save(result){
+    if (result.revision > table.sharedCombat.revision) table.sharedCombat=result;
+    if (getActiveTable()===table) renderMasterRoom();
+  }});
+  const gmField = root.querySelector(".gm-field");
+  function centerScene() {
+    if (!gmField || table.fitScene) return;
+    const token = [...gmField.querySelectorAll("[data-master-runtime-map-token-entry]")]
+      .find(node => node.dataset.masterRuntimeMapTokenEntry === inspected?.entry_id);
+    if (!token) return;
+    const r = token.getBoundingClientRect(), box = gmField.getBoundingClientRect();
+    gmField.scrollBy(r.left + r.width/2 - box.left - box.width/2, r.top + r.height/2 - box.top - box.height/2);
+  }
+  root.querySelector("[data-gm-scale]")?.addEventListener("click", event => {
+    table.fitScene = !table.fitScene;
+    gmField.classList.toggle("fit",table.fitScene);
+    event.currentTarget.textContent = table.fitScene ? (preparing ? "Увеличить" : "К участнику") : "Вся карта";
+    centerScene();
+    layoutNames();
+  });
+  centerScene();
+  function layoutNames() {
+    const labels = [...root.querySelectorAll(".shared-combat-map .field-name")];
+    labels.forEach(label=>label.classList.remove("above-token","crowded"));
+    const occupied = labels.map(label=>label.previousElementSibling.getBoundingClientRect());
+    const overlaps = r => occupied.some(b=>r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top);
+    for (const label of labels) {
+      if (overlaps(label.getBoundingClientRect())) label.classList.add("above-token");
+      const box = label.getBoundingClientRect();
+      if (overlaps(box)) label.classList.add("crowded");
+      else occupied.push(box);
+    }
+  }
+  layoutNames();
+  const field = root.querySelector(".player-field");
+  const restoreChoice = !canManage && setupCombatBar(root, ownEntry, false, table);
+  if (field) {
+    const hero = Array.from(field.querySelectorAll("[data-master-runtime-map-token-entry]"))
+      .find(node => node.dataset.masterRuntimeMapTokenEntry === ownEntry?.entry_id);
+    const anchor = hero || field.querySelector(".is-current-turn");
+    if (previousField?.dataset.table === field.dataset.table) {
+      field.scrollLeft = previousView.x;
+      field.scrollTop = previousView.y;
+    } else if (anchor) {
+      field.scrollLeft = anchor.offsetLeft - field.clientWidth / 2;
+      field.scrollTop = anchor.offsetTop - field.clientHeight / 2;
+    }
+  }
 
   root.querySelectorAll("[data-shared-section-link]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -10332,63 +10983,109 @@ function renderSharedCombat(root, table) {
       initiative.scrollLeft += card.left - bounds.left - (bounds.width - card.width) / 2;
     }
   }
-  const checkEquipment = root.querySelector("[data-equipment-check]");
-  if (checkEquipment) {
-    const review = root.querySelector("[data-equipment-review]");
-    const message = review.querySelector("[role=status]");
-    const apply = review.querySelector("[data-equipment-apply]");
-    const cancel = review.querySelector("[data-equipment-cancel]");
-    const actor = state.entries.find(row => row.entry_id === table.sharedInspectedEntryId);
-    const path = `/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat/equipment/${encodeURIComponent(actor.entry_id)}`;
-    let preview;
-    checkEquipment.onclick = async () => {
-      checkEquipment.disabled = true;
-      preview = await apiGet(path);
-      checkEquipment.disabled = false;
-      if (!review.isConnected) return;
-      review.hidden = false;
-      checkEquipment.hidden = true;
-      if (!preview || preview.expected_revision !== state.revision) {
-        message.textContent = "Сверка недоступна. Проверь сохранённый КД и обнови бой.";
-        cancel.focus();
-        return;
-      }
-      const changed = actor.ac !== preview.ac || actor.free_hand !== preview.free_hand;
-      const hand = free => free ? "есть свободная рука" : "обе руки заняты";
-      const hands = actor.free_hand === preview.free_hand ? hand(actor.free_hand)
-        : `${hand(actor.free_hand)} → ${hand(preview.free_hand)}`;
-      const armor = preview.legacy ? `КД ${actor.ac} сохранён. Нет исходного КД листа.`
-        : `КД в бою ${actor.ac} → ${preview.ac} · в ЛСС ${preview.sheet_ac}`;
-      message.textContent = `${armor} · ${hands}. ${changed ? "Без расхода действия." : "Изменений нет."}`;
-      apply.hidden = !changed;
-      (changed ? apply : cancel).focus();
-    };
-    cancel.onclick = () => {
-      review.hidden = true;
-      apply.hidden = true;
-      checkEquipment.hidden = false;
-      checkEquipment.focus();
-    };
-    apply.onclick = async () => {
-      apply.disabled = cancel.disabled = true;
-      const { expected_revision, sheet_ac, free_hand } = preview;
-      const saved = await apiWrite(path, { expected_revision, sheet_ac, free_hand }, ["POST"]);
-      if (saved?.revision > table.sharedCombat.revision) table.sharedCombat = saved;
-      if (getActiveTable() !== table) return;
-      if (!saved) {
-        await refreshSharedCombat(table);
-        showToast("Сверка отклонена. Проверь захваты и повтори сверку.");
-      } else {
-        showToast("Сверка с ЛСС сохранена");
-      }
-      if (getActiveTable() === table) renderMasterRoom();
-    };
+  function bindEquipmentReview() {
+    const checkEquipment = root.querySelector("[data-equipment-check]");
+    if (checkEquipment) {
+      const review = root.querySelector("[data-equipment-review]");
+      const message = review.querySelector("[role=status]");
+      const apply = review.querySelector("[data-equipment-apply]");
+      const cancel = review.querySelector("[data-equipment-cancel]");
+      const actor = state.entries.find(row => row.entry_id === table.sharedInspectedEntryId);
+      const path = `/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat/equipment/${encodeURIComponent(actor.entry_id)}`;
+      let preview;
+      checkEquipment.onclick = async () => {
+        checkEquipment.disabled = true;
+        preview = await apiGet(path);
+        checkEquipment.disabled = false;
+        if (!review.isConnected) return;
+        review.hidden = false;
+        checkEquipment.hidden = true;
+        if (!preview || preview.expected_revision !== state.revision) {
+          message.textContent = "Сверка недоступна. Проверь сохранённый КД и обнови бой.";
+          cancel.focus();
+          return;
+        }
+        const changed = actor.ac !== preview.ac || actor.free_hand !== preview.free_hand;
+        const hand = free => free ? "есть свободная рука" : "обе руки заняты";
+        const hands = actor.free_hand === preview.free_hand ? hand(actor.free_hand)
+          : `${hand(actor.free_hand)} → ${hand(preview.free_hand)}`;
+        const armor = preview.legacy ? `КД ${actor.ac} сохранён. Нет исходного КД листа.`
+          : `КД в бою ${actor.ac} → ${preview.ac} · в ЛСС ${preview.sheet_ac}`;
+        message.textContent = `${armor} · ${hands}. ${changed ? "Без расхода действия." : "Изменений нет."}`;
+        apply.hidden = !changed;
+        (changed ? apply : cancel).focus();
+      };
+      cancel.onclick = () => {
+        review.hidden = true;
+        apply.hidden = true;
+        checkEquipment.hidden = false;
+        checkEquipment.focus();
+      };
+      apply.onclick = async () => {
+        apply.disabled = cancel.disabled = true;
+        const { expected_revision, sheet_ac, free_hand } = preview;
+        const saved = await apiWrite(path, { expected_revision, sheet_ac, free_hand }, ["POST"]);
+        if (saved?.revision > table.sharedCombat.revision) table.sharedCombat = saved;
+        if (getActiveTable() !== table) return;
+        if (!saved) {
+          await refreshSharedCombat(table);
+          showToast("Сверка отклонена. Проверь захваты и повтори сверку.");
+        } else {
+          showToast("Сверка с ЛСС сохранена");
+        }
+        if (getActiveTable() === table) renderMasterRoom();
+      };
+    }
   }
-  root.querySelectorAll("[data-shared-inspect]").forEach((button) => {
-    button.addEventListener("click", () => {
-      table.sharedInspectedEntryId = button.dataset.sharedInspect;
-      renderMasterRoom();
+  const slot = root.querySelector("[data-inspection-slot]");
+  function inspect(id) {
+    const row = state.entries.find(e => e.entry_id === id);
+    inspected = row || active;
+    table.sharedInspectedEntryId = row?.entry_id;
+    slot.innerHTML = inspectionCard(row);
+    for (const button of root.querySelectorAll("[data-shared-inspect]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.sharedInspect === row?.entry_id));
+    }
+    if (!row) return;
+    bindEquipmentReview();
+    slot.querySelector("[data-inspect-close]").onclick = () => inspect(null);
+    const target = slot.querySelector("[data-inspect-target]");
+    const attack = root.querySelector("[data-shared-attack-target]");
+    if (attack && [...attack.options].some(o=>o.value===id && !o.disabled)) {
+      target.hidden = false;
+      target.onclick = () => {
+        attack.value = id;
+        attack.dispatchEvent(new Event("change",{bubbles:true}));
+        attack.focus();
+      };
+    }
+  }
+  if (slot) {
+    setupCombatBar(root, ownEntry, true);
+    inspect(table.sharedInspectedEntryId);
+    root.querySelectorAll("[data-shared-inspect]").forEach(button => {
+      button.onclick = () => {
+        const id = button.dataset.sharedInspect;
+        inspect(table.sharedInspectedEntryId === id ? null : id);
+        if (table.fitScene) root.querySelector("[data-gm-scale]").click();
+        else centerScene();
+      };
     });
+  }
+  root.querySelector("[data-master-shared-combat]").addEventListener("change", async ({target}) => {
+    if (!target.matches("[data-reaction-owner]")) return;
+    const {reactionOwner, reactionKey} = target.dataset;
+    target.disabled = true;
+    openPanels["reactions-" + reactionOwner] = true;
+    try {
+      const saved = await apiWrite(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat/reaction-mode`, {
+        expected_revision:state.revision, entry_id:reactionOwner, key:reactionKey, mode:target.value,
+      }, ["POST"]);
+      if (saved?.revision > table.sharedCombat.revision) table.sharedCombat = saved;
+    } catch (error) {
+      window.alert(error.message || "Не удалось изменить реакцию");
+    }
+    if (getActiveTable() === table) renderMasterRoom();
   });
   root.querySelectorAll("[data-shared-disclosure]").forEach((details) => {
     details.addEventListener("toggle", () => { openPanels[details.dataset.sharedDisclosure] = details.open; });
@@ -10621,7 +11318,13 @@ function renderSharedCombat(root, table) {
       }
     });
     const button = root.querySelector('[data-shared-command="basic-attack"]');
-    if (button) button.disabled = blocked;
+    if (button) {
+      button.disabled = blocked;
+      if (canManage && active?.entry_type === "enemy" && state.attack_limit === 1 && primaryAttack) {
+        const name = mapEntries.get(primaryAttack.value)?.name;
+        button.textContent = name ? "⚔ Атаковать · " + name : "⚔ Атаковать";
+      }
+    }
   }
   strikes.forEach(row => row.addEventListener("change", () => {
     mapAction = null;
@@ -10696,6 +11399,7 @@ function renderSharedCombat(root, table) {
       spellPicker.dispatchEvent(new Event("change"));
     }
   }
+  if (restoreChoice) restoreChoice();
   if(spellPicker) spellPicker.dispatchEvent(new Event("change"));
   if (spellTargetPicker) updateCastButton();
   updateTargetHighlight();
@@ -10773,7 +11477,9 @@ function renderSharedCombat(root, table) {
   let jumpMode = false;
   let plannedRoute = null;
   let routeLine = null;
+  let pinned = false;
   const clearRoute = () => {
+    pinned = false;
     plannedRoute = null;
     routeLine?.remove();
     routeLine = null;
@@ -10837,21 +11543,83 @@ function renderSharedCombat(root, table) {
     const help = root.querySelector("[data-light-help]");
     const terrain = root.querySelector("[data-height-tool]");
     let edgeStart = null;
+    let wallStart = null;
+    const wallTool = () => terrain.value.startsWith("wall-");
+    const corner = event => {
+      const rect = sceneMap.getBoundingClientRect();
+      const axis = (pos,limit) => Math.min(limit-cellSize/2,Math.max(cellSize/2,(Math.floor(pos*limit/cellSize)+.5)*cellSize));
+      return {x:axis((event.clientX-rect.left)/rect.width,mapWidth),y:axis((event.clientY-rect.top)/rect.height,mapHeight)};
+    };
+    function clearWall() {
+      wallStart = null;
+      sceneMap.querySelector(".scene-preview")?.remove();
+    }
+    function previewWall(event) {
+      if (!wallStart || !wallTool()) return;
+      const end = corner(event);
+      if (Math.abs(end.x-wallStart.x) > Math.abs(end.y-wallStart.y)) end.y = wallStart.y;
+      else end.x = wallStart.x;
+      const draft = {tool:"wall",start:wallStart,current:end};
+      let layer = sceneMap.querySelector(".scene-preview");
+      if (!layer) {
+        layer = document.createElementNS("http://www.w3.org/2000/svg","g");
+        layer.classList.add("scene-preview");
+        sceneMap.querySelector(".master-runtime-scene-geometry-svg").append(layer);
+      }
+      layer.innerHTML = scenePreview(state.scene_grid,draft);
+      help.textContent = sceneMeasure(state.scene_grid,draft);
+      return end;
+    }
+    sceneMap.addEventListener("pointermove",previewWall);
     const editingRune = () => terrain.value.startsWith("rune-");
     const editingSurface = () => terrain.value === "dry" || Object.hasOwn(surfaceTypes,terrain.value);
     const editingDoor = () => terrain.value.startsWith("door-");
     const editingEdge = () => editingDoor() || ["ladder","rough","clear"].includes(terrain.value);
     terrain.addEventListener("change", () => {
       edgeStart = null;
+      clearWall();
       root.querySelector("[data-key-choice]").hidden = !["door-locked","chest-locked"].includes(terrain.value);
       root.querySelector("[data-zone-form]").hidden = !terrain.value.startsWith("zone-") || terrain.value==="zone-remove";
       root.querySelector("[data-chest-form]").hidden = !["chest","chest-locked"].includes(terrain.value);
       clearArea();
       if (jumpMode) jumpToggle.click();
       lightTool.value = "";
-      help.textContent = terrain.value.startsWith("zone-") ? "Выбери центр зоны" : terrain.value.startsWith("chest") ? "Выбери клетку сундука" : editingRune() ? "Выбери клетку руны · обнаружение 14 · снятие и спасбросок 13" : editingSurface() ? "Выбери клетку поверхности" : editingEdge() ? "Выбери первую клетку перехода" : terrain.value ? "Выбери клетку для изменения высоты" : "";
+      help.textContent = terrain.value.startsWith("merchant-") ? (terrain.value==="merchant-remove" ? "Нажмите на метку торговца." : "Выберите клетку для торговца.") : terrain.value.startsWith("spawn-") ? (terrain.value==="spawn-clear" ? "Нажмите на метку для снятия." : "Отметьте стартовую клетку. Повторный выбор участника позволяет перенести метку.") : wallTool() ? (terrain.value==="wall-remove" ? "Нажмите на преграду для удаления" : "Выберите начало преграды между клетками.") : terrain.value.startsWith("zone-") ? "Выбери центр зоны" : terrain.value.startsWith("chest") ? "Выбери клетку сундука" : editingRune() ? "Выбери клетку руны · обнаружение 14 · снятие и спасбросок 13" : editingSurface() ? "Выбери клетку поверхности" : editingDoor() ? "Выберите клетку с одной стороны двери, затем соседнюю с другой." : editingEdge() ? "Выберите первую клетку перехода. Лестница снимает дополнительную стоимость лазания." : terrain.value ? "Выбери клетку для изменения высоты" : "";
+    });
+    lightTool.closest("details")?.addEventListener("toggle", event => {
+      if (event.currentTarget.open) return;
+      terrain.value = "";
+      terrain.dispatchEvent(new Event("change"));
     });
     const binding = root.querySelector("[data-light-binding]");
+    async function saveGeometry(changes) {
+        lightTool.disabled = terrain.disabled = true;
+        try {
+          const saved = await apiWrite(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat`,
+            {expected_revision:state.revision,scene_grid:{...state.scene_grid,...changes}},["PATCH"]);
+          if (!saved?.table?.combat) throw new Error();
+          if (saved.table.combat.revision > table.sharedCombat.revision) table.sharedCombat = saved.table.combat;
+          if (getActiveTable() === table) renderMasterRoom();
+        } catch {
+          lightTool.disabled = terrain.disabled = false;
+          help.textContent = terrain.value.startsWith("prop-") ? "Не удалось разместить объект. Проверьте занятые клетки и обновите карту." : "Не удалось изменить рельеф";
+        }
+    }
+    const placeObject = bindObjects(sceneMap,terrain,help,state.scene_grid,objects=>saveGeometry({objects}));
+    setupScenePalette(terrain,lightTool,binding,help,table);
+    root.querySelector("[data-ambient-choice]").addEventListener("change",async ({target})=>{
+      target.disabled = true;
+      try {
+        const saved = await apiWrite(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat`,
+          {expected_revision:state.revision,scene_grid:{...state.scene_grid,ambient_light:target.value}},["PATCH"]);
+        if (saved.table.combat.revision > table.sharedCombat.revision) table.sharedCombat = saved.table.combat;
+        if (getActiveTable()===table) renderMasterRoom();
+      } catch {
+        target.value = state.scene_grid.ambient_light || "bright";
+        target.disabled = false;
+        help.textContent = "Не удалось изменить освещение сцены";
+      }
+    });
     binding.addEventListener("change", () => lightTool.dispatchEvent(new Event("change")));
     lightTool.addEventListener("change", () => {
       terrain.value = "";
@@ -10862,7 +11630,7 @@ function renderSharedCombat(root, table) {
       if (jumpMode) jumpToggle.click();
       help.textContent = !lightTool.value ? "Источников · " + lights.length :
         binding.value === "carrier" ? "Нажми на токен носителя" :
-        lightTool.value === "remove" ? "Нажми на источник" : "Выбери клетку · радиусы яркого и тусклого света";
+        lightTool.value === "remove" ? "Нажми на источник" : "Выберите клетку. Радиусы яркого и тусклого света указаны в футах. Непрозрачные стены преграждают свет.";
     });
     for (const control of root.querySelectorAll("[data-shared-ground-mode],[data-shared-area-start],[data-shared-jump-mode]")) {
       control.addEventListener("click", () => { terrain.value = ""; lightTool.value = ""; help.textContent = "Источников · " + lights.length; });
@@ -10918,7 +11686,49 @@ function renderSharedCombat(root, table) {
         const surfaces = {...state.scene_grid.surfaces};
         let doors = safeArray(state.scene_grid.doors);
         const traps = {...state.scene_grid.traps};
-        if (editingRune()) {
+        let walls = safeArray(state.scene_grid.walls);
+        const starts = {...state.scene_grid.starts};
+        const merchants = {...state.scene_grid.merchants};
+        let objects = state.scene_grid.objects || [];
+        if (terrain.value.startsWith("prop-")) {
+          objects = placeObject(key);
+          if (!objects) return;
+        } else if (terrain.value.startsWith("merchant-")) {
+          const marker = event.target.closest("[data-merchant-cell]");
+          const cell = marker?.dataset.merchantCell || key;
+          if (terrain.value==="merchant-remove") {
+            if (!merchants[cell]) {help.textContent="Выберите торговца";return;}
+            delete merchants[cell];
+          } else {
+            const id = Number(terrain.value.slice(9));
+            if (merchants[cell] && merchants[cell]!==id) {help.textContent="Здесь уже стоит торговец";return;}
+            for (const pos in merchants) if (merchants[pos]===id) delete merchants[pos];
+            merchants[cell]=id;
+          }
+        } else if (terrain.value.startsWith("spawn-")) {
+          const occupied = Object.keys(starts).find(id=>starts[id].join(",")===key);
+          const actor = surpriseCandidates[Number(terrain.value.slice(6))];
+          if (terrain.value === "spawn-clear") {
+            if (!occupied) {help.textContent="Выберите занятую клетку";return;}
+            delete starts[occupied];
+          } else {
+            if (!actor || occupied && occupied!==actor.entry_id) {help.textContent="Клетка уже занята";return;}
+            starts[actor.entry_id]=key.split(",").map(Number);
+          }
+        } else if (wallTool()) {
+          if (terrain.value === "wall-remove") {
+            const id = event.target.closest("[data-scene-object-type=wall]")?.dataset.sceneObjectId;
+            if (!id || !walls.some(w=>w.id===id)) { help.textContent="Нажмите точно на линию преграды"; return; }
+            walls = walls.filter(w=>w.id!==id);
+          } else {
+            if (!wallStart) { wallStart = corner(event); previewWall(event); return; }
+            const end = previewWall(event);
+            if (end.x===wallStart.x && end.y===wallStart.y) return;
+            walls = [...walls,{id:makeId("wall"),label:terrain.selectedOptions[0].textContent.split(" ·")[0],
+              x1:wallStart.x,y1:wallStart.y,x2:end.x,y2:end.y,height:10,
+              blocks_movement:terrain.value!=="wall-screen",blocks_vision:terrain.value!=="wall-open"}];
+          }
+        } else if (editingRune()) {
           if (terrain.value === "rune-clear") delete traps[key];
           else traps[key] = {kind:terrain.value.slice(5)};
         } else if (editingSurface()) {
@@ -10928,7 +11738,7 @@ function renderSharedCombat(root, table) {
           const end = key.split(",").map(Number);
           if (!edgeStart) {
             edgeStart = end;
-            help.textContent = "Теперь выбери соседнюю клетку";
+            help.textContent = terrain.value==="ladder" ? "Теперь выберите соседнюю клетку другой высоты." : "Теперь выбери соседнюю клетку";
             return;
           }
           if (Math.abs(end[0]-edgeStart[0])+Math.abs(end[1]-edgeStart[1]) !== 1) {
@@ -10951,17 +11761,7 @@ function renderSharedCombat(root, table) {
           }
         } else if (Number(terrain.value)) elevations[key] = Number(terrain.value);
         else delete elevations[key];
-        lightTool.disabled = terrain.disabled = true;
-        try {
-          const saved = await apiWrite(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat`,
-            {expected_revision:state.revision,scene_grid:{...state.scene_grid,elevations,climbs,surfaces,traps,doors}},["PATCH"]);
-          if (!saved?.table?.combat) throw new Error();
-          if (saved.table.combat.revision > table.sharedCombat.revision) table.sharedCombat = saved.table.combat;
-          if (getActiveTable() === table) renderMasterRoom();
-        } catch {
-          lightTool.disabled = terrain.disabled = false;
-          help.textContent = "Не удалось изменить рельеф";
-        }
+        await saveGeometry({elevations,climbs,surfaces,traps,doors,walls,starts,merchants,objects});
         return;
       }
       const portable = binding.value === "carrier";
@@ -11089,30 +11889,56 @@ function renderSharedCombat(root, table) {
     clearRoute();
   });
   if (routeControls && sceneMap) {
-    sceneMap.addEventListener("click", (event) => {
+    sceneMap.classList.add("route-enabled");
+    function plan(event, preview) {
+      if (event.target.closest(".map-merchant")) return;
+      if (table.sharedRouteRunning || aimedFeature || (preview && pinned) || lightTool?.value || root.querySelector("[data-height-tool]")?.value) return;
       const button = event.target.closest("button");
-      if (table.sharedRouteRunning || (button && (!jumpMode || !button.matches("[data-shared-map-step]")))) return;
-      if (jumpMode) event.stopPropagation();
+      if (button && !button.hasAttribute("data-shared-map-step")) {
+        if (preview && !pinned) clearRoute();
+        return;
+      }
       const bounds = sceneMap.getBoundingClientRect();
-      const x = Math.round((event.clientX - bounds.left) * mapWidth / bounds.width / cellSize);
-      const y = Math.round((event.clientY - bounds.top) * mapHeight / bounds.height / cellSize);
+      const x = Math.round((button ? Number(button.dataset.cellX) : (event.clientX - bounds.left) * mapWidth / bounds.width) / cellSize);
+      const y = Math.round((button ? Number(button.dataset.cellY) : (event.clientY - bounds.top) * mapHeight / bounds.height) / cellSize);
+      const last = plannedRoute?.steps.at(-1);
+      if (last && last.x === x && last.y === y) {
+        if (preview) return;
+        if (pinned) {
+          routeControls.querySelector('[data-shared-command="follow-route"]').click();
+          return;
+        }
+      }
       clearRoute();
       if (jumpMode) {
         const dx = x - Math.round(mapPosition.x / cellSize);
         const dy = y - Math.round(mapPosition.y / cellSize);
         const cells = Math.abs(dx) + Math.abs(dy);
         if (cells > 0 && !(dx && dy) && cells * cellSize <= jumpDistance &&
+            !solidTiles(state.scene_grid.objects).some(([u,v])=>{
+              const side=getCombatEntryFootprintCells(active);
+              return u>=Math.min(x,x-dx) && u<Math.max(x,x-dx)+side && v>=Math.min(y,y-dy) && v<Math.max(y,y-dy)+side;
+            }) &&
             sharedFootprintFits(state.scene_grid, active, x * cellSize, y * cellSize) &&
             !sharedFootprintOccupied(mapCombat.entries, active, x * cellSize, y * cellSize, cellSize)) {
           const direction = dx ? (dx > 0 ? "e" : "w") : (dy > 0 ? "s" : "n");
           plannedRoute = { jumpCells: cells, steps: [{ x, y, direction }], cost: cells * cellSize };
         }
       } else {
-        plannedRoute = findSharedMapRoute({ ...state.scene_grid, difficult_cells: [
-          ...safeArray(state.scene_grid?.difficult_cells), ...persistentTerrain,
-        ] }, mapCombat.entries, active, [x, y], dragged, stationary);
+        plannedRoute = findSharedMapRoute(travelGrid, mapCombat.entries, active, [x, y], dragged, stationary);
       }
       if (!plannedRoute) {
+        if (x*cellSize !== mapPosition.x || y*cellSize !== mapPosition.y) {
+          const cx = x*cellSize/mapWidth*100, cy = y*cellSize/mapHeight*100;
+          const dx = 900/bounds.width, dy = 900/bounds.height;
+          routeLine = document.createElementNS("http://www.w3.org/2000/svg","svg");
+          routeLine.setAttribute("class","shared-map-route blocked");
+          routeLine.setAttribute("viewBox","0 0 100 100");
+          routeLine.setAttribute("preserveAspectRatio","none");
+          routeLine.innerHTML = `<path d="M${cx-dx} ${cy-dy}l${2*dx} ${2*dy}M${cx+dx} ${cy-dy}l${-2*dx} ${2*dy}"/>`;
+          sceneMap.append(routeLine);
+        }
+        if (preview) return;
         showToast(jumpMode ? "Выбери клетку по прямой в пределах прыжка" : "Не удалось построить путь в пределах оставшегося движения");
         return;
       }
@@ -11132,12 +11958,30 @@ function renderSharedCombat(root, table) {
       text.textContent = plannedRoute.jumpCells ? `Прыжок · ${plannedRoute.cost} фт.` :
         `${plannedRoute.steps.length} кл. · ${plannedRoute.cost} фт.${canManage ? "" : " по видимой карте"}`;
       if (!plannedRoute.jumpCells) {
-        const types = new Set(plannedRoute.steps.map(({x,y})=>state.scene_grid.surfaces?.[[x,y].join(",")]).filter(Boolean));
+        const types = new Set(plannedRoute.steps.flatMap(step=>step.terrain));
+        const rises = plannedRoute.steps.map(step=>step.rise);
+        const up = rises.reduce((sum,z)=>sum+Math.max(0,z),0);
+        const down = rises.reduce((sum,z)=>sum+Math.max(0,-z),0);
+        if (up) text.textContent += ` · подъём ${up} фт.`;
+        if (down) text.textContent += ` · спуск ${down} фт.`;
+        if (rises.some(z=>z<=-10)) text.textContent += " · риск падения";
         for (const type of types) text.textContent += " · " + surfaceTypes[type][0];
       }
       routeControls.querySelector('[data-shared-command="follow-route"]').textContent = plannedRoute.jumpCells ? "Прыгнуть" : "Пройти маршрут";
-      routeControls.hidden = false;
-    }, true);
+      pinned = !preview;
+      routeControls.hidden = preview;
+      routeLine.classList.toggle("pinned", pinned);
+      const end = document.createElementNS(ns,"ellipse");
+      for (const [k,v] of Object.entries({cx:x*cellSize/mapWidth*100,cy:y*cellSize/mapHeight*100,rx:800/bounds.width,ry:800/bounds.height})) end.setAttribute(k,v);
+      routeLine.append(end);
+    }
+    sceneMap.addEventListener("click", event => plan(event,false),true);
+    sceneMap.addEventListener("pointermove", event => {
+      if (event.pointerType === "mouse" && !event.buttons) plan(event,true);
+    });
+    sceneMap.addEventListener("pointerleave", () => { if (!pinned && !table.sharedRouteRunning) clearRoute(); });
+
+
   }
   async function sendStep(base, revision, direction, bonusApproach = false, jumpCells = 0, confirmFall = false, climb = false) {
     const reply = await fetch(`${base}/step`, {
@@ -11159,6 +12003,7 @@ function renderSharedCombat(root, table) {
     const skill = state.check_catalog.skills[event.target.value];
     if (skill) root.querySelector("[data-check-stat]").value = skill[1];
   });
+  root.querySelector("[data-party-sheets]")?.addEventListener("click",()=>openPartySheets(root,table));
   root.querySelectorAll("[data-shared-command]").forEach((button) => {
     button.addEventListener("click", async () => {
       const command = button.dataset.sharedCommand;
@@ -11169,11 +12014,12 @@ function renderSharedCombat(root, table) {
         renderMasterRoom();
         return;
       }
+      if (command === "clear-route" && table.sharedRouteRunning) return;
       if (command === "clear-route") {
         clearRoute();
         return;
       }
-      if (command === "follow-route" && !plannedRoute) return;
+      if (command === "follow-route" && (!plannedRoute || !pinned || table.sharedRouteRunning)) return;
       const enemyName = root.querySelector("[data-shared-enemy-name]")?.value.trim();
       if (["add-enemy", "add-bestiary"].includes(command) && !enemyName) return showToast("Введи имя противника");
       if (command === "finish" && !confirmMasterAction("Завершить общий бой?")) return;
@@ -11308,6 +12154,7 @@ function renderSharedCombat(root, table) {
         response = await apiWrite(`${base}/${command}`, { expected_revision }, ["POST"]);
       } else if (command === "start") {
         response = await apiWrite(`${base}/bootstrap`, {
+          auto_invisible_surprise: Boolean(root.querySelector("[data-auto-surprise]")?.checked),
           surprised_entry_ids: Array.from(root.querySelectorAll("[data-shared-surprised]:checked"), (input) => input.value),
           roll_initiative: root.querySelector("[data-shared-roll-initiative]").checked,
         }, ["POST"]);
@@ -11379,12 +12226,13 @@ function renderSharedCombat(root, table) {
       } else if (command === "climb") {
         ({ response, error } = await sendStep(base,expected_revision,button.dataset.climbDir,false,0,false,true));
       } else if (command === "follow-route") {
+        const route = plannedRoute;
         table.sharedRouteRunning = true;
         let revision = expected_revision;
         try {
-          for (const step of plannedRoute.steps) {
+          for (const step of route.steps) {
             if (getActiveTable() !== table) break;
-            const result = await sendStep(base, revision, step.direction, false, plannedRoute.jumpCells || 0);
+            const result = await sendStep(base, revision, step.direction, false, route.jumpCells || 0);
             if (!result.response) {
               error = result.error || "Маршрут остановлен. Состояние боя обновлено.";
               await refreshSharedCombat(table);
@@ -11395,7 +12243,7 @@ function renderSharedCombat(root, table) {
             table.sharedCombat = next;
             revision = next.revision;
             const moved = next.entries[next.turn_index];
-            if (next.trap_events?.length || next.movement_reaction || moved?.entry_id !== active.entry_id ||
+            if (next.trap_events?.length || next.movement_reaction || next.defense_choice || moved?.entry_id !== active.entry_id ||
                 Math.abs(moved.scene_state.x - step.x * cellSize) > 1e-6 ||
                 Math.abs(moved.scene_state.y - step.y * cellSize) > 1e-6) break;
           }
@@ -11479,6 +12327,7 @@ export function renderMasterRoom() {
     if (restoredPanels.has(panel.dataset.battleDisclosure)) panel.open = restoredPanels.get(panel.dataset.battleDisclosure);
   });
   bindMasterRoomActions();
+  bindSceneView(container,activeTable ? getStorageKey()+":"+activeTable.id : null);
   bindCombatIfNeeded(activeTable, canManage);
 }
 
@@ -13381,7 +14230,7 @@ function bindMasterRoomActions() {
     if (btn.dataset.boundMasterNote === "1") return;
     btn.dataset.boundMasterNote = "1";
     btn.addEventListener("click", () => {
-      MASTER_ROOM_STATE.ui.selectedNoteId = btn.dataset.masterRuntimeNote || "";
+      MASTER_ROOM_STATE.ui.selectedNoteId = btn.getAttribute("aria-expanded") === "true" ? "" : btn.dataset.masterRuntimeNote;
       renderMasterRoom();
     });
   });
@@ -13409,10 +14258,23 @@ function bindMasterRoomActions() {
     btn.dataset.boundMasterMember = "1";
     btn.addEventListener("click", () => {
       MASTER_ROOM_STATE.ui.selectedMemberId = btn.dataset.masterRuntimeSelectMember || "";
+      if(btn.closest(".campaign-party")) MASTER_ROOM_STATE.activeTab="party";
       renderMasterRoom();
+      const back = root.querySelector("[data-party-return]");
+      if (back?.offsetWidth) {
+        back.focus({preventScroll:true});
+        back.closest("section").scrollIntoView({block:"start"});
+      }
     });
   });
 
+
+  const partyReturn = root.querySelector("[data-party-return]");
+  if (partyReturn) partyReturn.onclick = () => {
+    const current = root.querySelector('.room-hero[aria-pressed="true"]');
+    current?.focus({preventScroll:true});
+    current?.scrollIntoView({block:"center"});
+  };
 
   root.querySelectorAll("[data-master-runtime-focus-combatant]").forEach((btn) => {
     if (btn.dataset.boundCombatFocus === "1") return;
@@ -13430,7 +14292,7 @@ function bindMasterRoomActions() {
       }
       writeUiState();
       renderMasterRoom();
-      const selection = root.querySelector('[data-battle-disclosure="selection"]');
+      const selection = root.querySelector('[name="room-turn" data-battle-disclosure="selection"]');
       if (selection) selection.open = true;
     });
   });
@@ -13605,6 +14467,13 @@ function bindMasterRoomActions() {
     btn.addEventListener("click", async () => {
       const action = btn.dataset.masterRuntimeAction || "";
       const table = getActiveTable();
+      if (action === "toggle-local-view" && ownsLocalTable(table)) {
+        localViews.set(table, !canManageTable(table));
+        MASTER_ROOM_STATE.activeTab = "table";
+        Object.assign(MASTER_ROOM_STATE.ui, {gameBoardOpen:false, combatSetupOpen:false, editingScene:null, selectedNoteId:"", selectedMemberId:""});
+        renderMasterRoom();
+        return;
+      }
       if (action === "set-game-board-vision-mode") {
         MASTER_ROOM_STATE.ui.gameBoardVisionMode = btn.dataset.visionMode === "token" ? "token" : "gm";
         if (MASTER_ROOM_STATE.ui.gameBoardVisionMode === "token" && !MASTER_ROOM_STATE.ui.gameBoardVisionObserverId) {
@@ -13623,6 +14492,10 @@ function bindMasterRoomActions() {
       if (action === "clear-game-board-draft") {
         MASTER_ROOM_STATE.ui.gameBoardDraft = null;
         renderMasterRoom();
+        return;
+      }
+      if(action==="edit-scene-object" && table){
+        editSceneObject(table,btn.dataset.sceneObjectType,btn.dataset.sceneObjectId);
         return;
       }
       if (action === "remove-scene-object" && table) {
@@ -13645,7 +14518,10 @@ function bindMasterRoomActions() {
         renderMasterRoom();
         return;
       }
-      if (action === "open-game-board") {
+      if (action === "open-game-board" || action === "edit-room-map") {
+        if (action === "edit-room-map" && !canManageTable(table)) return;
+        MASTER_ROOM_STATE.ui.editingScene=(btn.closest(".campaign-scene") || action === "edit-room-map") && canManageTable(table) ? table.id : null;
+        MASTER_ROOM_STATE.ui.gameBoardTool="select";
         MASTER_ROOM_STATE.activeTab = "combat";
         MASTER_ROOM_STATE.ui.combatSetupOpen = false;
         MASTER_ROOM_STATE.ui.gameBoardOpen = true;
@@ -13665,14 +14541,21 @@ function bindMasterRoomActions() {
         return;
       }
       if (action === "open-combat-setup") {
+        MASTER_ROOM_STATE.ui.gameBoardTool="select";
+        MASTER_ROOM_STATE.ui.gameBoardDraft=null;
+        MASTER_ROOM_STATE.ui.editingScene=null;
         MASTER_ROOM_STATE.activeTab = "combat";
         MASTER_ROOM_STATE.ui.gameBoardOpen = false;
         MASTER_ROOM_STATE.ui.combatSetupOpen = true;
         writeUiState();
-        renderMasterRoomStable("#masterRuntimeEnemySearch");
+        renderMasterRoom();
         return;
       }
       if (action === "open-table") {
+        MASTER_ROOM_STATE.ui.gameBoardTool="select";
+        MASTER_ROOM_STATE.ui.gameBoardOpen=false;
+        MASTER_ROOM_STATE.ui.gameBoardDraft=null;
+        MASTER_ROOM_STATE.ui.editingScene=null;
         MASTER_ROOM_STATE.activeTab = "table";
         writeUiState();
         renderMasterRoom();
@@ -13752,7 +14635,7 @@ function bindMasterRoomActions() {
         const title = trimText(root.querySelector("#masterRuntimeSharedTitle")?.value || "");
         if (!title) return showToast("Введи название общего стола");
         btn.disabled = true;
-        const created = await apiWrite("/gm/tables", { title, shared_battle: true }, ["POST"]);
+        const created = await apiWrite("/gm/tables", { title, shared_battle: true, scene_preset: root.querySelector("#shared-start-map")?.value || "river-fort" }, ["POST"]);
         btn.disabled = false;
         if (!created?.table) return showToast("Не получилось создать общий стол");
         openSharedTable(created.table);
@@ -13788,7 +14671,7 @@ function bindMasterRoomActions() {
       if (action === "save-scene" && table) {
         table.title = trimText(root.querySelector("#masterRuntimeSceneTitle")?.value || table.title);
         table.scene = trimText(root.querySelector("#masterRuntimeSceneName")?.value || table.scene);
-        table.scene_description = trimText(root.querySelector("#masterRuntimeSceneDescription")?.value || table.scene_description);
+        table.scene_description = trimText(root.querySelector("#masterRuntimeSceneDescription")?.value ?? table.scene_description);
         table.updated_at = new Date().toISOString();
         emitMasterEvent({ type: "table", title: "Сцена обновлена", description: table.scene });
         await persistMasterRoom();
@@ -13999,6 +14882,8 @@ function bindMasterRoomActions() {
         renderMasterRoomStable("#masterRuntimeEnemySearch");
         setTimeout(() => {
           const input = getSection("cabinet-masterroom")?.querySelector("#masterRuntimeEnemySearch");
+          const group = input?.closest("details");
+          if (group) group.open = true;
           try { input?.focus({ preventScroll: true }); } catch (_) {}
         }, 30);
         return;

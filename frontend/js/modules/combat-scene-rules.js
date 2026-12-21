@@ -586,7 +586,11 @@ function normalizeCoverOverride(raw = {}, index = 0) {
   };
 }
 
+// Nested visibility and lighting checks receive the same scene in internal units.
+const normalizedScenes = new WeakSet();
+
 export function normalizeSceneRulesScene(raw = {}) {
+  if (normalizedScenes.has(raw)) return raw;
   const source = raw && typeof raw === "object" ? raw : {};
   const zones = safeArray(source.zones || source.areas || source.effects);
 
@@ -623,7 +627,7 @@ export function normalizeSceneRulesScene(raw = {}) {
     "bright",
   );
 
-  return {
+  const scene = {
     id: safeText(source.id || source.scene_id, "scene"),
     mapName: safeText(source.map_name || source.name || source.title, "Сцена боя"),
     widthFt: Math.max(DEFAULT_GRID_SIZE_FT, safeNumber(source.width ?? source.map_width, 120)),
@@ -642,6 +646,8 @@ export function normalizeSceneRulesScene(raw = {}) {
     coverOverrides: safeArray(source.cover_overrides || source.coverOverrides).map(normalizeCoverOverride),
     zones,
   };
+  normalizedScenes.add(scene);
+  return scene;
 }
 
 export function normalizeSceneRulesEntry(raw = {}, index = 0, sceneRaw = {}) {
