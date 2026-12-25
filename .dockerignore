@@ -1,0 +1,37 @@
+# Метаданные Git и локальная среда
+.git
+.venv/
+venv/
+**/__pycache__/
+**/*.py[cod]
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.log
+*.db
+**/*.db
+*.sqlite*
+**/*.sqlite*
+node_modules/
+**/node_modules/
+SESSION_MEMORY.md
+
+# Источники и инструменты сборки данных, не используемые runtime Dockerfile
+/out/
+/tools/
+/Script/
+/data/
+/docs/
+/tests/
+/debug_page_full.html
+/index-current.html
+
+# Локальные референсы и пользовательские данные не должны попадать в образ
+/frontend/static/images/Referens/
+/frontend/static/images/Screen/
+/frontend/static/uploads/
+/app/.scene-images/
+
+# Не исключать app/, frontend/static/data/, frontend/index.html,
+# frontend/js/, frontend/css/, cleaned_items.json и requirements.txt.
