@@ -13,6 +13,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./dnd_trader.db")
 
 # 🧱 ENGINE SETTINGS
 
+# Настройки соединений различаются: SQLite для локальных проверок, сетевой пул с проверкой соединений для PostgreSQL.
 engine_kwargs = {
     "future": True,
 }

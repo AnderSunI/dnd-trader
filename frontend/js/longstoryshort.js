@@ -238,6 +238,7 @@ function validateLssConstructorRules(data) {
   );
 }
 
+// Сборка правил конструктора загружается из статического JSON. Это подготовленные данные, а не парсинг страниц при открытии листа.
 async function loadLssConstructorRules() {
   if (LSS_CONSTRUCTOR_RULES_LOAD_PROMISE) return LSS_CONSTRUCTOR_RULES_LOAD_PROMISE;
 
@@ -346,6 +347,7 @@ function normalizeParsedSpellSourceEntry(entry = {}, index = 0) {
   };
 }
 
+// Отдельный каталог заклинаний сохраняет ссылки и названия для поиска/выбора в листе.
 async function loadLssParsedSpellCatalog() {
   if (LSS_PARSED_SPELL_LOAD_PROMISE) return LSS_PARSED_SPELL_LOAD_PROMISE;
   LSS_PARSED_SPELL_LOAD_PROMISE = (async () => {
@@ -1649,6 +1651,7 @@ function getLocalStorageKeys() {
   return [...new Set(keys)];
 }
 
+// Локальный исходный снимок LSS используется для восстановления и совместимости; серверный лист не сводится к одному кешу.
 function saveLocalLssRaw(raw) {
   try {
     const serialized = JSON.stringify(raw);
@@ -2091,6 +2094,7 @@ function broadcastLssProfile(profile) {
   } catch (_) {}
 }
 
+// Список доступных героев аккаунта; не смешивать выбранного героя с первым legacy-персонажем.
 async function loadLssCharacterPool() {
   if (!getToken()) {
     LSS_STATE.characterPool = [];
@@ -6547,6 +6551,7 @@ function compileLssCatalogWeapon(profile, instance, source) {
   };
 }
 
+// Компиляция эффектов предметов для рассчитанного профиля; это не операция покупки или владения.
 function compileLssItemSources(profile) {
   const inventory = getLssInventory(profile);
   const compiledItems = [];
@@ -7632,6 +7637,7 @@ function buildLssImportAudit(profile, rawProfile, compiled) {
   };
 }
 
+// Связующая граница LSS и Master Room: из листа, экипировки и источников правил строится вычисленный профиль.
 function compileLssRuntimeProfile(profile, rawProfile = null) {
   if (!profile || typeof profile !== "object") return null;
   const info = profile.info || {};
@@ -8062,6 +8068,7 @@ function tryLoadFromLocal() {
   return loadLocalLssRaw();
 }
 
+// Загрузка листа: восстановление выбранного персонажа и переход к отображению/редактированию.
 export async function loadLSS() {
   await ensureLssConstructorRulesLoaded();
   await ensureLssParsedSpellCatalogLoaded();
@@ -11961,6 +11968,7 @@ export function getLssRaw() {
   return LSS_STATE.raw;
 }
 
+// Публичный выход рассчитанного профиля для других модулей; не передавать весь сырой лист без необходимости.
 export function getLssCompiledProfile() {
   return cloneData(LSS_STATE.profile?.__lssCompiled || null);
 }

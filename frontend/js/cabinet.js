@@ -3792,6 +3792,7 @@ function renderCabinetInventoryTable(items) {
   `;
 }
 
+// Показываем запас кабинета; не считать эту выдачу автоматически экипировкой конкретного героя.
 function renderInventoryList(items) {
   const filtered = getCabinetFilteredInventory(items);
 
@@ -10281,6 +10282,7 @@ function finalizeCabinetActiveModule() {
 }
 
 // 🚪 OPEN / CLOSE
+// Оболочка кабинета открывает выбранный раздел и запускает его загрузку.
 export async function openCabinet() {
   const modal = ensureCabinetStructure();
   if (!modal) return;
@@ -10316,6 +10318,7 @@ export function closeCabinet() {
 }
 
 // 📑 TABS
+// Переключение вкладок, а не новая независимая оболочка; свойства разделов принадлежат их модулям.
 export async function switchCabinetTab(tabName, options = {}) {
   let requestedTable;
   if (tabName === "masterroom" && options?.sharedTableId) {
@@ -10548,6 +10551,7 @@ export function bindCabinetActions() {
   }
 }
 
+// Подготовка данных модулей кабинета перед общим интерфейсом.
 export async function loadCabinetAll() {
   CABINET_STATE.role = getCurrentRole();
   CABINET_STATE.activeTab = readStoredCabinetActiveTab() || CABINET_STATE.activeTab || "myaccount";

@@ -56,6 +56,7 @@ export function refreshSavedPrices(state, getTraderItem) {
   }
 }
 
+// Сборка действий торговли из переданных зависимостей app.js: состояние, рендер, запросы и уведомления.
 export function createTradeActions(deps) {
   const {
     state,
@@ -155,6 +156,7 @@ export function createTradeActions(deps) {
     } catch (_) {}
   }
 
+  // Гостевая покупка меняет локальный снимок, а не серверные счета и инвентарь.
   function applyLocalBuy(traderId, itemId, quantity = 1) {
     const trader = getTraderById(traderId);
     const traderItem = getTraderItem(traderId, itemId);
@@ -218,6 +220,7 @@ export function createTradeActions(deps) {
     return result;
   }
 
+  // После успеха API обновляем деньги и остаток из ответа, перечитываем инвентарь и лавку; есть совместимость со старым неполным ответом.
   async function applyServerBuy(traderId, itemId, quantity, maxUnitPriceCp) {
     const traderBeforeCp = getTraderMoneyCp(getTraderById(traderId));
     const traderItemBefore = getTraderItem(traderId, itemId);
@@ -441,6 +444,7 @@ export function createTradeActions(deps) {
     }
   }
 
+  // Корзина оформляется построчно. Результат хранит успешные и отказанные позиции, поэтому возможна частичная покупка.
   async function checkoutCart() {
     if (!Array.isArray(state.cart) || !state.cart.length) {
       showToast("Корзина пуста");

@@ -894,6 +894,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         return {k: data[k] for k, scope in access.items()
                 if member.user_id == viewer_id or scope == "party" or (manager and scope == "gm")}
 
+    # Представление участника для конкретного зрителя: роль, выбранный герой и доступные разделы. Не выдавать сырой объект всем.
     def serialize_membership(
         entry: PartyMembership,
         *,
@@ -1851,6 +1852,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         score = unwrap_lss_value(abilities.get(ability), 10) if isinstance(abilities, dict) else 10
         return coerce_int(row.get(f"{skill}_modifier"), (coerce_int(score, 10) - 10) // 2)
 
+    # Приведение участника боя к ожидаемому формату: характеристики, ресурсы, состояния и геометрия.
     def normalize_combat_entry(payload: Any, index: int = 0) -> dict[str, Any]:
         row = payload if isinstance(payload, dict) else {}
         membership_id = coerce_int(row.get("membership_id"), 0)
@@ -1990,6 +1992,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 result.append(dict(cell=[x,y],id=tid,name=trader.name,type=trader.type))
         return result
 
+    # Проекция общего боя для конкретного пользователя. Здесь важно не только отобразить, но и исключить скрытые данные из ответа.
     def serialize_combat(entry: PartyTable, *, viewer_user_id: int, can_manage: bool) -> dict[str, Any]:
         settings = entry.settings if isinstance(entry.settings, dict) else {}
         raw = settings.get("combat") if isinstance(settings.get("combat"), dict) else {}
@@ -2249,6 +2252,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             "members_count": members_count,
         }
 
+    # Граница изменения общего боя: сверяем ожидаемую ревизию, учитываем ожидающие реакции и создаём следующий снимок в settings.
     def mutate_combat_state(
         db: Session, table: PartyTable, *, expected_revision: int | None = None,
         allow_pending_reaction: bool = False, allow_pending_smite: bool = False,
@@ -2325,6 +2329,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         table.settings = settings
         return settings, combat
 
+    # Журнал общего боя хранится вместе с состоянием; представление для игрока формируется отдельной проекцией.
     def append_combat_log(combat: dict[str, Any], **payload: Any) -> dict[str, Any]:
         entry = normalize_combat_log_entry(
             {
@@ -2353,6 +2358,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             text=f"Раунд {max(1, coerce_int(combat.get('round'), 1))}: ход {actor_name}",
         )
 
+    # Сборка состояния общего стола, участников, доступов и боя с учётом прав зрителя.
     def serialize_table(entry: PartyTable, *, viewer_user_id: int, can_manage: bool) -> dict[str, Any]:
         traders = []
         for access in sorted(entry.trader_accesses, key=lambda row: row.trader.name.lower() if row.trader else ""):
@@ -2416,6 +2422,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 return membership
         return None
 
+    # Управление столом разрешено администратору, владельцу или GM-участнику этого стола. Одна глобальная роль GM недостаточна.
     def require_table_gm_access(
         db: Session,
         table_id: int,
@@ -2431,6 +2438,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             return table
         raise HTTPException(status_code=403, detail="Нет доступа к управлению этим столом")
 
+    # Доступ к столу получают администратор, владелец или его участник. Иначе сервер отвечает 403.
     def require_table_membership_access(
         db: Session,
         table_id: int,
@@ -3083,6 +3091,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             "table": serialize_table(table, viewer_user_id=current_user.id, can_manage=True),
         }
 
+    # Выдача из каталога в запас аккаунта: проверка получателя, запись награды и синхронизация старого инвентаря героя.
     @router.post("/gm/tables/{table_id}/grants/item")
     def grant_item(
         table_id: int,
@@ -3136,6 +3145,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             "table": serialize_table(table, viewer_user_id=current_user.id, can_manage=True),
         }
 
+    # Установка геометрии Переправы разрешена только на пустой общей карте до начала боя; подготовленную сцену не заменяем.
     def prepare_fort(combat):
         old = combat["scene_grid"] or {}
         if (not old.get("opportunity_attacks") or combat["active"] or old.get("backdrop")
@@ -3145,6 +3155,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             raise HTTPException(status_code=409,detail="Переправа доступна только на пустой карте до начала боя.")
         combat["scene_grid"] = river_fort_grid()
 
+    # Подготовка общего боя на сервере: состояние стола преобразуется в начальный снимок боевых участников.
     @router.post("/gm/tables/{table_id}/combat/bootstrap")
     def bootstrap_combat(
         table_id: int,
@@ -3373,6 +3384,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                               blocks_vision=True, blocks_movement=True, height=1000))
         return walls
 
+    # Представление экземпляра предмета в боевом рюкзаке; его не следует путать с общей строкой UserItem.
     def new_pack_item(payload):
         item = dict(instance_id="gm-"+uuid4().hex,name=payload.name.strip(),quantity=payload.quantity or 1,
                     equipped=False,attuned=False,custom=True,slot="inventory",automation_approved=False)
@@ -4764,6 +4776,7 @@ def create_gm_router(*, get_db) -> APIRouter:
                 damage *= 2
         return damage
 
+    # Серверное изменение ОЗ: учитывается текущий боевой снимок, ресурс временных ОЗ и результирующий статус.
     def apply_damage_total(combat: dict, target: dict, damage: int, *, critical: bool) -> int:
         absorbed = min(target["temp_hp"], damage)
         target["temp_hp"] -= absorbed
@@ -5187,6 +5200,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             and clearly_sees_combatant(grid, enemy, actor)
         )
 
+    # Расчёт базовой атаки на общем столе: проверка, результат броска и изменение боевого состояния.
     @router.post("/gm/tables/{table_id}/combat/attack")
     def shared_basic_attack(
         table_id: int, payload: CombatAttackRequest,
@@ -5882,6 +5896,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         db.commit()
         return serialize_combat(table, viewer_user_id=current_user.id, can_manage=can_manage)
 
+    # Определяем действующего участника и разрешение выполнить действие в общем бою, а не только выбранную карточку.
     def shared_action_actor(combat: dict, table: PartyTable, current_user: User, can_manage: bool, *,
                             cost: str | None = "action", allow_turned: bool = False) -> dict:
         grid = combat["scene_grid"] or {}
@@ -5914,6 +5929,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             raise HTTPException(status_code=422, detail="Цель вне досягаемости")
         return attack, target, cover_bonus, bool(attack["normal_range"] and distance > attack["normal_range"])
 
+    # Проверка доступной цели в серверном состоянии. Показ цели в UI не является разрешением на действие.
     def shared_action_target(combat: dict, actor: dict, target_id: str, can_manage: bool, *, allow_self: bool = False, healing: bool = False) -> tuple:
         grid = combat["scene_grid"]
         target = find_combat_entry(combat, entry_id=target_id)
@@ -7284,6 +7300,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         db.commit()
         return serialize_combat(table,viewer_user_id=current_user.id,can_manage=manage)
 
+    # Операции с боевыми предметами: передача, выбрасывание или подбор в общем состоянии стола.
     @router.post("/gm/tables/{table_id}/combat/pack")
     def move_pack_item(table_id: int, payload: PackRequest,
                        current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
@@ -7800,6 +7817,7 @@ def create_gm_router(*, get_db) -> APIRouter:
         save_image(db,table_id,combat,data)
         return serialize_combat(table,viewer_user_id=current_user.id,can_manage=True)
 
+    # Изменение общей сцены через проверяемый серверный запрос; не заменять весь снимок без учёта версии и прав.
     @router.patch("/gm/tables/{table_id}/combat")
     def update_combat_state(
         table_id: int,
@@ -8241,6 +8259,7 @@ def create_gm_router(*, get_db) -> APIRouter:
             "table": serialize_table(table, viewer_user_id=current_user.id, can_manage=True),
         }
 
+    # Запись броска в общий бой; видимость и передача результата зависят от серверного контекста.
     @router.post("/gm/tables/{table_id}/combat/roll")
     def create_combat_roll(
         table_id: int,

@@ -26,6 +26,7 @@ def contains(obj, x, y):
             obj["y"] <= y < obj["y"] + obj["depth"])
 
 
+# Проверка препятствий между клетками для механики общей сцены.
 def obstructed(grid, nodes):
     return any(obj["blocks_movement"] and any(contains(obj,*cell) for cell in nodes)
                for obj in grid.get("objects", ()))

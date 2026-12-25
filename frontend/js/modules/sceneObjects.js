@@ -28,6 +28,7 @@ const art = {
     <path d="M21 23L48 9 31 50 6 57Z" fill="#c2c7c3" stroke="none"/>
     <path d="M42 76L74 85 62 52 95 54" fill="#373e4c" stroke="#68727b"/>`,
 };
+// Геометрия занятых клеток объектов сцены; используется для отображения и ограничений движения.
 export function solidTiles(objects=[]) {
   return objects.filter(o=>o.blocks_movement).flatMap(o=>Array.from({length:o.width*o.depth},
     (_,n)=>[o.x+n%o.width,o.y+Math.floor(n/o.width)]));
@@ -64,6 +65,7 @@ export const objectForm = `<div data-prop-form hidden>
   <output></output><button type="button" class="btn" data-prop-save hidden>Сохранить на месте</button>
 </div>`;
 
+// Обработчики редактирования объектов сцены; состояние редактора принадлежит родительскому модулю.
 export function bindObjects(map, terrain, help, grid, save) {
   const panel=terrain.closest(".shared-light-tools");
   const form=panel.querySelector("[data-prop-form]");

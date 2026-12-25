@@ -222,6 +222,7 @@ function getStorageKey() {
   return `dnd_trader_maps_${userKey}`;
 }
 
+// Локальные снимки мировой карты и маркеров хранятся отдельно от сетки общего боя.
 function saveLocalMaps(payload) {
   try {
     localStorage.setItem(getStorageKey(), JSON.stringify(payload));
@@ -337,6 +338,7 @@ function serializeStringList(list) {
     .filter(Boolean)
     .join(", ");
 }
+// Приведение маркеров карты к совместимому формату; координаты и подписи должны сохраниться при повторной загрузке.
 function normalizeMarker(marker, index = 0) {
   if (!marker || typeof marker !== "object") {
     return {

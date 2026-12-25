@@ -48,6 +48,7 @@ from .services.pricing import (
 
 # 🧱 CREATE TABLES
 
+# Схема и первичное наполнение: при импорте приложения создаются недостающие таблицы и применяется совместимость старой БД. Это не версия миграции.
 Base.metadata.create_all(bind=engine)
 
 # 🩹 LEGACY SCHEMA PATCH
@@ -59,6 +60,7 @@ Base.metadata.create_all(bind=engine)
 run_legacy_schema_patch(engine)
 
 
+# Инициализация пустой базы: импортировать торговцев, товары и связи только когда соответствующие таблицы пусты.
 def ensure_seed_data() -> None:
     db = SessionLocal()
     try:
@@ -320,6 +322,7 @@ def merge_quest_lists(existing: list[Any], incoming: list[Any]) -> list[dict[str
 
     return list(merged.values())
 
+# Подключение маршрутов: регистрация, сделки, каталог, администрирование, аккаунт и GM. Старые маршруты ниже сохранены для совместимости.
 app.include_router(create_auth_router())
 app.include_router(create_inventory_router(get_db))
 
@@ -406,6 +409,7 @@ def me_legacy(
     }
 
 
+# Старый маршрут покупки передаёт расчёт денег, остатков и инвентаря в тот же сервис, что новый API.
 @app.post("/buy")
 def buy_legacy(
     payload: dict[str, Any],
@@ -608,6 +612,7 @@ def save_player_notes_endpoint(
     }
 
 
+# Личная карта читается из данных персонажа. Это не общая карта боя из PartyTable.settings.
 @app.get("/world/map")
 def world_map(
     current_user: User = Depends(get_current_active_user),
@@ -640,6 +645,7 @@ if CSS_MODULES_DIR.exists():
     )
 
 
+# Браузер получает один базовый CSS; модули подключаются отдельно из frontend/index.html.
 @app.get("/styles.css")
 def styles_css():
     if ROOT_STYLES_PATH.exists():

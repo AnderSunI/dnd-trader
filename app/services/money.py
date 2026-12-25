@@ -10,6 +10,7 @@ COPPER_IN_GOLD = COPPER_IN_SILVER * SILVER_IN_GOLD
 
 # 🔁 SPLIT → COPPER
 
+# Единица расчёта — целая медная монета; золото/серебро/медь нужны для ввода и отображения.
 def split_to_copper(
     gold: int = 0,
     silver: int = 0,
@@ -109,6 +110,7 @@ def has_enough_money(current: int, required: int) -> bool:
 
 # 🧾 PAYLOAD HELPERS
 
+# Возвращаем сумму и разложение по валютам в одном контракте, чтобы UI не вычислял баланс независимо.
 def cp_payload(total_copper: int) -> Dict[str, int | str]:
     """
     Готовый payload для API ответа.

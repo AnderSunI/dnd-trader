@@ -145,6 +145,7 @@ def _tier_for_score(score: int) -> dict:
     return selected
 
 
+# Текущее состояние отношений вычисляется из общего счётчика; навыки торговца и отношения — разные понятия.
 def relationship_state(reputation: int | None) -> dict:
     """
     Полное состояние отношений для backend/frontend.
@@ -304,6 +305,7 @@ def get_sell_multiplier(trader_reputation: int = 0) -> float:
 
 # 🛒 BUY PRICE
 
+# Формула цены покупки в медных монетах. UI должен использовать результат сервера, а не независимый расчёт.
 def calculate_buy_price_cp(
     *,
     base_gold: int = 0,
@@ -353,6 +355,7 @@ def calculate_buy_price_split(
 
 # 💸 SELL PRICE
 
+# Формула выкупа; рассчитывается отдельно от покупки, хотя обе используют базовую цену и отношения.
 def calculate_sell_price_cp(
     *,
     base_gold: int = 0,

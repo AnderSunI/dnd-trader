@@ -80,6 +80,7 @@ def trader_sell_bonus_percent(reputation: int | None) -> int:
     return relationship_sell_bonus_percent(reputation)
 
 
+# Прирост отношений за отдельную совершённую сделку. Минимум за запрос влияет на дробление покупок; см. docs/TRADE_PLAN.md.
 def calculate_reputation_delta(
     *,
     action: str,

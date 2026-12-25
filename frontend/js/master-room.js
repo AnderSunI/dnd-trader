@@ -243,6 +243,7 @@ function loadLocal() {
   }
 }
 
+// Снимок локального стола хранится в пользовательском ключе браузера.
 function saveLocal() {
   try {
     localStorage.setItem(getStorageKey(), JSON.stringify({ tables: MASTER_ROOM_STATE.tables.filter((table) => !table.sharedCombatId) }));
@@ -250,6 +251,7 @@ function saveLocal() {
   } catch (_) { return false; }
 }
 
+// Старый локальный контур: запись в localStorage; общий бой использует отдельные серверные маршруты.
 async function persistMasterRoom() {
   saveLocal();
   writeUiState();
@@ -343,6 +345,7 @@ function normalizeNotes(list = []) {
   })).filter((note) => note.title || note.text);
 }
 
+// Адаптер загружаемых снимков стола: поля, участники, журнал, торговцы и состояние боя.
 function normalizeTable(raw = {}, index = 0) {
   const currentUser = getCurrentUser();
   const ownerId = String(raw.owner_user_id || raw.owner_id || raw.created_by || currentUser?.id || currentUser?.email || "owner");
@@ -1031,6 +1034,7 @@ function sceneTokenInitial(entry = {}) {
   return escapeHtml((text[0] || "?").toUpperCase());
 }
 
+// Приведение локального боевого снимка к совместимой форме перед действиями и рендером.
 function normalizeCombat(raw = {}, table = null) {
   const source = raw && typeof raw === "object" ? raw : {};
   const memberEntries = table ? safeArray(table.members).map((member, index) => {
@@ -1495,6 +1499,7 @@ function getMasterProfileIdentity(snapshot = {}) {
   };
 }
 
+// Отпечаток выбранного профиля LSS помогает обнаруживать пересечение снимков между героями.
 function buildMasterProfileFingerprint(snapshot = {}) {
   return `lss-${hashMasterProfileValue(getMasterProfileIdentity(snapshot))}`;
 }
@@ -3617,6 +3622,7 @@ function getKnownTraders() {
   return safeArray(list).map((trader, index) => normalizeTraders([{ ...trader, id: trader.id || trader.trader_id || `known_trader_${index}` }])[0]);
 }
 
+// Источник выбора существующих предметов из доступного состояния инвентаря, а не новый полноценный каталог.
 function getKnownInventoryItems() {
   const candidates = [
     window.__appStateInventory,
@@ -3678,6 +3684,7 @@ function publishBestiaryBridgeEntries(entries = [], source = "") {
   return list;
 }
 
+// Загрузка справочника монстров для подготовки боя без предварительного открытия энциклопедии.
 async function loadBestiaryBridgeEntries(options = {}) {
   if (MASTER_ROOM_STATE.ui.bestiaryBridgeLoaded && safeArray(MASTER_ROOM_STATE.ui.bestiaryBridgeEntries).length) {
     return MASTER_ROOM_STATE.ui.bestiaryBridgeEntries;
@@ -8572,6 +8579,7 @@ function renderTradersStage(table, canManage) {
   `;
 }
 
+// Экран наград локального контура: карточка и журнал сами по себе не подтверждают передачу предмета на сервере.
 function renderGrantsStage(table, canManage) {
   const inventoryItems = getKnownInventoryItems();
   return `
@@ -8976,6 +8984,7 @@ function isActiveBattleView(table, canManage) {
   return Boolean(table?.combat?.active && (!canManage || !MASTER_ROOM_STATE.ui.combatSetupOpen));
 }
 
+// Подготовка сцены: размещение объектов и правила поля отдельно от момента показа игрокам.
 function renderSceneWorkshop(table,combat){
   const scene=normalizeCombatScene(combat.scene,table);
   const vision=getGameBoardVisionContext(combat,true);
@@ -9239,6 +9248,7 @@ function renderActiveStage(table, canManage) {
   return renderTableOverview(table, canManage);
 }
 
+// Загрузка комнаты: старые локальные снимки и отдельные серверные механизмы общего стола.
 export async function loadMasterRoom() {
   MASTER_ROOM_STATE.role = getCurrentRole();
   const ui = readUiState();
@@ -9447,6 +9457,7 @@ function renderMasterRoomStable(focusSelector = "") {
   restoreMasterViewport(snapshot);
 }
 
+// Адаптация серверного стола в UI: sharedCombatId связывает его с сервером, а sharedCombat содержит полученный снимок.
 function normalizeSharedTable(raw) {
   const table = normalizeTable({ ...raw, id: `shared:${raw.id}` });
   table.sharedCombatId = raw.id;
@@ -9463,6 +9474,7 @@ function openSharedTable(raw) {
 
 let sharedCombatPoll = null;
 
+// Получаем новый снимок общего боя; обновляем активный стол только если пришла более свежая ревизия.
 async function refreshSharedCombat(table) {
   const snapshot = await apiGet(`/gm/tables/${encodeURIComponent(table.sharedCombatId)}/combat`);
   if (!snapshot || getActiveTable() !== table || snapshot.revision <= table.sharedCombat.revision) return;
@@ -10224,6 +10236,7 @@ function setupScenePalette(terrain, light, binding, help, table) {
   choose(buttons.has(table.editorCategory) ? table.editorCategory : "Свет");
 }
 
+// Рендер общего стола по серверной проекции: интерфейс отправляет команды и получает подтверждённое состояние.
 function renderSharedCombat(root, table) {
   const state = table.sharedCombat;
   const active = state.entries[state.turn_index];
@@ -12259,6 +12272,7 @@ function renderSharedCombat(root, table) {
   scheduleSharedCombatPoll(root, table);
 }
 
+// Периодически читаем состояние общего боя, пока открыта активная сцена; не запускать параллельный запрос при выполняющемся маршруте.
 function scheduleSharedCombatPoll(root, table) {
   sharedCombatPoll = window.setTimeout(async () => {
     sharedCombatPoll = null;
@@ -12268,6 +12282,7 @@ function scheduleSharedCombatPoll(root, table) {
   }, 2000);
 }
 
+// Главное разветвление: если выбран общий стол, используем sharedCombat; иначе монтируем локальные этапы и обработчики.
 export function renderMasterRoom() {
   const container = getSection("cabinet-masterroom");
   if (!container) return;
@@ -13674,6 +13689,7 @@ function appendMasterCombatHpLog(table, payload = {}) {
   return logEntry;
 }
 
+// Изменение ОЗ в локальном контуре с дедупликацией ручных GM-действий. Общий бой использует серверный путь.
 async function patchCombatHp(table, entryId, delta, type = "damage", options = {}) {
   table.combat = normalizeCombat(table.combat, table);
   const entry = table.combat.entries.find((item) => String(item.entry_id || "") === String(entryId || ""));
@@ -14074,6 +14090,7 @@ ${duplicates}
   renderMasterRoom();
 }
 
+// События локального интерфейса: связываем кнопки с изменениями снимка/журнала и отображением.
 function bindMasterRoomActions() {
   const root = getSection("cabinet-masterroom");
   if (!root) return;

@@ -146,6 +146,7 @@ def create_account_router(*, get_db, uploads_root: Path | None = None) -> APIRou
                 break
         return result
 
+    # Подготовка профиля и медиа: нормализуем метаданные и безопасно связываем файлы с аккаунтом.
     def normalize_profile_media(value: Any) -> dict[str, Any]:
         payload = value if isinstance(value, dict) else {}
         avatar = payload.get("avatar") if isinstance(payload.get("avatar"), dict) else None
@@ -283,6 +284,7 @@ def create_account_router(*, get_db, uploads_root: Path | None = None) -> APIRou
                 return unwrap_lss_value(node.get("filled"), fallback)
         return fallback
 
+    # Адаптер форматов листа: извлекаем данные LSS из сохранённого Character.data, не создавая нового владельца.
     def get_character_lss_root(character: Character) -> dict[str, Any]:
         data = character.data if isinstance(character.data, dict) else {}
         root = data.get("lss") if isinstance(data.get("lss"), dict) else data
@@ -510,6 +512,7 @@ def create_account_router(*, get_db, uploads_root: Path | None = None) -> APIRou
             "unread_count": unread_count,
         }
 
+    # Сборка состояния кабинета из пользователя, персонажей, социальных связей и связанных данных.
     def build_account_payload(db: Session, current_user: User) -> dict[str, Any]:
         characters = (
             db.query(Character)
@@ -644,6 +647,7 @@ def create_account_router(*, get_db, uploads_root: Path | None = None) -> APIRou
             raise HTTPException(status_code=409, detail="Рюкзак изменился за столом. Обнови лист перед сохранением.")
         return next_data
 
+    # Создание/обновление листа героя в рамках аккаунта. Сохраняет совместимость с существующим форматом данных.
     def upsert_account_character(
         db: Session,
         current_user: User,
@@ -1045,6 +1049,7 @@ def create_account_router(*, get_db, uploads_root: Path | None = None) -> APIRou
             "users": [serialize_user_brief(user) for user in users],
         }
 
+    # Друзья и заявки: отдельный слой аккаунта, не членство в игровом столе.
     @router.get("/friends")
     def get_friends(
         current_user: User = Depends(get_current_active_user),
@@ -1265,6 +1270,7 @@ def create_account_router(*, get_db, uploads_root: Path | None = None) -> APIRou
             "conversations": [serialize_conversation(db, entry, current_user.id) for entry in conversations],
         }
 
+    # Личная переписка: чтение сообщений конкретного разговора после проверки участника.
     @router.get("/chat/conversations/{conversation_id}/messages")
     def get_direct_messages(
         conversation_id: int,
@@ -1374,6 +1380,7 @@ def create_account_router(*, get_db, uploads_root: Path | None = None) -> APIRou
 
         return {"status": "ok"}
 
+    # Передача предметов между аккаунтами: серверная проверка получателя и количества, изменение записей владения.
     @router.post("/trade/transfer")
     def transfer_to_player(
         payload: PlayerTransferRequest,

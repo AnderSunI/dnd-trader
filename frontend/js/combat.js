@@ -613,6 +613,7 @@ export function normalizeCombatLogEntry(entry, index = 0) {
   };
 }
 
+// Подготовка структуры боя, текущего хода и участников для рендера и локальных действий.
 export function normalizeCombatState(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
   const entries = safeArray(source.entries).map((entry, index) => normalizeCombatEntry(entry, index));
@@ -1126,6 +1127,7 @@ function isPlausibleAttackOption(item) {
   return mechanical || vocabulary;
 }
 
+// Доступные атаки формируются из профиля участника и Бестиария; название в карточке не заменяет параметры действия.
 function getEntryAttacks(entry) {
   const source = entry && typeof entry === "object" ? entry : {};
   const raw = [
@@ -1532,6 +1534,7 @@ function normalizeCombatCastingProfile(raw = {}, index = 0) {
   };
 }
 
+// Профили колдовства и ресурсы выбираются раздельно, в том числе обычные и pact-ячейки.
 function getEntrySpellcastingProfiles(entry = {}) {
   const raw = safeArray(entry?.spellcasting_profiles || entry?.spellcasting?.classes);
   const rows = raw.map(normalizeCombatCastingProfile).filter((row) => row.class_id || row.class_name);
@@ -1972,6 +1975,7 @@ function traitMatchesDamage(list, damageType) {
   return parseTraitList(list).some((item) => item === key || item.includes(key) || key.includes(item));
 }
 
+// Приведение сырого урона с учётом сопротивлений, иммунитетов и уязвимостей.
 function applyDamageTraits(amountValue, damageType, traits = {}) {
   const original = Math.max(0, safeNumber(amountValue, 0));
   if (!original || !normalizeDamageTrait(damageType)) return { original, total: original, multiplier: 1, reason: "" };
@@ -4054,6 +4058,7 @@ function renderCombatReactionWindow(combat, options = {}) {
   </div>`;
 }
 
+// Отображение боевого интерфейса по нормализованному снимку и доступным действиям.
 export function renderCombatModule(options = {}) {
   const combat = normalizeCombatState(options.combat);
   const tableTitle = String(options.tableTitle || options.table?.title || "Battle").trim();
@@ -4703,6 +4708,7 @@ function confirmCombatAction(message) {
   return window.confirm(message);
 }
 
+// Локальный расчёт результата атаки перед передачей изменения в родительский модуль.
 function resolveAttackPayload(payload = {}) {
   const actionId = ensureCombatActionId(payload, payload.action_type || payload.event_type || "attack");
   const resultIndex = Math.max(0, safeNumber(payload.result_index ?? payload.sequence_index, 0));
@@ -5187,6 +5193,7 @@ function resolveAttackSequencePayload(payload = {}) {
   };
 }
 
+// Передача результатов серии атак: экономия действия общая, результаты отдельных ударов не должны теряться.
 function invokeResolvedAttackSequence(callbacks, payload) {
   const resolved = resolveAttackSequencePayload(payload);
   if (!resolved.attack_results?.length) {
@@ -6403,6 +6410,7 @@ function bindCombatPlayerUi(root) {
   syncComposerVisibleSummary(root);
 }
 
+// Подключение пользовательских действий к callbacks родительского экрана и журналу.
 export function bindCombatModule(root, callbacks = {}) {
   if (!root) return;
   hydrateCombatSceneRuntimeModel(root);

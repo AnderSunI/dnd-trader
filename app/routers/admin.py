@@ -101,6 +101,7 @@ def _text_key(value) -> str:
     return " ".join(text.split())
 
 
+# Нормализация исходного JSON предметов: поля могут приходить в разных форматах, на выходе — единая форма для импорта.
 def _extract_price(raw: dict) -> tuple[int, int, int]:
     """
     Поддержка нескольких схем:
@@ -638,6 +639,7 @@ def _trader_stock_count(trader: Trader) -> int:
     return max(4, min(count, max_count))
 
 
+# Фильтр ассортимента: тип лавки, категории, допустимая редкость и сюжетные ограничения.
 def _allowed_item_for_trader(item: Item, trader: Trader, groups: set[str], rarity_cap: int) -> bool:
     if _item_story_locked(item):
         return False
@@ -722,6 +724,7 @@ def _stock_discount(item: Item, trader: Trader) -> int:
 
 # IMPORTERS
 
+# Импорт готового предметного JSON в таблицу Item. Это не веб-парсер и не выдача предмета игроку.
 def import_items_from_json(db: Session, path: Path) -> int:
     if not path.exists():
         raise HTTPException(status_code=404, detail="cleaned_items.json не найден")
@@ -809,6 +812,7 @@ def import_traders_from_seed(db: Session) -> int:
     return imported_count
 
 
+# Пересборка связей TraderItem и запасов лавок по правилам ассортимента. Не запускать на рабочей базе без явной задачи.
 def relink_all_items(db: Session) -> int:
     db.query(TraderItem).delete()
     db.commit()
@@ -854,6 +858,7 @@ def relink_all_items(db: Session) -> int:
 
 # ROUTER FACTORY
 
+# Административные операции с данными, включая reset/relink. Обычный интерфейс торговли не должен запускать их.
 def create_admin_router(*, get_db, cleaned_items_path) -> APIRouter:
     router = APIRouter(prefix="/admin", tags=["admin"])
 

@@ -88,6 +88,7 @@ def _safe_dict(value) -> dict:
 
 # 🧩 СВЯЗУЮЩАЯ МОДЕЛЬ: ПРЕДМЕТ У ТОРГОВЦА
 
+# Одна запись остатка и цены товара у конкретного торговца. Один каталог Item может использоваться во многих лавках.
 class TraderItem(Base):
     """
     Конкретный предмет у конкретного торговца.
@@ -124,6 +125,7 @@ class TraderItem(Base):
 
 # 🎒 СВЯЗУЮЩАЯ МОДЕЛЬ: ПРЕДМЕТ У ПОЛЬЗОВАТЕЛЯ
 
+# Собственность аккаунта: количество по пользователю и товару. Это ещё не экземпляр экипировки конкретного героя.
 class UserItem(Base):
     """
     Предметы, принадлежащие пользователю.
@@ -151,6 +153,7 @@ class UserItem(Base):
 
 # 🧑‍💼 ТОРГОВЕЦ
 
+# Торговец хранит тип, навык, запас денег и общий счётчик отношений; цены и ассортимент вычисляются отдельно.
 class Trader(Base):
     __tablename__ = "traders"
 
@@ -476,6 +479,7 @@ class User(Base):
 
 # 🧙 ПЕРСОНАЖ
 
+# Персонаж связан с аккаунтом; data и inventory содержат гибкие и старые форматы листа и игровых данных.
 class Character(Base):
     __tablename__ = "characters"
 
@@ -511,6 +515,7 @@ class Character(Base):
     user = relationship("User", back_populates="characters", foreign_keys=[user_id])
 
 
+# Общий стол: владелец, код приглашения, настройки и связи участников. Состояние общего боя хранится в настройках таблицы.
 class PartyTable(Base):
     __tablename__ = "party_tables"
 
@@ -552,6 +557,7 @@ class PartyTable(Base):
     )
 
 
+# Участник конкретного стола: выбранный герой, роль и видимость разделов, независимо от глобальной роли аккаунта.
 class PartyMembership(Base):
     __tablename__ = "party_memberships"
     __table_args__ = (
@@ -610,6 +616,7 @@ class PartyTraderAccess(Base):
     created_by = relationship("User", foreign_keys=[created_by_user_id])
 
 
+# Запись выдачи награды хранит автора и получателя. Реальное изменение запаса выполняет серверный обработчик.
 class PartyGrant(Base):
     __tablename__ = "party_grants"
 
@@ -698,6 +705,7 @@ class Friendship(Base):
     source_request = relationship("FriendRequest", foreign_keys=[source_request_id])
 
 
+# Личная переписка аккаунтов отделена от чата и журнала игрового стола.
 class DirectConversation(Base):
     __tablename__ = "direct_conversations"
     __table_args__ = (

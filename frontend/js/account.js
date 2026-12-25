@@ -1153,6 +1153,7 @@ function bindPartyBrowser(root) {
   });
 }
 
+// Список героев аккаунта и действия с листом; сам конструктор и компиляция находятся в longstoryshort.js.
 function renderCharactersSection() {
   const characters = getCurrentCharacters();
   const activeId = Number(getCurrentUser()?.active_character_id);
@@ -1394,6 +1395,7 @@ function renderSettingsSection() {
   `;
 }
 
+// Представление личной переписки, полученной от API аккаунта; не журнал общего боя.
 function renderChatMessages(activePeer) {
   const currentUserId = Number(getCurrentUser()?.id || 0);
   return ACCOUNT_STATE.messages.length
@@ -1587,6 +1589,7 @@ async function loadTradeInventory() {
   }
 }
 
+// Загрузка состояния аккаунта перед рендером личного кабинета.
 export async function loadAccountModule() {
   if (!isAuthenticated()) {
     ACCOUNT_STATE.account = null;
@@ -2064,6 +2067,7 @@ async function promoteAccountMedia(mediaId) {
   showToast("Обложка витрины обновлена");
 }
 
+// Связываем элементы интерфейса с операциями API: после изменения перерисовываем затронутую часть состояния.
 export function bindAccountModuleActions() {
   getEl("accountSectionPicker")?.addEventListener("change", (event) => {
     getAccountRoot().querySelector(`.account-section-link[data-account-section="${event.target.value}"]`)?.click();

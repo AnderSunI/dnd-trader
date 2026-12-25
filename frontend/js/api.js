@@ -24,6 +24,7 @@ function normalizeBaseUrl(value) {
   return raw.replace(/\/+$/, "");
 }
 
+// Выбор базового URL: локальный и опубликованный frontend используют соответствующий сервер.
 function detectDefaultApiBase() {
   const explicit = normalizeBaseUrl(window.__API_BASE__);
   if (explicit) return explicit;
@@ -130,6 +131,7 @@ function clearStoredAuthSession(reason = "auth-invalid") {
 }
 
 // 🧰 CORE REQUEST
+// Подготовка заголовков запроса, включая токен авторизации при наличии.
 function buildHeaders(extraHeaders = {}, body = undefined) {
   const headers = new Headers(extraHeaders || {});
   const token = getAuthToken();
@@ -173,6 +175,7 @@ function extractErrorMessage(payload, response) {
   return `Ошибка запроса: ${response.status}`;
 }
 
+// Общий проход HTTP-запроса: адрес, заголовки, ответ, извлечение ошибки. Предметные действия ниже вызывают его.
 export async function apiRequest(url, options = {}) {
   const body = options.body;
   const isAuthEndpoint = /^\/?auth\/(login|register|token)\b/i.test(String(url || ""));
@@ -311,6 +314,7 @@ export async function deactivateGmMode() {
 }
 
 // 👤 ACCOUNT / SOCIAL
+// API кабинета: данные аккаунта и листов, медиа, друзья и переписка.
 export async function fetchAccount() {
   return apiGet("/account/me");
 }
@@ -394,6 +398,7 @@ export async function transferToPlayer(data) {
 }
 
 // 🏪 TRADERS
+// API торговли: список/карточка/пополнение, инвентарь и сделки.
 export async function fetchTraders() {
   return apiGet("/traders");
 }

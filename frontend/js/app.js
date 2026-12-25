@@ -989,6 +989,7 @@ function persistUser() {
   } catch (_) {}
 }
 
+// Стартовый кеш аккаунта; после восстановления токен и пользователь сверяются через API.
 function restoreUserFromLocalStorage() {
   try {
     const raw = localStorage.getItem("user");
@@ -1230,6 +1231,7 @@ async function syncOpenTraderModalIfVisible(preferredTraderId = null) {
 }
 
 // 🔗 GLOBAL BRIDGES
+// Мосты window.* для старых модулей. Это совместимость, не новый независимый источник состояния.
 function syncGlobalStateBridges() {
   const effectiveRole = getEffectiveRole();
 
@@ -1729,6 +1731,7 @@ function updateCartTotalLabels() {
   if (getEl("cartTotalModal")) getEl("cartTotalModal").innerText = label;
 }
 
+// Обновляем связанные экраны после изменения состояния, чтобы корзина, инвентарь и деньги не рассинхронизировались.
 function renderAllLocalState() {
   syncGlobalStateBridges();
   renderCart(STATE.cart);
@@ -1763,6 +1766,7 @@ function rerenderTraders() {
 }
 
 // 📥 LOADERS
+// Загрузка каталога торговцев с сервера для фильтров и карточек.
 async function loadTraders() {
   const data = await fetchTraders();
   STATE.traders = normalizeApiList(data, "traders").map((trader) => normalizeTrader(trader));
@@ -1771,6 +1775,7 @@ async function loadTraders() {
   rerenderTraders();
 }
 
+// Запас вошедшего игрока берём от API, не из гостевой корзины.
 async function loadInventoryFromServer(traderId = STATE.activeTraderId) {
   if (!STATE.token) return;
 
@@ -2093,6 +2098,7 @@ Object.assign(
 installTraderDialogueActionWrappers();
 
 // 🚀 INIT
+// Точка входа: восстановление сессии → привязка UI → проверка профиля → торговцы и инвентарь → отображение.
 async function initApp() {
   setAppLoadingStatus("Поднимаем интерфейс...");
 

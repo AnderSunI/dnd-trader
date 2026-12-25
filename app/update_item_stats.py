@@ -647,6 +647,7 @@ def convert_gold_float_to_split(price_gold_float: float) -> tuple[int, int, int]
 
 # 📦 НОРМАЛИЗАЦИЯ ПРЕДМЕТА
 
+# Преобразование разных форматов JSON в поля Item; входные файлы и назначение запуска проверять до записи в БД.
 def normalize_item_payload(name: str, raw: dict[str, Any]) -> dict[str, Any]:
     category = normalize_category(
         raw.get("category_clean")
@@ -726,6 +727,7 @@ def load_items_from_json_file(path: Path) -> dict[str, dict[str, Any]]:
 
 # 💾 UPSERT В БД
 
+# Запись нормализованного каталога через SQLAlchemy: это инструмент обновления данных, не часть обработки запроса покупателя.
 def upsert_items(
     source_map: dict[str, dict[str, Any]],
     create_missing: bool = True,

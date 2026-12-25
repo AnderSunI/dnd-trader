@@ -586,6 +586,7 @@ function normalizeCoverOverride(raw = {}, index = 0) {
 // Nested visibility and lighting checks receive the same scene in internal units.
 const normalizedScenes = new WeakSet();
 
+// Приводим сетку, стены, препятствия и освещение к совместимым входным данным геометрии.
 export function normalizeSceneRulesScene(raw = {}) {
   if (normalizedScenes.has(raw)) return raw;
   const source = raw && typeof raw === "object" ? raw : {};
@@ -793,6 +794,7 @@ function combineSpatialDistance(horizontal, vertical, mode) {
   return Math.max(horizontal, vertical);
 }
 
+// Расчёт дистанции по клеткам и высоте с выбранным правилом измерения.
 export function measureCombatDistance(actorRaw = {}, targetRaw = {}, sceneRaw = {}) {
   const scene = normalizeSceneRulesScene(sceneRaw);
   const actor = normalizeSceneRulesEntry(actorRaw, 0, scene);
@@ -1128,6 +1130,7 @@ function findBlockingObstructions(scene, rayStart, rayEnd, purpose) {
     .sort((left, right) => left.t - right.t);
 }
 
+// Проверяем луч между позициями через препятствия; это основание для видимости и укрытия.
 export function traceCombatLine(actorRaw = {}, targetRaw = {}, sceneRaw = {}, options = {}) {
   const scene = normalizeSceneRulesScene(sceneRaw);
   const actor = normalizeSceneRulesEntry(actorRaw, 0, scene);
@@ -1366,6 +1369,7 @@ function sameGroundSurface(observer, target, scene) {
  * darkvision и не виден человеку. Геометрия, освещение и чувства считаются
  * раздельно, чтобы UI мог объяснить игроку точную причину результата.
  */
+// Правила видимости цели: освещение, способности зрения, препятствия и состояния.
 export function evaluateCombatVision(payload = {}) {
   const scene = normalizeSceneRulesScene(payload.scene || {});
   const observer = normalizeSceneRulesEntry(payload.observer || payload.actor || {}, 0, scene);
@@ -1806,6 +1810,7 @@ function makeExplanation(key, title, summary, extra = {}) {
   };
 }
 
+// Объединяем дистанцию, видимость и укрытие для подсказки действия; сервер может проверять разрешение отдельно.
 export function evaluateCombatTargeting(payload = {}) {
   const scene = normalizeSceneRulesScene(payload.scene || {});
   const actor = normalizeSceneRulesEntry(payload.actor || {}, 0, scene);

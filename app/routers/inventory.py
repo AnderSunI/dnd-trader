@@ -80,6 +80,7 @@ def create_inventory_router(get_db) -> APIRouter:
 
     # 🛒 BUY
 
+    # Вход в серверную покупку: проверяем пользователя и параметры, делегируем изменение денег/остатка сервису inventory.
     @router.post("/buy")
     def buy_endpoint(
         payload: InventoryBuyRequest,
@@ -106,6 +107,7 @@ def create_inventory_router(get_db) -> APIRouter:
 
     # 💸 SELL
 
+    # Вход в серверную продажу: передаём товар, количество и выбранного торговца в единый сервис сделки.
     @router.post("/sell")
     def sell_endpoint(
         payload: InventoryTradeRequest,
@@ -162,6 +164,7 @@ def create_inventory_router(get_db) -> APIRouter:
 
     # 🎒 MY INVENTORY
 
+    # Передаём браузеру серверное представление запаса аккаунта; это не состояние гостевой корзины.
     @router.get("/me")
     def my_inventory(
         trader_id: int | None = None,

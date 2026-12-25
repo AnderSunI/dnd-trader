@@ -15,6 +15,7 @@ def image_path(table_id, key):
     return ROOT / f"{int(table_id)}-{key}.png"
 
 
+# Проверка PNG перед сохранением изображения общей сцены; данные карты и изображение — разные сущности.
 async def read_png(request: Request):
     data = bytearray()
     async for chunk in request.stream():

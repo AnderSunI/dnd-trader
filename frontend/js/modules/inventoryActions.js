@@ -6,6 +6,7 @@ function normalizePositiveInt(value, fallback = 1) {
   return Math.max(1, Math.trunc(num));
 }
 
+// Идентичность позиции корзины/резерва зависит от пары торговец–предмет, не только названия.
 export function getCollectionKey(traderId, itemId) {
   return `${traderId ?? "none"}:${Number(itemId)}`;
 }
@@ -118,6 +119,7 @@ export function createInventoryActions({
     showToast(`В корзину добавлено: ${item.name} × ${qty}`);
   }
 
+  // Перенос количества между корзиной и резервом: не создаёт независимый серверный остаток.
   function reserveItem(itemId, traderId = null, quantity = 1, { fromCart = false } = {}) {
     const qty = Number(quantity);
     if (!Number.isSafeInteger(qty) || qty < 1) {

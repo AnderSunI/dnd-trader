@@ -96,6 +96,7 @@ export function getCurrentUser() {
   return window.__appUser || null;
 }
 
+// Ключи локального кеша включают пользователя, чтобы разные аккаунты не читали один и тот же снимок.
 export function buildUserScopedStorageKey(prefix) {
   const user = getCurrentUser();
   const userKey =
@@ -123,6 +124,7 @@ export function writeLocalJson(key, payload) {
   } catch (_) {}
 }
 
+// Мягкие запросы кабинета: отсутствие ответа обрабатывается вызывающим модулем; важно различать отказ API и пустое состояние.
 export async function apiGet(urls) {
   const list = Array.isArray(urls) ? urls : [urls];
 

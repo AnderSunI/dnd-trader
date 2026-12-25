@@ -408,6 +408,7 @@ def _run_post_patch_cleanup(engine: Engine, conn, inspector, table_names: set[st
     # Leave legacy characters unassigned until ownership is explicitly verified.
 
 
+# Совместимость старой схемы при запуске. Добавляет недостающие колонки и чистит значения, не является журналом миграций.
 def run_legacy_schema_patch(engine: Engine) -> None:
     """
     Softly adds missing columns in existing DB tables.

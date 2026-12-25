@@ -72,6 +72,7 @@ def serialize_user(user: User) -> dict:
 # 🧩 ROUTER FACTORY
 
 
+# HTTP-интерфейс входа и регистрации: принимает запрос, использует auth.py и выдаёт токен/профиль.
 def create_auth_router() -> APIRouter:
     """
     Возвращает auth router.

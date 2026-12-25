@@ -366,6 +366,7 @@ def create_traders_router(
 
     # 🧾 SERIALIZERS
 
+    # Карточка предмета в лавке: каталог Item плюс цена и количество из TraderItem и торговый контекст.
     def serialize_item(
         item: Item,
         trader_slot: TraderItem | None = None,
@@ -494,6 +495,7 @@ def create_traders_router(
             ),
         }
 
+    # Карточка торговца: параметры NPC, деньги, отношения и связанные товары.
     def serialize_trader(trader: Trader) -> dict:
         """
         Полная сериализация торговца.
@@ -599,6 +601,7 @@ def create_traders_router(
 
         return payload
 
+    # Ограничения видимости торговцев зависят от активного членства и режима стола. Пока ошибка запроса переводит список в открытый режим.
     def get_allowed_trader_ids_for_user(
         db: Session,
         current_user: User | None,
@@ -842,6 +845,7 @@ def create_traders_router(
 
     # 🔄 RESTOCK (ручное обновление ассортимента)
 
+    # Обновление запаса конкретной лавки по серверным правилам. Гостевой режим рассчитывается отдельно в браузере.
     @router.post("/traders/{trader_id}/restock")
     def restock_trader(
         trader_id: int,

@@ -14,6 +14,7 @@ class AttemptLimit:
         self.clients = OrderedDict()
         self.lock = Lock()
 
+    # Ограничение частоты запросов входа/регистрации в рамках работающего процесса. Не заменяет серверную проверку пароля.
     def __call__(self, request: Request):
         # Trust only the ASGI client resolved by the configured server.
         key = request.client.host if request.client else "unknown"

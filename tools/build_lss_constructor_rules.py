@@ -1090,6 +1090,7 @@ def build_lookup(classes: Mapping[str, Any], races: Mapping[str, Any], backgroun
     }
 
 
+# Сборка единого контракта LSS из найденных источников классов, рас, происхождений, заклинаний и черт.
 def build_payload(root: Path, paths: Mapping[str, Path]) -> Dict[str, Any]:
     classes_raw = load_json(paths["classes_lss"])
     races_raw = load_json(paths["races_lss"])
@@ -1376,6 +1377,7 @@ def compact_entity(entity: Any, section: str = "") -> Any:
     return {k: v for k, v in out.items() if v not in (None, "", [], {})}
 
 
+# Отдельный результат аудита: неоднозначности сохраняются для ручной проверки, не приравниваются к применённым механикам.
 def collect_audit_payload(payload: Mapping[str, Any]) -> Dict[str, Any]:
     races = payload.get("races") if isinstance(payload.get("races"), dict) else {}
     classes = payload.get("classes") if isinstance(payload.get("classes"), dict) else {}
@@ -1449,6 +1451,7 @@ def collect_audit_payload(payload: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+# Подготовка компактного набора для браузера; подробный аудит остаётся отдельным файлом.
 def compact_payload_for_frontend(payload: Mapping[str, Any]) -> Dict[str, Any]:
     classes = {k: compact_entity(v, "class") for k, v in (payload.get("classes") or {}).items()}
     races = {k: compact_entity(v, "race") for k, v in (payload.get("races") or {}).items()}

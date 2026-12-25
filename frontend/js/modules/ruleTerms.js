@@ -116,6 +116,7 @@ for (const [id, title, body, color, path] of labels) {
   for (const key of [id, title.toLowerCase()]) exact.set(key, item);
 }
 const byID = new Map(terms.map(item => [item[0],item]));
+// Поиск термина по идентификатору или точному названию; исходный текст не изменяется.
 export const findRule = id => byID.get(id) || exact.get(id);
 
 function ruleButton([key,,,, color,path], text, escape, attrs = "") {

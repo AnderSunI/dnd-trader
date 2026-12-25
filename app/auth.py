@@ -88,6 +88,7 @@ def build_unique_nickname(db: Session, email: str, preferred: str | None = None)
     return candidate
 
 
+# Создание пользователя: нормализуем данные, подбираем уникальный ник и сохраняем хеш пароля, не пароль.
 def create_user(db: Session, email: str, password: str) -> User:
     """
     Создать нового пользователя.
@@ -135,6 +136,7 @@ def authenticate_user(db: Session, email: str, password: str) -> User | None:
 
 # 🎫 JWT
 
+# JWT подтверждает личность и срок сессии; роль и права проверяются отдельно по текущему пользователю в БД.
 def create_access_token(data: dict[str, Any], expires_delta: timedelta | None = None) -> str:
     """
     Создать JWT access token.
@@ -206,6 +208,7 @@ def get_current_user(
     return user
 
 
+# Граница доступа к закрытым маршрутам: действительный токен ещё не равен активному аккаунту.
 def get_current_active_user(
     current_user: User = Depends(get_current_user),
 ) -> User:
@@ -246,6 +249,7 @@ def get_optional_current_user(
     return get_user_by_id(db, user_id)
 
 
+# Отдельная проверка роли мастера; право на конкретный стол дополнительно проверяется в GM-роутере.
 def get_current_gm_user(
     current_user: User = Depends(get_current_active_user),
 ) -> User:

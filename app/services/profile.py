@@ -8,6 +8,7 @@ from ..models import Character, User
 from .money import copper_to_split, format_split_price
 
 
+# Совместимость старого кабинета: гарантирует наличие персонажа по умолчанию для legacy-маршрутов.
 def ensure_default_character(db: Session, user: User) -> Character:
     character = (
         db.query(Character)
@@ -80,6 +81,7 @@ def serialize_user(user: User) -> dict[str, Any]:
     }
 
 
+# Общий JSON-блок данных героя; потребители должны различать содержимое листа и игровые разделы.
 def get_character_data_block(character: Character) -> dict[str, Any]:
     data = character.data or {}
     if not isinstance(data, dict):

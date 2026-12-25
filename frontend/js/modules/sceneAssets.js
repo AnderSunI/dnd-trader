@@ -45,6 +45,7 @@ async function prepareRaster(file) {
   return {blob,ratio:canvas.height/canvas.width};
 }
 
+// Подключение выбора изображений сцены и преобразование ввода в данные редактора.
 export function bindSceneAssets({root,table,headers,save,notify,search}) {
   const state = table.sharedCombat;
   const grid = state.scene_grid;

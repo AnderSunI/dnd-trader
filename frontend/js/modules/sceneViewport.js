@@ -42,6 +42,7 @@ export function viewportControls() {
   </div><div class="scene-message" role="status"></div>`;
 }
 
+// Связываем масштабирование, прокрутку и видимую область карты с выбранной сценой.
 export async function bindSceneView(root,key) {
   const maps=root.querySelectorAll(".master-runtime-scene-map");
   if(texture?.key!==key) releaseTexture();

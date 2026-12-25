@@ -781,6 +781,7 @@ function normalizeStatblock(raw = null) {
   };
 }
 
+// Адаптация записей справочника с разной схемой. Не теряем исходный смысл при подготовке карточки.
 function normalizeEntry(raw = {}) {
   const category = Object.prototype.hasOwnProperty.call(BESTIARI_CATEGORY_LABELS, raw.category)
     ? raw.category
@@ -5370,6 +5371,7 @@ function bindActions(entries) {
   });
 }
 
+// Загрузка и объединение подготовленных справочных данных; не запускает парсеры источников в браузере.
 export async function loadCodex() {
   BESTIARI_STATE.role = getCurrentRole();
 
@@ -5412,6 +5414,7 @@ export async function loadCodex() {
   }
 }
 
+// Отображение справочника и фильтров; наличие записи в справочнике ещё не означает применение её механики.
 export function renderCodex(options = {}) {
   const container = getEl("cabinet-bestiari") || getEl("cabinet-codex");
   if (!container) return;

@@ -54,6 +54,7 @@ def get_item(db: Session, item_id: int) -> Item:
     return item
 
 
+# Получаем не просто описание Item, а остаток и цену у выбранного торговца.
 def get_trader_slot(
     db: Session,
     trader_id: int,
@@ -216,6 +217,7 @@ def build_inventory_item_payload(
     }
 
 
+# Совместимость: запас аккаунта UserItem копируется в старый формат inventory первого героя; это не отдельная выдача.
 def sync_character_inventory(
     db: Session,
     user_id: int,
@@ -270,6 +272,7 @@ def sync_character_inventory(
     db.flush()
 
 
+# Серверная сделка: проверить количество, цену и баланс, затем изменить деньги, остаток, владение и отношения.
 def buy_item(
     *,
     db: Session,
@@ -375,6 +378,7 @@ def buy_item(
         raise
 
 
+# Обратная сделка: проверить владение и деньги торговца; обновить запас игрока и лавки.
 def sell_item(
     *,
     db: Session,

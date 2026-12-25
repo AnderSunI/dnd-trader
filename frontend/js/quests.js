@@ -168,6 +168,7 @@ function getQuestUpdatedTime(item) {
   return Number.isFinite(time) ? time : 0;
 }
 
+// Слияние списков заданий помогает сохранить записи при разных версиях данных; важны идентификаторы и время обновления.
 function mergeQuestCollections(primary = [], secondary = []) {
   const byId = new Map();
 
@@ -336,6 +337,7 @@ function loadLocal() {
   }
 }
 
+// Нормализация задания и контрольных точек перед сохранением и отображением.
 function normalizeQuestItem(item, index = 0) {
   if (!item || typeof item !== "object") {
     return {

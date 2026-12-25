@@ -164,6 +164,7 @@ function parseTipTapDoc(value) {
   return null;
 }
 
+// Читаем текст старого rich-text формата, чтобы записи оставались доступными в текущем редакторе.
 function docToPlainText(value) {
   if (!value) return "";
 
@@ -313,6 +314,7 @@ function normalizeLoadedData(data) {
   };
 }
 
+// Загрузка заметок из доступных источников, с местным восстановлением при необходимости.
 export async function loadPlayerNotes() {
   PLAYER_NOTES_STATE.role = getCurrentRole();
 
@@ -433,6 +435,7 @@ function persistLocalSnapshot() {
 }
 
 // 💾 SAVE
+// Сохранение заметок: локальный снимок и попытка согласовать его с сервером. Отсутствие серверного подтверждения не равно сохранению в БД.
 export async function savePlayerNotes(options = {}) {
   const {
     silent = false,
