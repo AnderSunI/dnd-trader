@@ -1,5 +1,3 @@
-// ============================================================
-// frontend/js/cabinet.js
 // Личный кабинет игрока / ГМа
 // - role-based вкладки
 // - открытие / закрытие модалки
@@ -11,8 +9,7 @@
 // - инвентарь кабинета + рабочая форма кастомного предмета
 // - файлы игрока: local-first + попытка API + drag&drop сортировка
 // - Master Room runtime is mounted from master-room.js; legacy/internal helpers remain only as fallback/reference
-// - Round 31: Master Room uses normal cabinet layout so user can exit/switch modules
-// ============================================================
+// Master Room использует оболочку кабинета для выхода и переходов между модулями.
 
 import {
   getLssProfile,
@@ -134,9 +131,7 @@ function persistCabinetActiveTab(tabName) {
   } catch (_) {}
 }
 
-// ------------------------------------------------------------
 // 🌐 STATE
-// ------------------------------------------------------------
 const CABINET_STATE = {
   activeTab: "myaccount",
   role: "player",
@@ -307,9 +302,7 @@ const CABINET_RUNTIME = {
   floatingNavHideTimer: null,
 };
 
-// ------------------------------------------------------------
 // 🧰 HELPERS
-// ------------------------------------------------------------
 function persistCabinetUiState() {
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
@@ -785,9 +778,7 @@ function fileTypeLabel(type) {
   return raw;
 }
 
-// ------------------------------------------------------------
 // 📑 TAB CONFIG
-// ------------------------------------------------------------
 function getCabinetTabMeta(tabName) {
   const meta = {
     myaccount: {
@@ -1179,9 +1170,7 @@ function rarityLabel(value) {
   return map[raw] || safeText(value, "—");
 }
 
-// ------------------------------------------------------------
 // 🏗️ SHELL
-// ------------------------------------------------------------
 function ensureCabinetStructure() {
   const modal = getEl("cabinetModal");
   if (!modal) return null;
@@ -1379,9 +1368,7 @@ function bindCabinetHeaderActions() {
 }
 
 
-// ------------------------------------------------------------
 // 🛠 SUPPORT / BUGTRACKER
-// ------------------------------------------------------------
 function getSupportOptionLabel(options, value, fallback = "—") {
   const entry = options.find(([key]) => key === value);
   return entry?.[1] || fallback;
@@ -2265,9 +2252,7 @@ function renderProjectSupportTab() {
   });
 }
 
-// ------------------------------------------------------------
 // 📚 CODEX / ENCYCLOPEDIA
-// ------------------------------------------------------------
 const CODEX_CATEGORY_LABELS = {
   all: "Всё",
   monsters: "Монстры",
@@ -2575,9 +2560,7 @@ function bindCodexActions() {
   });
 }
 
-// ------------------------------------------------------------
 // 🎒 INVENTORY
-// ------------------------------------------------------------
 const EQUIPMENT_SLOT_CONFIG = [
   { key: "main_hand", label: "Основная рука", icon: "🗡", aliases: ["main_hand", "weapon", "main hand"] },
   { key: "off_hand", label: "Вторая рука", icon: "🛡", aliases: ["off_hand", "off hand", "shield"] },
@@ -4142,9 +4125,7 @@ function bindInventoryActions() {
 }
 
 
-// ------------------------------------------------------------
 // 📁 FILES / PARTY ARCHIVE
-// ------------------------------------------------------------
 function getFilesStorageKey() {
   return getUserScopedKey("cabinetFiles");
 }
@@ -5113,9 +5094,7 @@ function bindFilesActions() {
   });
 }
 
-// ------------------------------------------------------------
 // 🛡️ GM-ONLY NOTES
-// ------------------------------------------------------------
 function getGmNotesStorageKey() {
   return getUserScopedKey("gmPrivateNotes");
 }
@@ -5390,9 +5369,7 @@ function bindGmNotesActions() {
   }
 }
 
-// ------------------------------------------------------------
 // 🛡️ MASTER ROOM
-// ------------------------------------------------------------
 function getMasterRoomStorageKey() {
   return getUserScopedKey("masterRoom");
 }
@@ -9752,9 +9729,7 @@ function bindMasterRoomActions() {
 
 
 
-// ------------------------------------------------------------
 // 🧭 CABINET UX CLEANUP / LOCAL NAVIGATION
-// ------------------------------------------------------------
 function getActiveCabinetSectionRoot() {
   const targetId = getSectionIdForTab(CABINET_STATE.activeTab);
   return targetId ? getEl(targetId) : null;
@@ -10305,9 +10280,7 @@ function finalizeCabinetActiveModule() {
   }, 0);
 }
 
-// ------------------------------------------------------------
 // 🚪 OPEN / CLOSE
-// ------------------------------------------------------------
 export async function openCabinet() {
   const modal = ensureCabinetStructure();
   if (!modal) return;
@@ -10342,9 +10315,7 @@ export function closeCabinet() {
   closeModal(modal);
 }
 
-// ------------------------------------------------------------
 // 📑 TABS
-// ------------------------------------------------------------
 export async function switchCabinetTab(tabName, options = {}) {
   let requestedTable;
   if (tabName === "masterroom" && options?.sharedTableId) {
@@ -10479,9 +10450,7 @@ export function bindCabinetTabs() {
   });
 }
 
-// ------------------------------------------------------------
 // 🔘 ACTIONS
-// ------------------------------------------------------------
 function isCabinetOpen() {
   const modal = getEl("cabinetModal");
   if (!modal) return false;
@@ -10656,9 +10625,7 @@ export function initCabinet() {
   CABINET_STATE.initialized = true;
 }
 
-// ------------------------------------------------------------
 // 🌉 LEGACY BRIDGE
-// ------------------------------------------------------------
 window.cabinetModule = {
   openCabinet,
   closeCabinet,

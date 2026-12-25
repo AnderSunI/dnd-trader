@@ -18,9 +18,7 @@ from ..config import ACCESS_TOKEN_EXPIRE_MINUTES
 from ..database import get_db
 from ..models import User
 
-# ============================================================
 # 🧾 REQUEST MODELS
-# ============================================================
 
 
 class RegisterRequest(BaseModel):
@@ -33,9 +31,7 @@ class LoginRequest(BaseModel):
     password: str
 
 
-# ============================================================
 # 🧰 HELPERS
-# ============================================================
 
 
 def serialize_user(user: User) -> dict:
@@ -73,9 +69,7 @@ def serialize_user(user: User) -> dict:
     }
 
 
-# ============================================================
 # 🧩 ROUTER FACTORY
-# ============================================================
 
 
 def create_auth_router() -> APIRouter:
@@ -84,9 +78,7 @@ def create_auth_router() -> APIRouter:
     """
     router = APIRouter(prefix="/auth", tags=["auth"])
 
-    # ========================================================
     # 🔐 OAuth2 token endpoint
-    # ========================================================
 
     @router.post("/token", dependencies=[Depends(login_limit)])
     def issue_token(
@@ -123,9 +115,7 @@ def create_auth_router() -> APIRouter:
             "token_type": "bearer",
         }
 
-    # ========================================================
     # 📝 Register
-    # ========================================================
 
     @router.post("/register", dependencies=[Depends(registration_limit)])
     def register(
@@ -158,9 +148,7 @@ def create_auth_router() -> APIRouter:
             "user": serialize_user(user),
         }
 
-    # ========================================================
     # 🔓 Login JSON endpoint
-    # ========================================================
 
     @router.post("/login", dependencies=[Depends(login_limit)])
     def login(
@@ -193,9 +181,7 @@ def create_auth_router() -> APIRouter:
             "user": serialize_user(user),
         }
 
-    # ========================================================
     # 👤 Current user
-    # ========================================================
 
     @router.get("/me")
     def me(

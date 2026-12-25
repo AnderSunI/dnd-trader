@@ -1,7 +1,4 @@
-// ============================================================
-// frontend/js/modules/traderRestockFlow.js
 // Flow/helper-функции restock торговца.
-// ============================================================
 
 function normalizeStockValue(value, fallback = 1) {
   const num = Number(value);

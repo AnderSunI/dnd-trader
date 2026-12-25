@@ -46,9 +46,7 @@ def create_traders_router(
     """
     router = APIRouter(tags=["traders"])
 
-    # ========================================================
     # 🧰 HELPERS
-    # ========================================================
 
     COPPER_IN_SILVER = 100
     SILVER_IN_GOLD = 100
@@ -111,9 +109,7 @@ def create_traders_router(
                 return {}
         return {}
 
-    # ========================================================
     # 🧭 TRADER SKILL / RELATIONSHIP HELPERS
-    # ========================================================
 
     TRADE_SKILL_ORDER = {
         "Новичок": 1,
@@ -368,9 +364,7 @@ def create_traders_router(
             "_serialize_error": safe_str(error, "unknown serialization error"),
         }
 
-    # ========================================================
     # 🧾 SERIALIZERS
-    # ========================================================
 
     def serialize_item(
         item: Item,
@@ -654,9 +648,7 @@ def create_traders_router(
             # чем валить /traders 500 из-за недомигрированной party-схемы.
             return None
 
-    # ========================================================
     # 🏪 LIST ALL TRADERS
-    # ========================================================
 
     @router.get("/traders")
     def get_traders(
@@ -745,9 +737,7 @@ def create_traders_router(
             "traders": result,
         }
 
-    # ========================================================
     # 📚 FILTER META
-    # ========================================================
 
     @router.get("/traders/meta")
     def get_traders_meta(
@@ -807,9 +797,7 @@ def create_traders_router(
             "rarities": rarities,
         }
 
-    # ========================================================
     # 👤 SINGLE TRADER
-    # ========================================================
 
     @router.get("/traders/{trader_id}")
     def get_trader(
@@ -852,9 +840,7 @@ def create_traders_router(
             "trader": serialized,
         }
 
-    # ========================================================
     # 🔄 RESTOCK (ручное обновление ассортимента)
-    # ========================================================
 
     @router.post("/traders/{trader_id}/restock")
     def restock_trader(

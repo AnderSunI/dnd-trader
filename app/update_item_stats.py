@@ -9,9 +9,7 @@ from app.database import SessionLocal
 from app.models import Item
 
 
-# ============================================================
 # 📁 ПУТИ
-# ============================================================
 
 ROOT_DIR = Path(__file__).resolve().parent
 
@@ -21,9 +19,7 @@ DEFAULT_SOURCE_FILES = [
 ]
 
 
-# ============================================================
 # 🧭 АЛИАСЫ ДЛЯ НОРМАЛИЗАЦИИ
-# ============================================================
 
 CATEGORY_ALIASES = {
     "weapon": ["weapon", "weapons", "оружие"],
@@ -74,9 +70,7 @@ RARITY_MAP = build_reverse_alias_map(RARITY_ALIASES)
 QUALITY_MAP = build_reverse_alias_map(QUALITY_ALIASES)
 
 
-# ============================================================
 # 🧱 ВСТРОЕННЫЙ НАБОР ТЕСТОВЫХ ПРЕДМЕТОВ И УСЛУГ
-# ============================================================
 
 EMBEDDED_STATS_MAP: dict[str, dict[str, Any]] = {
     # ===== ОРУЖИЕ =====
@@ -544,9 +538,7 @@ EMBEDDED_STATS_MAP: dict[str, dict[str, Any]] = {
 }
 
 
-# ============================================================
 # 🧰 БАЗОВЫЕ УТИЛИТЫ
-# ============================================================
 
 def safe_int(value: Any, default: int = 0) -> int:
     try:
@@ -653,9 +645,7 @@ def convert_gold_float_to_split(price_gold_float: float) -> tuple[int, int, int]
     return gold, silver, copper
 
 
-# ============================================================
 # 📦 НОРМАЛИЗАЦИЯ ПРЕДМЕТА
-# ============================================================
 
 def normalize_item_payload(name: str, raw: dict[str, Any]) -> dict[str, Any]:
     category = normalize_category(
@@ -698,9 +688,7 @@ def normalize_item_payload(name: str, raw: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-# ============================================================
 # 📥 ЗАГРУЗКА ИЗ ВНЕШНЕГО ФАЙЛА
-# ============================================================
 
 def load_items_from_json_file(path: Path) -> dict[str, dict[str, Any]]:
     if not path.exists():
@@ -736,9 +724,7 @@ def load_items_from_json_file(path: Path) -> dict[str, dict[str, Any]]:
     raise ValueError(f"Неподдерживаемый формат JSON в {path.name}")
 
 
-# ============================================================
 # 💾 UPSERT В БД
-# ============================================================
 
 def upsert_items(
     source_map: dict[str, dict[str, Any]],
@@ -812,9 +798,7 @@ def upsert_items(
         db.close()
 
 
-# ============================================================
 # 🚀 ENTRYPOINT
-# ============================================================
 
 def main() -> None:
     """

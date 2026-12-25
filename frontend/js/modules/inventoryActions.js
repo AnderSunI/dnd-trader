@@ -1,7 +1,4 @@
-// ============================================================
-// frontend/js/modules/inventoryActions.js
 // Inventory/cart/reserved actions + shared inventory helpers.
-// ============================================================
 
 function normalizePositiveInt(value, fallback = 1) {
   const num = Number(value);

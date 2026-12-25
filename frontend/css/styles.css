@@ -6087,30 +6087,23 @@ body,
 
 
 
-/* Stage controls must always be clickable above map layers. */
-
-
-/* Map labels: remove text collisions around icons and keep labels readable. */
 
 
 
-/* Keep bottom controls separated: active marker dock no longer overlaps reset/zoom. */
 
 
 
-/* Reset / zoom / rotate: compact, click-safe, no overlap. */
 
 
 
-/* Right bottom action stack: legend + rotate. */
 
 
 
-/* Compass: visible but quieter; inner diamond reflects map rotation. */
 
 
 
-/* Avoid old rotate class affecting new legend/rotate controls. */
+
+
 
 
 

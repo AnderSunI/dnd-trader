@@ -1,5 +1,3 @@
-// ============================================================
-// frontend/js/history.js
 // История действий сайта / персонажа / кампании
 // - отдельный модуль кабинета
 // - НЕ зависит от LSS
@@ -7,7 +5,6 @@
 // - runtime bridge через CustomEvent("dnd:history:add")
 // - совместим с window.historyModule.appendHistoryEntry(...)
 // - готов под buy/sell/quests/map/files/notes/gm
-// ============================================================
 
 import {
   buildUserScopedStorageKey,
@@ -24,9 +21,7 @@ import {
   toIsoStringSafe,
 } from "./shared.js";
 
-// ------------------------------------------------------------
 // 🌐 STATE
-// ------------------------------------------------------------
 const HISTORY_STATE = {
   entries: [],
   source: "empty",
@@ -40,9 +35,7 @@ const HISTORY_STATE = {
   },
 };
 
-// ------------------------------------------------------------
 // 🧰 HELPERS
-// ------------------------------------------------------------
 function normalizeArray(value) {
   return Array.isArray(value) ? value : [];
 }
@@ -548,9 +541,7 @@ function clearLocalHistoryStorage() {
   } catch (_) {}
 }
 
-// ------------------------------------------------------------
 // 📡 LOADERS
-// ------------------------------------------------------------
 async function tryLoadHistoryFromProfileApi() {
   const token = getToken();
   if (!token) return null;
@@ -660,9 +651,7 @@ export async function loadHistory() {
   persistHistoryToLocal();
 }
 
-// ------------------------------------------------------------
 // 🧪 MANUAL DATA / RUNTIME EVENTS
-// ------------------------------------------------------------
 export function setHistoryData(entries, source = "manual") {
   ensureHistoryRuntime();
 
@@ -737,9 +726,7 @@ function ensureHistoryRuntime() {
   };
 }
 
-// ------------------------------------------------------------
 // 🔎 FILTERS / SUMMARY
-// ------------------------------------------------------------
 const HISTORY_SCOPE_FILTERS = [
   { key: "all", label: "Все", shortLabel: "Все", icon: "✦" },
   { key: "trade", label: "Торговля", shortLabel: "Торг", icon: "💰" },
@@ -983,9 +970,7 @@ function buildRawDetailRows(entry) {
     .join("");
 }
 
-// ------------------------------------------------------------
 // 🎨 RENDER HELPERS
-// ------------------------------------------------------------
 function renderEmptyState() {
   return `
     <section class="cabinet-block history-ref-empty">
@@ -1212,9 +1197,7 @@ function renderDetailPanel(entry) {
   `;
 }
 
-// ------------------------------------------------------------
 // 🪄 BINDINGS
-// ------------------------------------------------------------
 function bindHistoryActions() {
   getEl("historyPeriod")?.addEventListener("change", (event) => {
     HISTORY_STATE.filters.days = Number(event.target.value);
@@ -1292,9 +1275,7 @@ function bindHistoryActions() {
   }
 }
 
-// ------------------------------------------------------------
 // 📜 MAIN RENDER
-// ------------------------------------------------------------
 export function renderHistory() {
   ensureHistoryRuntime();
 
@@ -1359,14 +1340,10 @@ export function renderHistory() {
   bindHistoryActions();
 }
 
-// ------------------------------------------------------------
 // 🚀 INIT RUNTIME IMMEDIATELY
-// ------------------------------------------------------------
 ensureHistoryRuntime();
 
-// ------------------------------------------------------------
 // 🌉 LEGACY BRIDGE
-// ------------------------------------------------------------
 window.historyModule = {
   loadHistory,
   renderHistory,

@@ -1,16 +1,11 @@
-// ============================================================
-// frontend/js/filters.js
 // Фильтрация и сортировка торговцев/товаров
 // - безопасен к пустому DOM
 // - не ломает текущую страницу
 // - умеет читать/сбрасывать фильтры
 // - умеет фильтровать и сортировать список торговцев
 // - умеет возвращать совпавшие товары по торговцу
-// ============================================================
 
-// ------------------------------------------------------------
 // 🧰 HELPERS
-// ------------------------------------------------------------
 function normalize(value) {
   return String(value || "").trim().toLowerCase();
 }
@@ -107,9 +102,7 @@ function getElementValue(id, fallback = "") {
   return document.getElementById(id)?.value ?? fallback;
 }
 
-// ------------------------------------------------------------
 // 📥 READ / WRITE FILTERS FROM DOM
-// ------------------------------------------------------------
 export function readFiltersFromDom() {
   return {
     traderSearch: String(getElementValue("searchInput", "")).trim(),
@@ -149,9 +142,7 @@ export function writeFiltersToDom(filters = {}) {
   setValue("sortFilter", filters.sort ?? "name_asc");
 }
 
-// ------------------------------------------------------------
 // 🔎 FILTER LOGIC
-// ------------------------------------------------------------
 function matchesTraderSearch(trader, traderSearch) {
   if (!traderSearch) return true;
   return getTraderSearchBlob(trader).includes(normalize(traderSearch));
@@ -250,9 +241,7 @@ function noItemFilters(filters) {
   );
 }
 
-// ------------------------------------------------------------
 // ✂️ FILTER TRADERS
-// ------------------------------------------------------------
 export function filterTraders(traders, filters = {}) {
   const traderList = Array.isArray(traders) ? traders : [];
 
@@ -277,9 +266,7 @@ export function filterTraders(traders, filters = {}) {
   });
 }
 
-// ------------------------------------------------------------
 // 🧩 MATCHED ITEMS BY TRADER
-// ------------------------------------------------------------
 export function getMatchedItemsForTrader(trader, filters = {}) {
   const items = getItems(trader);
 
@@ -320,9 +307,7 @@ export function getMatchedItemsForTrader(trader, filters = {}) {
   });
 }
 
-// ------------------------------------------------------------
 // 📊 SORT
-// ------------------------------------------------------------
 function getTraderMinPrice(trader) {
   const items = getItems(trader);
   if (!items.length) return 0;
@@ -357,9 +342,7 @@ export function sortTraders(traders, sortKey = "name_asc") {
   return list;
 }
 
-// ------------------------------------------------------------
 // 🧾 OPTIONS BUILDERS
-// ------------------------------------------------------------
 export function populateFilterOptions(traders) {
   const traderList = Array.isArray(traders) ? traders : [];
 
@@ -416,9 +399,7 @@ export function populateFilterOptions(traders) {
   }
 }
 
-// ------------------------------------------------------------
 // 🧹 RESET
-// ------------------------------------------------------------
 export function resetFiltersDom() {
   writeFiltersToDom({
     traderSearch: "",
@@ -436,9 +417,7 @@ export function resetFiltersDom() {
   });
 }
 
-// ------------------------------------------------------------
 // 🔗 MAIN APPLY
-// ------------------------------------------------------------
 export function applyFilters(traders) {
   const filters = readFiltersFromDom();
   const filtered = filterTraders(traders, filters);
@@ -451,9 +430,7 @@ export function applyFilters(traders) {
   };
 }
 
-// ------------------------------------------------------------
 // 🎛 BIND EVENTS
-// ------------------------------------------------------------
 export function bindFilterEvents(onChange) {
   const ids = [
     "searchInput",
@@ -495,9 +472,7 @@ export function bindFilterEvents(onChange) {
   }
 }
 
-// ------------------------------------------------------------
 // 🌉 LEGACY BRIDGE
-// ------------------------------------------------------------
 window.filtersModule = {
   readFiltersFromDom,
   writeFiltersToDom,

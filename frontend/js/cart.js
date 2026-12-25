@@ -1,13 +1,8 @@
-// ============================================================
-// frontend/js/cart.js
 // Корзина под текущую модульную схему.
 // Не тащит отдельный state.js, а работает через глобальные
 // window-экшены, которые поднимает app.js.
-// ============================================================
 
-// ------------------------------------------------------------
 // 🧰 HELPERS
-// ------------------------------------------------------------
 function toNumber(value, fallback = 0) {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
@@ -72,9 +67,7 @@ function showToast(message) {
   console.log(message);
 }
 
-// ------------------------------------------------------------
 // 🔎 ACCESSORS
-// ------------------------------------------------------------
 export function getCartItems() {
   if (Array.isArray(window.__appCartState)) {
     return window.__appCartState;
@@ -105,9 +98,7 @@ export function hasCartItem(itemId, traderId = null) {
   return !!findCartItem(itemId, traderId);
 }
 
-// ------------------------------------------------------------
 // ➕ ДОБАВЛЕНИЕ
-// ------------------------------------------------------------
 export function addItemToCart(item, quantity = 1) {
   const itemId = getItemId(item);
   const traderId = getTraderId(item);
@@ -129,9 +120,7 @@ export function addTraderItemToCart(traderId, itemId, quantity = 1) {
   return true;
 }
 
-// ------------------------------------------------------------
 // ➖ УДАЛЕНИЕ
-// ------------------------------------------------------------
 export function removeItemFromCart(itemId, traderId = null) {
   if (typeof window.removeFromCart !== "function") return false;
   window.removeFromCart(Number(itemId), traderId != null ? Number(traderId) : null);
@@ -151,9 +140,7 @@ export function clearEntireCart() {
   return true;
 }
 
-// ------------------------------------------------------------
 // 🔢 QUANTITY
-// ------------------------------------------------------------
 export function increaseCartQuantity(itemId, traderId = null, amount = 1) {
   const item = findCartItem(itemId, traderId);
   if (!item) return false;
@@ -204,9 +191,7 @@ export function setCartItemQuantity(itemId, traderId = null, quantity = 1) {
   return true;
 }
 
-// ------------------------------------------------------------
 // 💰 TOTALS
-// ------------------------------------------------------------
 export function calculateCartTotals() {
   let gold = 0;
   let silver = 0;
@@ -238,9 +223,7 @@ export function getCartItemsCount() {
   );
 }
 
-// ------------------------------------------------------------
 // 🛒 CHECKOUT
-// ------------------------------------------------------------
 async function checkoutSingleCartItem(item) {
   const traderId = getTraderId(item);
   const itemId = getItemId(item);
@@ -292,9 +275,7 @@ export async function checkoutCart() {
   };
 }
 
-// ------------------------------------------------------------
 // 💸 QUICK BUY
-// ------------------------------------------------------------
 export async function quickBuy(traderId, itemId, quantity = 1) {
   if (typeof window.buyItem !== "function") {
     throw new Error("Функция покупки не подключена");
@@ -308,9 +289,7 @@ export async function quickBuy(traderId, itemId, quantity = 1) {
   return true;
 }
 
-// ------------------------------------------------------------
 // 📌 RESERVE
-// ------------------------------------------------------------
 export function reserveCartItem(itemId, traderId = null, quantity = 1) {
   const item = findCartItem(itemId, traderId);
   if (!item) return false;
@@ -342,9 +321,7 @@ export function getReservedCount() {
   );
 }
 
-// ------------------------------------------------------------
 // 🧾 SUMMARY
-// ------------------------------------------------------------
 export function getCartSummary() {
   const totals = calculateCartTotals();
 
@@ -357,9 +334,7 @@ export function getCartSummary() {
   };
 }
 
-// ------------------------------------------------------------
 // 🔘 UI HELPERS
-// ------------------------------------------------------------
 export function syncCartUiCounters() {
   const summary = getCartSummary();
 
@@ -387,9 +362,7 @@ export function notifyCheckoutResult(result) {
   showToast(`Оформлено позиций: ${result.purchased}`);
 }
 
-// ------------------------------------------------------------
 // 🌐 GLOBAL ACTIONS
-// ------------------------------------------------------------
 window.cartModule = {
   getCartItems,
   setCartItemsReference,

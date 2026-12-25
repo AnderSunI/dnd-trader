@@ -16,9 +16,7 @@ from .config import (
 from .database import get_db
 from .models import User
 
-# ============================================================
 # 🔐 OAuth2 scheme
-# ============================================================
 
 # Основной путь для bearer token.
 # Даже если фронт логинится через /login,
@@ -29,9 +27,7 @@ optional_oauth2_scheme = OAuth2PasswordBearer(
     auto_error=False,
 )
 
-# ============================================================
 # 🧱 USER CRUD
-# ============================================================
 
 def get_user_by_email(db: Session, email: str) -> User | None:
     """
@@ -137,9 +133,7 @@ def authenticate_user(db: Session, email: str, password: str) -> User | None:
 
     return user
 
-# ============================================================
 # 🎫 JWT
-# ============================================================
 
 def create_access_token(data: dict[str, Any], expires_delta: timedelta | None = None) -> str:
     """
@@ -173,9 +167,7 @@ def decode_access_token(token: str) -> dict[str, Any]:
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
-# ============================================================
 # 👤 CURRENT USER DEPENDENCIES
-# ============================================================
 
 def get_current_user(
     token: str = Depends(oauth2_scheme),

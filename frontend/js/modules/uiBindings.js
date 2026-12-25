@@ -1,7 +1,4 @@
-// ============================================================
-// frontend/js/modules/uiBindings.js
 // Common UI bindings extracted from app.js.
-// ============================================================
 
 export function bindToolbarButtons({
   getEl,

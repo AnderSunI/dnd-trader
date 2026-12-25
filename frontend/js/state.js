@@ -1,14 +1,9 @@
-// ============================================================
-// frontend/js/state.js
 // Shared state / bridge store
 // - совместим со старой и новой модульной схемой
 // - сам ничего не рендерит
 // - не спорит с app.js, а даёт общий объект для модулей
-// ============================================================
 
-// ------------------------------------------------------------
 // 🌐 ROOT STATE
-// ------------------------------------------------------------
 export const state = {
   // Пользователь / роль
   user: null,
@@ -70,9 +65,7 @@ export const state = {
   },
 };
 
-// ------------------------------------------------------------
 // 🧰 HELPERS
-// ------------------------------------------------------------
 function clone(value) {
   try {
     return JSON.parse(JSON.stringify(value));
@@ -136,9 +129,7 @@ function syncWindowBridge() {
   window.__state = state;
 }
 
-// ------------------------------------------------------------
 // 👤 USER / ROLE
-// ------------------------------------------------------------
 export function setUser(user) {
   state.user = user && typeof user === "object" ? clone(user) : null;
 
@@ -176,9 +167,7 @@ export function getRole() {
   return normalizeRole(state.role);
 }
 
-// ------------------------------------------------------------
 // 🧙 TRADERS
-// ------------------------------------------------------------
 export function setTraders(traders) {
   state.traders = safeArray(traders).map((trader) => ({
     ...safeObject(trader, {}),
@@ -230,9 +219,7 @@ export function upsertTrader(trader) {
   return normalized;
 }
 
-// ------------------------------------------------------------
 // 🎒 INVENTORY
-// ------------------------------------------------------------
 export function setInventory(items) {
   state.inventory = safeArray(items).map((item) => normalizeItem(item));
   syncWindowBridge();
@@ -270,9 +257,7 @@ export function removeInventoryItem(itemId, traderId = null) {
   syncWindowBridge();
 }
 
-// ------------------------------------------------------------
 // 🛒 CART
-// ------------------------------------------------------------
 export function setCart(items) {
   state.cart = safeArray(items).map((item) => normalizeItem(item));
   syncWindowBridge();
@@ -319,9 +304,7 @@ export function updateCartQuantity(itemId, quantity, traderId = null) {
   syncWindowBridge();
 }
 
-// ------------------------------------------------------------
 // 📦 RESERVED
-// ------------------------------------------------------------
 export function setReserved(items) {
   state.reserved = safeArray(items).map((item) => normalizeItem(item));
   syncWindowBridge();
@@ -356,9 +339,7 @@ export function removeReservedItem(itemId, traderId = null) {
   syncWindowBridge();
 }
 
-// ------------------------------------------------------------
 // 🔎 FILTERS
-// ------------------------------------------------------------
 const DEFAULT_FILTERS = {
   search: "",
   itemSearch: "",
@@ -396,9 +377,7 @@ export function getFilters() {
   return state.filters;
 }
 
-// ------------------------------------------------------------
 // 🖥 UI
-// ------------------------------------------------------------
 export function setCabinetOpen(isOpen) {
   state.ui.cabinetOpen = Boolean(isOpen);
   syncWindowBridge();
@@ -418,9 +397,7 @@ export function getUiState() {
   return state.ui;
 }
 
-// ------------------------------------------------------------
 // 📖 LSS
-// ------------------------------------------------------------
 export function setLssData(payload) {
   const data = safeObject(payload, null);
 
@@ -457,9 +434,7 @@ export function getLssData() {
   return state.lss;
 }
 
-// ------------------------------------------------------------
 // 🗺 MAP
-// ------------------------------------------------------------
 export function setMapData(payload) {
   const data = safeObject(payload, {});
 
@@ -492,9 +467,7 @@ export function getMapData() {
   return state.map;
 }
 
-// ------------------------------------------------------------
 // 🔄 GLOBAL SYNC
-// ------------------------------------------------------------
 export function syncStateFromGlobals() {
   if (window.__appUser !== undefined) {
     state.user = window.__appUser;
@@ -547,7 +520,5 @@ export function resetState() {
   syncWindowBridge();
 }
 
-// ------------------------------------------------------------
 // 🌉 INIT BRIDGE
-// ------------------------------------------------------------
 syncWindowBridge();

@@ -1,7 +1,4 @@
-// ============================================================
-// frontend/js/modules/tradeActions.js
 // Buy/sell/checkout actions + trade UI helpers.
-// ============================================================
 
 export function confirmTradeAction(actionLabel, itemName, quantity) {
   return confirm(`${actionLabel} ${itemName} × ${quantity}?`);

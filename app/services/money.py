@@ -2,17 +2,13 @@ from __future__ import annotations
 
 from typing import Dict
 
-# ============================================================
 # 💰 БАЗОВЫЕ КОНСТАНТЫ
-# ============================================================
 
 COPPER_IN_SILVER = 100
 SILVER_IN_GOLD = 100
 COPPER_IN_GOLD = COPPER_IN_SILVER * SILVER_IN_GOLD
 
-# ============================================================
 # 🔁 SPLIT → COPPER
-# ============================================================
 
 def split_to_copper(
     gold: int = 0,
@@ -32,9 +28,7 @@ def split_to_copper(
         + copper
     )
 
-# ============================================================
 # 🔁 COPPER → SPLIT
-# ============================================================
 
 def copper_to_split(total_copper: int) -> tuple[int, int, int]:
     """
@@ -51,9 +45,7 @@ def copper_to_split(total_copper: int) -> tuple[int, int, int]:
 
     return gold, silver, copper
 
-# ============================================================
 # 🏷️ FORMATTERS
-# ============================================================
 
 def format_split_price(
     gold: int = 0,
@@ -92,9 +84,7 @@ def format_cp_price(total_copper: int) -> str:
     gold, silver, copper = copper_to_split(total_copper)
     return format_split_price(gold, silver, copper)
 
-# ============================================================
 # ➕ SAFE MONEY MATH
-# ============================================================
 
 def add_cp(current: int, delta: int) -> int:
     """
@@ -117,9 +107,7 @@ def has_enough_money(current: int, required: int) -> bool:
     """
     return int(current or 0) >= int(required or 0)
 
-# ============================================================
 # 🧾 PAYLOAD HELPERS
-# ============================================================
 
 def cp_payload(total_copper: int) -> Dict[str, int | str]:
     """

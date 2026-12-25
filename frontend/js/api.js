@@ -1,15 +1,10 @@
-// ============================================================
-// frontend/js/api.js
 // Чистый API-модуль
 // - без самоподключения
 // - без циклических импортов
 // - терпим к локалке / серверной раздаче
 // - совместим с текущим app.js
-// ============================================================
 
-// ------------------------------------------------------------
 // 🌐 CONFIG
-// ------------------------------------------------------------
 const TOKEN_KEY = "token";
 const API_BASE_KEY = "apiBase";
 const AUTH_INVALID_EVENT = "dnd:auth:invalid";
@@ -89,9 +84,7 @@ function withApiBase(url) {
   return `${base}${raw.startsWith("/") ? raw : `/${raw}`}`;
 }
 
-// ------------------------------------------------------------
 // 🔐 AUTH HELPERS
-// ------------------------------------------------------------
 export function getAuthToken() {
   try {
     return localStorage.getItem(TOKEN_KEY) || "";
@@ -136,9 +129,7 @@ function clearStoredAuthSession(reason = "auth-invalid") {
   } catch (_) {}
 }
 
-// ------------------------------------------------------------
 // 🧰 CORE REQUEST
-// ------------------------------------------------------------
 function buildHeaders(extraHeaders = {}, body = undefined) {
   const headers = new Headers(extraHeaders || {});
   const token = getAuthToken();
@@ -237,9 +228,7 @@ export async function apiDelete(url) {
   });
 }
 
-// ------------------------------------------------------------
 // 🔐 AUTH
-// ------------------------------------------------------------
 export async function loginUser(email, password) {
   const normalizedEmail = String(email || "").trim();
   const normalizedPassword = String(password || "");
@@ -321,9 +310,7 @@ export async function deactivateGmMode() {
   return payload;
 }
 
-// ------------------------------------------------------------
 // 👤 ACCOUNT / SOCIAL
-// ------------------------------------------------------------
 export async function fetchAccount() {
   return apiGet("/account/me");
 }
@@ -406,9 +393,7 @@ export async function transferToPlayer(data) {
   return apiPost("/account/trade/transfer", data ?? {});
 }
 
-// ------------------------------------------------------------
 // 🏪 TRADERS
-// ------------------------------------------------------------
 export async function fetchTraders() {
   return apiGet("/traders");
 }
@@ -483,23 +468,17 @@ export async function updatePlayerMoney(moneyCpTotal) {
   throw lastError || new Error("Не удалось синхронизировать золото");
 }
 
-// ------------------------------------------------------------
 // 📖 LSS / PROFILE
-// ------------------------------------------------------------
 export async function fetchPlayerProfile() {
   return apiGet("/player/profile");
 }
 
-// ------------------------------------------------------------
 // 🧭 QUESTS
-// ------------------------------------------------------------
 export async function fetchPlayerQuests() {
   return apiGet("/player/quests");
 }
 
-// ------------------------------------------------------------
 // 📝 NOTES
-// ------------------------------------------------------------
 export async function fetchPlayerNotes() {
   return apiGet("/player/notes");
 }
@@ -529,16 +508,12 @@ export async function savePlayerNotes(notes) {
   throw lastError || new Error("Не удалось сохранить заметки");
 }
 
-// ------------------------------------------------------------
 // 🗺 MAP
-// ------------------------------------------------------------
 export async function fetchWorldMap() {
   return apiGet("/world/map");
 }
 
-// ------------------------------------------------------------
 // 🌉 LEGACY BRIDGE
-// ------------------------------------------------------------
 window.apiModule = {
   API_BASE,
   getApiBase,

@@ -1,39 +1,7 @@
-// ============================================================
-// frontend/js/combat.js
-// Battle UI renderer for Master Room.
-// Owns only the combat surface; cabinet.js keeps API/data wiring.
-// Round 29: reference battle screen + action composer + log journal.
-// Round 33: action resolver MVP. Action type now changes the visible card,
-// builds a readable reason, and can apply direct damage/healing via callbacks.
-// Round 34: turn resources + defeated enemies. This is still not the final
-// rules engine; it adds the combat-state contract for action/bonus/movement
-// and makes dead enemies visually/turn-logically different from downed players.
-// Round 35: attack-vs-AC MVP. The combat surface can now resolve weapon/monster
-// attack rolls locally: d20 + attack bonus against target AC, roll damage on hit,
-// call the parent HP callback, and write one readable journal line.
-// Round 36: resource-first action picker. Actions are grouped by action economy,
-// Round 37: focused resource picker. Only one resource panel is visible, GM tools are separate,
-// Round 38: profile action catalog. Concrete attacks, spells and features from the
-// resolved combat profile are shown directly; narrow-column layout no longer clips labels.
-// Round 39: spell saves now roll against target modifiers, apply full/half/zero damage,
-// Round 40: area metadata and multi-target spell resolution with one shared damage roll,
-// Round 41: spell upcasting, detailed damage journal payloads and readable HP meters,
-// Round 42: Extra Attack / Multiattack sequences. One action can contain several
-// independent attacks, each with its own weapon, target, hit roll and damage roll;
-// the action resource is spent once and the journal receives one detailed series event,
-// respect resistance/immunity/vulnerability, and expose concentration checks to Master Room.
-// movement bridges to the map panel, and the composer waits for an explicit action selection.
-// spells/features are read from the LSS combat snapshot, GM tools are separated,
-// spent resources are visible, and the local combat journal has useful filters.
-// Combat Integrity Pass: выбранный круг каста, подготовленные заклинания,
-// безопасные идентификаторы действий/результатов и сохранение полного профиля.
-// Геометрия дальности, LoS, освещение и зоны карты идут следующими раундами.
-// Round 52: несколько профилей магии, выбор standard/pact pool и контракт
-// расходования классовых ресурсов для атомарной транзакции Master Room.
-// Round 55: исполняемый контракт Бестиария. Действия, Multiattack, реакции,
-// recharge, дневные заряды, легендарные и логовные действия читаются из
-// bestiary_compiled, получают собственные ограничения и передаются в журнал.
-// ============================================================
+// Интерфейс и разрешение боевых действий Master Room: атаки, заклинания, ресурсы, реакции и журнал.
+// Серия атак/мультиатака расходует действие один раз, но каждый результат учитывается отдельно.
+// Урон учитывает сопротивления, иммунитеты и уязвимости; родительский модуль получает изменения ОЗ и проверки концентрации.
+// Обычные и pact-ячейки, классовые и монструозные ресурсы входят в контракт действий с Master Room.
 
 import {
   escapeHtml,
@@ -1182,9 +1150,7 @@ function getEntryAttacks(entry) {
 }
 
 
-// ------------------------------------------------------------
 // BESTIARY COMBAT CONTRACT
-// ------------------------------------------------------------
 // Master Room v25 уже компилирует статблок в единый контракт. Здесь мы только
 // нормализуем его для UI и исполнения, не пытаясь повторно парсить исходный HTML.
 
@@ -1541,9 +1507,7 @@ function inferActionResource(value, fallback = "action") {
 }
 
 
-// ------------------------------------------------------------
 // MULTICLASS CASTING / RESOURCE CONTRACT
-// ------------------------------------------------------------
 // Master Room v22 передаёт несколько профилей магии, отдельные пулы обычных
 // ячеек и Магии договора, а также классовые ресурсы. Combat не должен снова
 // угадывать эти значения из одной общей характеристики.

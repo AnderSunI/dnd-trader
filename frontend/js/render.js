@@ -1,8 +1,6 @@
 import * as glossary from "./modules/ruleGlossary.js";
 const { ruleLabel, ruleText } = glossary;
 import { findRule } from "./modules/ruleTerms.js";
-// ============================================================
-// frontend/js/render.js
 // Рендер фронта под RPG-визуал:
 // - большие квадратные карточки торговцев
 // - без кнопки "Открыть"
@@ -11,7 +9,6 @@ import { findRule } from "./modules/ruleTerms.js";
 // - без лишнего крестика в модалке торговца
 // - скидка / репутация / эмодзи в нужных местах
 // - совместим со старым index.html и текущим app.js
-// ============================================================
 
 function safe(value, fallback = "") {
   return value === null || value === undefined ? fallback : value;
@@ -95,9 +92,7 @@ function buildRestockButtonsMarkup(traderId) {
 
 }
 
-// ------------------------------------------------------------
 // 🌐 STATE BRIDGES
-// ------------------------------------------------------------
 function getTradersState() {
   return Array.isArray(window.__appStateTraders) ? window.__appStateTraders : [];
 }
@@ -433,9 +428,7 @@ function getActiveTraderFromModal(modal) {
   return Number.isFinite(traderId) ? getTraderById(traderId) : null;
 }
 
-// ------------------------------------------------------------
 // 💰 MONEY
-// ------------------------------------------------------------
 function formatMoneyParts(gold = 0, silver = 0, copper = 0) {
   const parts = [];
   if (Number(gold || 0)) parts.push(`${Number(gold)}з`);
@@ -467,9 +460,7 @@ function formatSellPrice(item) {
   return result === "0з" ? "—" : result;
 }
 
-// ------------------------------------------------------------
 // 🧿 LOOKUPS / NORMALIZERS
-// ------------------------------------------------------------
 function normalizeRarity(value) {
   const raw = String(value || "").trim().toLowerCase();
   if (!raw) return "Обычный";
@@ -800,9 +791,7 @@ function itemParagraphs(item) {
     });
 }
 
-// ------------------------------------------------------------
 // 📖 DESCRIPTION MODAL
-// ------------------------------------------------------------
 function ensureDescriptionModal() {
   let modal = getEl("itemDescriptionModal");
 
@@ -866,9 +855,7 @@ function openItemDescriptionModal(item, context = "trader") {
   modal.style.display = "block";
 }
 
-// ------------------------------------------------------------
 // 🔢 QTY
-// ------------------------------------------------------------
 function renderQtyInput(maxQty, itemId, initial = 1, disabled = false) {
   const safeMax = Math.max(1, Number(maxQty || 1));
   const value = Math.min(Math.max(1, Number(initial || 1)), safeMax);
@@ -901,9 +888,7 @@ function getQtyFromButton(button, fallback = 1) {
   return Math.min(Math.max(1, value), Math.max(1, max));
 }
 
-// ------------------------------------------------------------
 // 🗂 LABELS
-// ------------------------------------------------------------
 function categoryLabel(value) {
   const map = {
     accessory: "💍 Аксессуары",
@@ -926,9 +911,7 @@ function specializationPreview(trader) {
   return specs.slice(0, 4).join(", ");
 }
 
-// ------------------------------------------------------------
 // 🔎 INLINE FILTERS
-// ------------------------------------------------------------
 function getCompactCollectionFiltersMarkup(context = "trader", cards = false) {
   return `
     <div class="collection-toolbar compact-collection-toolbar">
@@ -1027,9 +1010,7 @@ function filterCollectionItems(items, wrapper, context = "trader") {
   return filtered;
 }
 
-// ------------------------------------------------------------
 // 🎮 ITEM ACTIONS
-// ------------------------------------------------------------
 const marketPaths = {
   coin: "M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20ZM12 6l5 6-5 6-5-6Z",
   cart: "M2 3h3l3 13h11l3-10H6M10 20h.1M18 20h.1",
@@ -1204,9 +1185,7 @@ function bindStandaloneCollectionActions(root, traderFallback = null) {
   });
 }
 
-// ------------------------------------------------------------
 // 🧱 ITEM RENDERS
-// ------------------------------------------------------------
 function renderItemsGrid(items, context, contextId, mode = "grid") {
   if (!items?.length) {
     return `<div class="trader-detail-section"><p>Ничего не найдено.</p></div>`;
@@ -1306,9 +1285,7 @@ function groupItemsByCategory(items) {
 }
 
 
-// ------------------------------------------------------------
 // 🧭 TRADER ATMOSPHERE / COUNTER NOTES
-// ------------------------------------------------------------
 function normalizeTraderText(value) {
   return String(value ?? "").toLowerCase().trim();
 }
@@ -1630,9 +1607,7 @@ function ensureTraderAtmosphereStyles() {
   document.head.appendChild(style);
 }
 
-// ------------------------------------------------------------
 // 🧑‍💼 TRADER MODAL BLOCKS
-// ------------------------------------------------------------
 function buildTraderHeader(trader, tabsMarkup = "") {
   const imageUrl = getTraderImageUrl(trader);
   const hasImage = Boolean(imageUrl);
@@ -1824,9 +1799,7 @@ function buildTraderTabs(grouped, trader) {
   `;
 }
 
-// ------------------------------------------------------------
 // 🎛 MODAL BINDING
-// ------------------------------------------------------------
 function bindTraderModal(modal) {
   if (!modal) return;
 
@@ -1940,9 +1913,7 @@ function bindTraderModal(modal) {
   }
 }
 
-// ------------------------------------------------------------
 // 🧑‍💼 TRADER MODAL OPEN
-// ------------------------------------------------------------
 export async function openTraderModal(traderId) {
   const trader = getTraderById(traderId);
   const modal = getEl("traderModal");
@@ -1983,9 +1954,7 @@ export async function openTraderModal(traderId) {
   ensureTraderModalScrollControls(modal);
 }
 
-// ------------------------------------------------------------
 // 🏪 TRADER CARDS
-// ------------------------------------------------------------
 function buildTraderCard(trader) {
   const imageUrl = getTraderImageUrl(trader);
   const hasImage = Boolean(imageUrl);
@@ -2052,9 +2021,7 @@ export function renderTraders(traders) {
   ensureTraderPageScrollControls();
 }
 
-// ------------------------------------------------------------
 // 🛒 CART
-// ------------------------------------------------------------
 export function renderCart(items) {
   const container = getCartContainer();
   if (!container) return;
@@ -2075,9 +2042,7 @@ export function renderCart(items) {
   bindStandaloneCollectionActions(container, null);
 }
 
-// ------------------------------------------------------------
 // 🎒 INVENTORY
-// ------------------------------------------------------------
 export function renderInventory(items) {
   const container = getInventoryContainer();
   if (!container) return;
@@ -2108,9 +2073,7 @@ export function renderInventory(items) {
   bindStandaloneCollectionActions(container, null);
 }
 
-// ------------------------------------------------------------
 // 🌉 LEGACY BRIDGE
-// ------------------------------------------------------------
 window.renderModule = {
   renderTraders,
   renderCart,

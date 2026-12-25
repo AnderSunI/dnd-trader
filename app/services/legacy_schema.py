@@ -3,9 +3,7 @@ from __future__ import annotations
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-# ============================================================
 # 🩹 LEGACY SCHEMA PATCHES
-# ============================================================
 # SQLAlchemy create_all() creates missing tables, but it does NOT add
 # new columns to existing Render/Postgres tables. This file keeps old
 # deployments alive after account/social/LSS/Master Room features add
@@ -17,7 +15,6 @@ from sqlalchemy.engine import Engine
 # - patch the columns actually used by frontend endpoints:
 #   /player/profile, /player/quests, /player/notes,
 #   /account/me, /account/friends, /gm/activate.
-# ============================================================
 
 LEGACY_SCHEMA_PATCHES: dict[str, list[tuple[str, str]]] = {
     "users": [

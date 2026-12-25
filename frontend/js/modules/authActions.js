@@ -1,9 +1,6 @@
-// ============================================================
-// frontend/js/modules/authActions.js
 // LEGACY REFERENCE
 // Auth orchestration now lives in app.js next to the main app state.
 // Keep this file only until the next cleanup pass removes it.
-// ============================================================
 
 export function createAuthActions({
   state,

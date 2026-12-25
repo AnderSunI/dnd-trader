@@ -1,11 +1,8 @@
-// ============================================================
-// frontend/js/bestiari.js
 // Bestiari / Энциклопедия D&D Trader
 // - local-first база знаний по монстрам, богам, лору, механикам,
 //   заклинаниям, предметам, классам, монстрам и прочим сущностям D&D
 // - подготовлено под загрузку JSON / API, включая preserve-first бестиарий DnD.su
 // - подробные карточки, кнопка полного описания и полного статблока
-// ============================================================
 
 import { skillText, ruleLabel, ruleText, confirmedDamageTypes } from "./modules/ruleGlossary.js";
 import { realmHistory } from "./realm-history.js";

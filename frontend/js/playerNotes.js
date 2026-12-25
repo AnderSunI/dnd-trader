@@ -1,5 +1,3 @@
-// ============================================================
-// frontend/js/playerNotes.js
 // Заметки игрока внутри кабинета
 // - загрузка / сохранение
 // - local fallback
@@ -10,7 +8,6 @@
 // - игрок редактирует только свои заметки
 // - ГМ редактирует и свои заметки для игрока, и заметки игрока
 // - пишет события в history.js
-// ============================================================
 
 import {
   apiGet,
@@ -27,9 +24,7 @@ import {
   tryParseJson,
 } from "./shared.js";
 
-// ------------------------------------------------------------
 // 🌐 STATE
-// ------------------------------------------------------------
 const PLAYER_NOTES_STATE = {
   role: "player",
   loaded: false,
@@ -79,9 +74,7 @@ const NOTES_QUICK_TEMPLATES = [
   },
 ];
 
-// ------------------------------------------------------------
 // 🧰 HELPERS
-// ------------------------------------------------------------
 async function apiWrite(urls, body, methods = ["POST", "PUT", "PATCH"]) {
   const result = await sharedApiWrite(urls, body, methods);
   if (result === null) {
@@ -143,9 +136,7 @@ function emitNotesHistory(event) {
   } catch (_) {}
 }
 
-// ------------------------------------------------------------
 // 📝 RICH TEXT PARSING
-// ------------------------------------------------------------
 function parseTipTapDoc(value) {
   if (!value) return null;
 
@@ -284,9 +275,7 @@ function renderRichText(value, fallback = "—") {
   return (doc.content || []).map(renderNode).join("") || `<p>${escapeHtml(fallback)}</p>`;
 }
 
-// ------------------------------------------------------------
 // 📥 LOAD
-// ------------------------------------------------------------
 function tryLoadFromWindow() {
   const candidates = [
     window.__PLAYER_NOTES__,
@@ -384,9 +373,7 @@ export async function loadPlayerNotes() {
   return PLAYER_NOTES_STATE.notesText;
 }
 
-// ------------------------------------------------------------
 // 🧱 STATE SYNC
-// ------------------------------------------------------------
 function readNotesFromInputs() {
   const notesArea = getEl("playerNotesTextarea");
   const gmArea = getEl("gmOverlayTextarea");
@@ -445,9 +432,7 @@ function persistLocalSnapshot() {
   });
 }
 
-// ------------------------------------------------------------
 // 💾 SAVE
-// ------------------------------------------------------------
 export async function savePlayerNotes(options = {}) {
   const {
     silent = false,
@@ -545,9 +530,7 @@ function queueAutosave() {
   }, 900);
 }
 
-// ------------------------------------------------------------
 // 🧱 RENDER HELPERS
-// ------------------------------------------------------------
 function getSaveStateLabel() {
   if (PLAYER_NOTES_STATE.isSaving) return "Сохранение...";
   if (PLAYER_NOTES_STATE.lastSavedAt) {
@@ -792,9 +775,7 @@ function renderGmPreviewBlock() {
   );
 }
 
-// ------------------------------------------------------------
 // 🧱 MAIN RENDER
-// ------------------------------------------------------------
 export function renderNotes() {
   const container = getEl("cabinet-playernotes");
   if (!container) return;
@@ -836,9 +817,7 @@ export function renderNotes() {
   }
 }
 
-// ------------------------------------------------------------
 // 🎛 ACTIONS
-// ------------------------------------------------------------
 function bindNotesActions() {
   const notesArea = getEl("playerNotesTextarea");
   const gmArea = getEl("gmOverlayTextarea");
@@ -940,17 +919,13 @@ function bindNotesActions() {
   });
 }
 
-// ------------------------------------------------------------
 // 🚀 INIT
-// ------------------------------------------------------------
 export async function initPlayerNotes() {
   await loadPlayerNotes();
   renderNotes();
 }
 
-// ------------------------------------------------------------
 // 🌉 LEGACY BRIDGE
-// ------------------------------------------------------------
 window.playerNotesModule = {
   loadPlayerNotes,
   renderNotes,

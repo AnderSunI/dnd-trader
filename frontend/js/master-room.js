@@ -3,22 +3,11 @@ import {bindSceneAssets} from "./modules/sceneAssets.js?v=2";
 import {viewportControls,bindSceneView,forgetScene} from "./modules/sceneViewport.js?v=3";
 import { findRule, ruleLabel } from "./modules/ruleTerms.js";
 import { SKILL_LABELS } from "./modules/ruleGlossary.js";
-// Combat Integrity Pass для round23–26: атомарное применение серий атак/заклинаний, корректные ячейки, эффекты и концентрация.
-// ============================================================
-// frontend/js/master-room.js
-// Active runtime module for Master Room.
-// Round 51: LSS parsed-spell runtime bridge — expanded cards, live sync and spell-slot state.
-// Round 50: combat stat resolver — LSS + equipment + effects -> current combat profile.
-// Round 51: multiclass LSS bridge — class progression, separate spellcasting profiles, pact magic and class resources.
-// Round 52: atomic combat costs — selected slot pool, pact magic and class resources are validated and spent as one action.
-// Round 54: Bestiary compiled contract — actions, multiattack, recharge, boss resources and defenses.
-// Round 55: monster turn runtime — automatic recharge, legendary reset and initiative-20 lair windows.
-// Round 53: four-profile party isolation — every member owns an independent compiled snapshot and runtime resource namespace.
-// Round 48: strict grid movement, token collision protection and debounced Bestiary search.
-// Round 30: extracted from cabinet runtime into a dedicated module.
-// Owns table lobby, party, access, grants, journal and combat embed.
-// cabinet.js only mounts this module into #cabinet-masterroom.
-// ============================================================
+// Master Room: стол, участники, доступы, выдачи, журнал и интеграция боя.
+// Боевой профиль собирается из LSS, экипировки и эффектов либо из Бестиария.
+// Расход ресурсов одной серии действий атомарен; у каждого участника свой снимок и ресурсы.
+// Модуль управляет инициативой, перезарядкой монстров и окнами действий логова.
+// Cabinet подключает runtime; локальные и общие сценарии следует проверять отдельно.
 
 import {
   apiGet,
@@ -12438,9 +12427,7 @@ function bindCombatIfNeeded(table, canManage) {
 }
 
 
-// ============================================================
 // ROUND 55 — MONSTER TURN RUNTIME
-// ============================================================
 // combat.js v21 умеет исполнять действия и отправлять расход ресурса, но именно
 // Master Room владеет инициативой. Поэтому автоматическая перезарядка, возврат
 // легендарных очков и окно действия логова должны жить здесь.

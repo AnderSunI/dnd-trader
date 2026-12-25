@@ -1,12 +1,9 @@
-// ============================================================
-// frontend/js/shared.js
 // Общие утилиты для кабинетных модулей
 // - DOM helpers
 // - auth headers
 // - localStorage helpers
 // - soft API wrappers
 // - date / text formatting
-// ============================================================
 
 export function getEl(id) {
   return document.getElementById(id);

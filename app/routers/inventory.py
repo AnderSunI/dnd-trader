@@ -13,9 +13,7 @@ from ..services.inventory import (
 )
 from ..services.money import cp_payload
 
-# ============================================================
 # 🧾 REQUEST MODELS
-# ============================================================
 
 
 class InventoryTradeRequest(BaseModel):
@@ -35,9 +33,7 @@ class InventoryMoneyRequest(BaseModel):
     money_copper: int | None = None
 
 
-# ============================================================
 # 🧰 MONEY HELPERS
-# ============================================================
 
 
 def normalize_cp(value: int | None) -> int | None:
@@ -70,9 +66,7 @@ def resolve_money_cp(payload: InventoryMoneyRequest) -> int:
     )
 
 
-# ============================================================
 # 🧩 ROUTER FACTORY
-# ============================================================
 
 
 def create_inventory_router(get_db) -> APIRouter:
@@ -84,9 +78,7 @@ def create_inventory_router(get_db) -> APIRouter:
         tags=["inventory"],
     )
 
-    # ========================================================
     # 🛒 BUY
-    # ========================================================
 
     @router.post("/buy")
     def buy_endpoint(
@@ -112,9 +104,7 @@ def create_inventory_router(get_db) -> APIRouter:
                 detail=str(exc),
             ) from exc
 
-    # ========================================================
     # 💸 SELL
-    # ========================================================
 
     @router.post("/sell")
     def sell_endpoint(
@@ -139,9 +129,7 @@ def create_inventory_router(get_db) -> APIRouter:
                 detail=str(exc),
             ) from exc
 
-    # ========================================================
     # 💰 MONEY SYNC
-    # ========================================================
 
     @router.post("/money")
     @router.patch("/money")
@@ -172,9 +160,7 @@ def create_inventory_router(get_db) -> APIRouter:
                 detail=str(exc) or "Не удалось обновить золото",
             ) from exc
 
-    # ========================================================
     # 🎒 MY INVENTORY
-    # ========================================================
 
     @router.get("/me")
     def my_inventory(
@@ -197,12 +183,9 @@ def create_inventory_router(get_db) -> APIRouter:
                 detail=str(exc),
             ) from exc
 
-    # ========================================================
     # 🔁 LEGACY ALIASES
-    # ========================================================
     # Чтобы старый frontend из main тоже не сломался
     # если он ходит по старым путям.
-    # ========================================================
 
     @router.get("/player")
     def legacy_player_inventory(

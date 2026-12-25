@@ -5,17 +5,13 @@ import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-# ============================================================
 # ⚙️ DATABASE URL
-# ============================================================
 
 # Берём DATABASE_URL из окружения.
 # Если не задан — используем локальный sqlite для dev/debug.
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./dnd_trader.db")
 
-# ============================================================
 # 🧱 ENGINE SETTINGS
-# ============================================================
 
 engine_kwargs = {
     "future": True,
@@ -40,18 +36,14 @@ else:
         }
     )
 
-# ============================================================
 # 🧱 ENGINE
-# ============================================================
 
 engine = create_engine(
     DATABASE_URL,
     **engine_kwargs,
 )
 
-# ============================================================
 # 🧾 SESSION FACTORY
-# ============================================================
 
 SessionLocal = sessionmaker(
     autocommit=False,
@@ -60,9 +52,7 @@ SessionLocal = sessionmaker(
     future=True,
 )
 
-# ============================================================
 # 🔌 FASTAPI DEPENDENCY
-# ============================================================
 
 def get_db():
     """

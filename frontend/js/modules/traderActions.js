@@ -1,7 +1,4 @@
-// ============================================================
-// frontend/js/modules/traderActions.js
 // Trader actions: фильтры, делегирование кликов, open/restock.
-// ============================================================
 
 const FILTER_CONTROL_IDS = [
   "searchInput",

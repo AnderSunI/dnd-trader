@@ -1,9 +1,7 @@
 import {lineageChoices,languages,kits,backgrounds,rangerWeapons,grantedSpells} from "./modules/startingChoices.js";
 import { findRule } from "./modules/ruleTerms.js";
-// ============================================================
-// frontend/js/longstoryshort.js
 // Long Story Short (LSS)
-// Round 24: structured multiclass progression, combined spell slots and per-class resources.
+// Прогрессия мультиклассов, объединённые ячейки и ресурсы отдельных классов.
 // External spell ObjectIds are preserved, readable names are restored from the sheet,
 // and our parsed spell datasets can be searched/added directly to the character.
 // Raw Mongo-like IDs are never shown as spell names.
@@ -13,7 +11,6 @@ import { findRule } from "./modules/ruleTerms.js";
 // - базовое редактирование полей
 // - явная загрузка фото: ссылка + локальный файл
 // - история отделена и больше не смешивается с LSS
-// ============================================================
 
 import { ruleLabel, ruleText, SKILL_LABELS, SKILL_BASE_STATS, skillLabel as renderSkillLabel } from "./modules/ruleGlossary.js";
 import {
@@ -24,9 +21,7 @@ import {
 
 export const LSS_MODULE_VERSION = "longstoryshort-v24-multiclass-schema-slots-resources";
 
-// ------------------------------------------------------------
 // 🌐 STATE
-// ------------------------------------------------------------
 const LSS_STATE = {
   raw: null,
   profile: null,
@@ -73,9 +68,7 @@ const LSS_STATE = {
   },
 };
 
-// ------------------------------------------------------------
 // 🧰 HELPERS
-// ------------------------------------------------------------
 function getToken() {
   return localStorage.getItem("token") || "";
 }
@@ -394,9 +387,7 @@ async function ensureLssParsedSpellCatalogLoaded() {
   return loadLssParsedSpellCatalog();
 }
 
-// ------------------------------------------------------------
 // 🎒 PARSED ITEM CATALOGS
-// ------------------------------------------------------------
 function looksLikeParsedItem(entry) {
   if (!entry || typeof entry !== "object") return false;
   const name = entry.ru_name || entry.name?.ru || entry.name || entry.title || entry.label || entry.name_en;
@@ -604,9 +595,7 @@ function findLssCatalogItem(itemId) {
   return getLssItemCatalogIndex().byId.get(String(itemId || "")) || null;
 }
 
-// ------------------------------------------------------------
 // 🔗 ORIGINAL LSS SPELL-ID BRIDGE
-// ------------------------------------------------------------
 // Original Long Story Short exports may keep only Mongo-like spell IDs in the
 // outer `spells.prepared/book` block. The exported character body contains slots,
 // but often no expanded cards. We resolve only against grounded local data:
@@ -2125,9 +2114,7 @@ async function loadLssCharacterPool() {
   return getLssCharacterPool();
 }
 
-// ------------------------------------------------------------
 // 📝 RICH TEXT / TIPTAP
-// ------------------------------------------------------------
 function extractTipTapDoc(value) {
   if (!value) return null;
 
@@ -2263,9 +2250,7 @@ function renderRichText(value, fallback = "—") {
   return (doc.content || []).map(tiptapNode).join("") || `<p>${escapeHtml(fallback)}</p>`;
 }
 
-// ------------------------------------------------------------
 // 🖼 IMAGE / META
-// ------------------------------------------------------------
 function unwrapImageCandidate(value) {
   if (!value) return "";
 
@@ -2420,9 +2405,7 @@ async function readFileAsDataUrl(file) {
   });
 }
 
-// ------------------------------------------------------------
 // 📊 STATS / SKILLS / SAVES
-// ------------------------------------------------------------
 function getSheetProficiencyBonus(profile) {
   return toNumber(profile?.proficiency, 2);
 }
@@ -6094,9 +6077,7 @@ function getSkillsByStat(profile, statKey) {
     });
 }
 
-// ------------------------------------------------------------
 // ⚔️ SPELLCASTING / WEAPONS
-// ------------------------------------------------------------
 function getSpellcastingAbilityCode(profile) {
   const code = String(getNested(profile, "spellsInfo.base.code", "int") || "int")
     .trim()
@@ -6239,9 +6220,7 @@ function normalizeSpellCard(card, index = 0) {
 }
 
 
-// ------------------------------------------------------------
 // 🎒 STRUCTURED INVENTORY / EQUIPMENT SOURCE ENGINE
-// ------------------------------------------------------------
 const LSS_ITEM_SLOT_LABELS = {
   body: "Доспех",
   main_hand: "Основная рука",
@@ -6727,9 +6706,7 @@ function applyLssCalculatedEquipmentAc() {
   showToast(`КД из экипировки применён: ${compiled.ac.calculated}`);
 }
 
-// ------------------------------------------------------------
 // 🧠 LEVEL 1–20 PROFILE COMPILER / IMPORT AUDIT
-// ------------------------------------------------------------
 // Этот слой не переписывает пользовательский лист. Он собирает безопасный
 // исполняемый профиль и отдельно отмечает места, где исходные данные требуют
 // подтверждения. Особенно важно для старых импортов: бонусы расы/подрасы не
@@ -6803,9 +6780,7 @@ function normalizeLssConditionList(profile) {
 }
 
 
-// ------------------------------------------------------------
 // 🧬 STRUCTURED MULTICLASS CONTRACT
-// ------------------------------------------------------------
 // Каноническая форма хранится в profile.class_progression. Старое текстовое
 // поле info.multiclass поддерживается только как импортный fallback.
 // Один и тот же класс нельзя добавлять дважды: при нормализации его уровни
@@ -7966,9 +7941,7 @@ function renderLssImportAuditPanel(profile) {
   `;
 }
 
-// ------------------------------------------------------------
 // 🔄 NORMALIZATION
-// ------------------------------------------------------------
 function extractOriginalLssSpellMeta(rawProfile) {
   if (!rawProfile || typeof rawProfile !== "object") return {};
   const roots = [
@@ -8034,9 +8007,7 @@ function normalizeProfile(rawProfile) {
   };
 }
 
-// ------------------------------------------------------------
 // 📡 LOAD PROFILE
-// ------------------------------------------------------------
 async function tryLoadFromApi() {
   const urls = [
     "/player/profile",
@@ -8126,9 +8097,7 @@ export async function loadLSS() {
   LSS_STATE.source = source;
 }
 
-// ------------------------------------------------------------
 // 🛠 EDIT HELPERS
-// ------------------------------------------------------------
 function ensureEditableProfileBase() {
   const profile = cloneData(LSS_STATE.profile || {});
   if (!profile.info) profile.info = {};
@@ -8352,9 +8321,7 @@ async function handlePortraitFile(file) {
   }
 }
 
-// ------------------------------------------------------------
 // 🎨 IMPORT / EDIT PANELS
-// ------------------------------------------------------------
 function getPrettyRawPreview() {
   if (!LSS_STATE.raw) return "";
   try {
@@ -10517,9 +10484,7 @@ function bindLssActions(previousSlot) {
   bindLssItemCatalogActions(previousSlot);
 }
 
-// ------------------------------------------------------------
 // 🎨 SMALL RENDER HELPERS
-// ------------------------------------------------------------
 // Editorial advice only. Never used to compute or persist character stats.
 // Role, learning curve, reason, then melee / defence / magic / support / control.
 const CLASS_ADVICE = {
@@ -11920,9 +11885,7 @@ function renderSpellCards(profile) {
   `;
 }
 
-// ------------------------------------------------------------
 // 🧱 MAIN LSS RENDER
-// ------------------------------------------------------------
 export function renderLSS() {
   const container = getSection("cabinet-lss");
   if (!container) return;
@@ -11972,9 +11935,7 @@ export function renderLSS() {
   if (LSS_STATE.editPanelOpen) bindClassPicker("edit");
 }
 
-// ------------------------------------------------------------
 // 📜 HISTORY STUB
-// ------------------------------------------------------------
 export function renderHistory() {
   const container = getSection("cabinet-history");
   if (!container) return;
@@ -11991,9 +11952,7 @@ export function renderHistory() {
   `;
 }
 
-// ------------------------------------------------------------
 // 🔧 OPTIONAL BRIDGE HELPERS
-// ------------------------------------------------------------
 export function getLssProfile() {
   return LSS_STATE.profile;
 }
@@ -12076,9 +12035,7 @@ export async function initLSS() {
   renderLSS();
 }
 
-// ------------------------------------------------------------
 // 🌉 LEGACY BRIDGE
-// ------------------------------------------------------------
 window.lssModule = {
   loadLSS,
   renderLSS,

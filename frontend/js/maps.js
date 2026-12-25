@@ -1,5 +1,3 @@
-// ============================================================
-// frontend/js/maps.js
 // Карта внутри кабинета
 // - список карт
 // - выбор активной карты
@@ -11,13 +9,10 @@
 // - инструменты снизу
 // - редактор меток: имя + цвет
 // - local fallback + попытка API
-// ============================================================
 
 import { state } from "./state.js";
 
-// ------------------------------------------------------------
 // 🌐 STATE
-// ------------------------------------------------------------
 const MAPS_STATE = {
   loaded: false,
   source: "empty",
@@ -63,9 +58,7 @@ const MAPS_STATE = {
   },
 };
 
-// ------------------------------------------------------------
 // 🧰 HELPERS
-// ------------------------------------------------------------
 function getEl(id) {
   return document.getElementById(id);
 }
@@ -292,9 +285,7 @@ async function readFileAsDataUrl(file) {
   });
 }
 
-// ------------------------------------------------------------
 // 🗺️ NORMALIZATION
-// ------------------------------------------------------------
 
 function normalizeMarkerKind(value, fallback = "event") {
   const raw = String(value || fallback || "event").trim().toLowerCase();
@@ -477,9 +468,7 @@ function syncToSharedState() {
   };
 }
 
-// ------------------------------------------------------------
 // 📥 LOAD
-// ------------------------------------------------------------
 function tryLoadFromWindow() {
   const candidates = [
     window.__MAPS_DATA__,
@@ -532,9 +521,7 @@ export async function loadMapData() {
   return MAPS_STATE.maps;
 }
 
-// ------------------------------------------------------------
 // 💾 SAVE
-// ------------------------------------------------------------
 export async function saveMapData() {
   const saved = saveLocalMaps({ maps: MAPS_STATE.maps });
   MAPS_STATE.source = saved ? "local" : "unsaved";
@@ -542,9 +529,7 @@ export async function saveMapData() {
   return saved;
 }
 
-// ------------------------------------------------------------
 // ➕ CRUD
-// ------------------------------------------------------------
 export async function createMapEntry(payload) {
   const item = normalizeMapItem({
     ...payload,
@@ -748,9 +733,7 @@ export async function clearAllMarkers(mapId) {
   });
 }
 
-// ------------------------------------------------------------
 // 🔍 VIEW
-// ------------------------------------------------------------
 function clampZoom(value) {
   return Math.max(0.4, Math.min(4, value));
 }
@@ -1047,9 +1030,7 @@ async function commitDraggedMarker() {
   showSelectedLocation();
 }
 
-// ------------------------------------------------------------
 // 🎨 RENDER HELPERS
-// ------------------------------------------------------------
 const MAP_CATEGORY_FILTERS = [
   ["all", "Все"],
   ["city", "Города"],
@@ -1738,9 +1719,7 @@ function renderMarkerEditor() {
   `;
 }
 
-// ------------------------------------------------------------
 // 🧱 MAIN RENDER
-// ------------------------------------------------------------
 export function renderMaps() {
   const container = getEl("cabinet-map");
   if (!container) return;
@@ -1767,9 +1746,7 @@ export function renderMaps() {
   syncToSharedState();
 }
 
-// ------------------------------------------------------------
 // 🎛 ACTION HELPERS
-// ------------------------------------------------------------
 function centerOnMarker(marker = getSelectedDisplayMarker()) {
   if (!marker) return;
   const layer = getEl("mapTransformLayer");
@@ -1943,9 +1920,7 @@ function isMapStageControlTarget(target) {
   );
 }
 
-// ------------------------------------------------------------
 // 🎛 ACTIONS
-// ------------------------------------------------------------
 function bindMapActions() {
   const refreshBtn = getEl("mapsRefreshBtn");
   if (refreshBtn) {
@@ -2441,17 +2416,13 @@ function bindMapActions() {
   }
 }
 
-// ------------------------------------------------------------
 // 🚀 INIT
-// ------------------------------------------------------------
 export async function initMaps() {
   await loadMapData();
   renderMaps();
 }
 
-// ------------------------------------------------------------
 // 🌉 LEGACY BRIDGE
-// ------------------------------------------------------------
 window.mapsModule = {
   loadMapData,
   renderMaps,

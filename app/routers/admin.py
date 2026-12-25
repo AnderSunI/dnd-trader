@@ -12,9 +12,7 @@ from ..models import Item, PartyGrant, PartyTraderAccess, Trader, TraderItem, Us
 from ..seed_db import traders_data
 
 
-# ============================================================
 # HELPERS
-# ============================================================
 
 def require_admin_user(current_user: User = Depends(get_current_active_user)) -> User:
     role = str(current_user.role or "").strip().lower()
@@ -263,9 +261,7 @@ def _extract_requirements(raw: dict) -> dict:
     return {}
 
 
-# ============================================================
 # STOCK RULES
-# ============================================================
 
 TRADE_SKILL_RULES = {
     "новичок": {
@@ -724,9 +720,7 @@ def _stock_discount(item: Item, trader: Trader) -> int:
     return 0
 
 
-# ============================================================
 # IMPORTERS
-# ============================================================
 
 def import_items_from_json(db: Session, path: Path) -> int:
     if not path.exists():
@@ -858,9 +852,7 @@ def relink_all_items(db: Session) -> int:
     return total_linked
 
 
-# ============================================================
 # ROUTER FACTORY
-# ============================================================
 
 def create_admin_router(*, get_db, cleaned_items_path) -> APIRouter:
     router = APIRouter(prefix="/admin", tags=["admin"])

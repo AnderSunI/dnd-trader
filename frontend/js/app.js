@@ -1,12 +1,9 @@
-// ============================================================
-// frontend/js/app.js
 // Центральный файл фронта.
 // Совместим с:
 // - index.html (текущий)
 // - render.js
 // - cabinet.js
 // - api.js
-// ============================================================
 
 import {
   loginUser,
@@ -72,11 +69,9 @@ import {
   createRestockTraderAction,
 } from "./modules/traderActions.js";
 
-// ------------------------------------------------------------
 // 💰 MONEY SCALE
 // 1 золото = 100 серебра
 // 1 серебро = 100 меди
-// ------------------------------------------------------------
 const COPPER_IN_SILVER = 100;
 const SILVER_IN_GOLD = 100;
 const COPPER_IN_GOLD = COPPER_IN_SILVER * SILVER_IN_GOLD;
@@ -90,9 +85,7 @@ const GUEST_MONEY_STORAGE_VERSION = "2";
 const GUEST_ROLE_STORAGE_KEY = "guestRoleMode";
 const TRADER_MODAL_UI_PREFS_KEY = "traderModalUiPrefsV1";
 
-// ------------------------------------------------------------
 // 🌐 LOCAL APP STATE
-// ------------------------------------------------------------
 const STATE = {
   token: localStorage.getItem("token") || "",
   user: null,
@@ -106,9 +99,7 @@ const STATE = {
   guestRole: initGuestRole(),
 };
 
-// ------------------------------------------------------------
 // 🧰 HELPERS
-// ------------------------------------------------------------
 function safeNumber(value, fallback = 0) {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
@@ -166,9 +157,7 @@ function showToast(message) {
 window.showToast = showToast;
 
 
-// ------------------------------------------------------------
 // 🗣️ TRADER DIALOGUE / STAGE LINE
-// ------------------------------------------------------------
 // Лёгкий клиентский слой реплик торговцев.
 // Сейчас работает без миграций и без новых полей БД:
 // - берёт trader.name / trader.type / активное событие;
@@ -1240,9 +1229,7 @@ async function syncOpenTraderModalIfVisible(preferredTraderId = null) {
   restoreTraderModalUiPrefs();
 }
 
-// ------------------------------------------------------------
 // 🔗 GLOBAL BRIDGES
-// ------------------------------------------------------------
 function syncGlobalStateBridges() {
   const effectiveRole = getEffectiveRole();
 
@@ -1401,9 +1388,7 @@ function syncBusyUiState() {
   syncMoneyControls();
 }
 
-// ------------------------------------------------------------
 // 📦 NORMALIZERS
-// ------------------------------------------------------------
 function normalizeTraderItem(item) {
   const stock = Math.max(0, safeNumber(item?.stock ?? item?.quantity ?? 0, 0));
 
@@ -1667,9 +1652,7 @@ function patchTraderFromTradePayload(traderId, itemId, payload, quantity, action
   syncGlobalStateBridges();
 }
 
-// ------------------------------------------------------------
 // 👤 UI STATE
-// ------------------------------------------------------------
 function updateUserUI() {
   const guestWarning = getEl("guestWarning");
   const logoutBtn = getEl("logoutBtn");
@@ -1767,9 +1750,7 @@ function applyExternalUserUpdate(user) {
   updateUserUI();
 }
 
-// ------------------------------------------------------------
 // 🔎 FILTERS
-// ------------------------------------------------------------
 function rerenderTraders() {
   const filters = collectFilters(getEl, safeNumber);
   const filtered = sortTraders(
@@ -1781,9 +1762,7 @@ function rerenderTraders() {
   renderTraders(filtered);
 }
 
-// ------------------------------------------------------------
 // 📥 LOADERS
-// ------------------------------------------------------------
 async function loadTraders() {
   const data = await fetchTraders();
   STATE.traders = normalizeApiList(data, "traders").map((trader) => normalizeTrader(trader));
@@ -1807,9 +1786,7 @@ async function loadInventoryFromServer(traderId = STATE.activeTraderId) {
   }
 }
 
-// ------------------------------------------------------------
 // 🔐 AUTH
-// ------------------------------------------------------------
 async function fetchMeSafe() {
   try {
     return await fetchMe();
@@ -1968,9 +1945,7 @@ function handleInvalidAuthSession(event) {
 
 window.addEventListener("dnd:auth:invalid", handleInvalidAuthSession);
 
-// ------------------------------------------------------------
 // 🧾 CABINET
-// ------------------------------------------------------------
 let cabinetModulesInitialized = false;
 
 async function initCabinetModulesIfNeeded() {
@@ -1993,9 +1968,7 @@ async function initCabinetModulesIfNeeded() {
   } catch (_) {}
 }
 
-// ------------------------------------------------------------
 // 🎭 TEMP ROLE SWITCH
-// ------------------------------------------------------------
 async function toggleGuestRole() {
   if (!isGuestMode()) {
     showToast("После авторизации роль берётся из аккаунта");
@@ -2028,13 +2001,9 @@ function bindRoleSwitchButton() {
   });
 }
 
-// ------------------------------------------------------------
 // 🔘 BINDINGS
-// ------------------------------------------------------------
 
-// ------------------------------------------------------------
 // 🛒 GLOBAL ACTIONS
-// ------------------------------------------------------------
 // Маршрут открытия модалки торговца:
 // 1) фиксируем activeTraderId
 // 2) если есть токен — подтягиваем свежие данные с сервера
@@ -2081,9 +2050,7 @@ Object.assign(
   })
 );
 
-// ------------------------------------------------------------
 // 💸 BUY / SELL
-// ------------------------------------------------------------
 Object.assign(
   window,
   createTradeActions({
@@ -2125,9 +2092,7 @@ Object.assign(
 
 installTraderDialogueActionWrappers();
 
-// ------------------------------------------------------------
 // 🚀 INIT
-// ------------------------------------------------------------
 async function initApp() {
   setAppLoadingStatus("Поднимаем интерфейс...");
 

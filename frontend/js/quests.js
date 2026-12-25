@@ -1,5 +1,3 @@
-// ============================================================
-// frontend/js/quests.js
 // Задания / ачивки / чекпоинты / летопись кампании
 // - отдельный модуль кабинета
 // - local fallback + попытка API
@@ -9,7 +7,6 @@
 // - чекпоинты
 // - логирование в history.js
 // - GM/player режим
-// ============================================================
 
 import {
   apiGet,
@@ -27,9 +24,7 @@ import {
   tryParseJson,
 } from "./shared.js";
 
-// ------------------------------------------------------------
 // 🌐 STATE
-// ------------------------------------------------------------
 const QUESTS_STATE = {
   loaded: false,
   source: "empty",
@@ -47,9 +42,7 @@ const QUESTS_STATE = {
   },
 };
 
-// ------------------------------------------------------------
 // 🧰 HELPERS
-// ------------------------------------------------------------
 function isGm() {
   return QUESTS_STATE.role === "gm";
 }
@@ -491,9 +484,7 @@ function patchQuest(questId, patchFn) {
   return changed;
 }
 
-// ------------------------------------------------------------
 // 📥 LOAD
-// ------------------------------------------------------------
 function tryLoadFromWindow() {
   const candidates = [
     window.__QUESTS_DATA__,
@@ -552,9 +543,7 @@ export async function loadQuests() {
   return QUESTS_STATE.items;
 }
 
-// ------------------------------------------------------------
 // 💾 SAVE
-// ------------------------------------------------------------
 export async function saveQuests(options = {}) {
   const {
     allowEmpty = false,
@@ -598,9 +587,7 @@ export async function saveQuests(options = {}) {
   return true;
 }
 
-// ------------------------------------------------------------
 // ➕ CRUD
-// ------------------------------------------------------------
 export async function addQuestEntry(entry) {
   const normalized = normalizeQuestItem({
     ...entry,
@@ -762,9 +749,7 @@ export async function markQuestAsCompleted(questId) {
   await updateQuestStatus(questId, "completed");
 }
 
-// ------------------------------------------------------------
 // 🔎 FILTERS
-// ------------------------------------------------------------
 function getFilteredItems() {
   const search = String(QUESTS_STATE.filters.search || "").trim().toLowerCase();
   const type = QUESTS_STATE.filters.type || "all";
@@ -882,9 +867,7 @@ function renderQuestArtwork(item, variant = "card") {
   `;
 }
 
-// ------------------------------------------------------------
 // 🎨 RENDER HELPERS
-// ------------------------------------------------------------
 function renderSummaryBar() {
   return `<header class="cabinet-block cab-panel cab-journal-heading" data-cabinet-always-open="1"><h2 class="cab-title">Задания</h2>
     <div class="quest-ref-toolbar-actions cab-actions">
@@ -1138,9 +1121,7 @@ function renderEmptyState() {
   `;
 }
 
-// ------------------------------------------------------------
 // 🧱 MAIN RENDER
-// ------------------------------------------------------------
 export function renderQuests() {
   const container = getEl("cabinet-quests");
   if (!container) return;
@@ -1181,9 +1162,7 @@ export function renderQuests() {
   bindQuestActions();
 }
 
-// ------------------------------------------------------------
 // 🎛 ACTIONS
-// ------------------------------------------------------------
 function bindQuestActions() {
   const searchInput = getEl("questsSearchInput");
   const typeFilter = getEl("questsTypeFilter");
@@ -1408,9 +1387,7 @@ function bindQuestActions() {
   });
 }
 
-// ------------------------------------------------------------
 // 🌉 LEGACY BRIDGE
-// ------------------------------------------------------------
 window.questsModule = {
   loadQuests,
   renderQuests,
